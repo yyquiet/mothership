@@ -1,8 +1,8 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
-import { usePermissions, WorkDrawer } from "@mothership/ui";
+import { useT } from "@mothership/ui/i18n";
+import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Space, Spin } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { dateText, stateLabels, workspaceStatus, type Api, type Workspace } from "./types";
+import { dateText, stateLabels, workspaceFailure, workspaceStatus, type Api, type Workspace } from "./types";
 
 /** Shows runtime readiness separately from DSH and polls unfinished operations. */
 export function WorkspaceDetails({ api, base, workspace: w, poolName, onClose, onRetry, busy }: {
@@ -23,10 +23,10 @@ export function WorkspaceDetails({ api, base, workspace: w, poolName, onClose, o
       }).map(([label, children]) => ({ key: label, label, children }))}/>
       {pending && <Alert type="info" title={t("sandboxes.pendingConfiguration")} description={pending.image + " · " + pending.cpu + t("sandboxes.cores4") + pending.memoryMb + " MiB / " + pending.diskGb + " GiB · " + dateText(pending.expiresAt)}/>}
       {w.operation && <Alert type={w.error ? "warning" : "info"} title={workspaceStatus(w)} description={t("sandboxes.statusRefreshesAutomaticallyAfterServerConfirmation")}/>}
-      {w.error && <Alert type="error" title={w.error}/>}
+      {w.error && <Alert type="error" title={<FailureText failure={workspaceFailure(w)}/> }/>}
       {w.operation && w.error && permissions["workspace.retry"] && <Button onClick={onRetry} loading={busy}>{t("sandboxes.retryAction")}</Button>}
       <strong>{t("sandboxes.runDiagnostics")}</strong>
-      {diag.error ? <Alert type="error" title={errorMessage(diag.error)}/> : diag.data ?
+      {diag.error ? <Alert type="error" title={<FailureText failure={diag.error}/>}/> : diag.data ?
         <Descriptions column={1} size="small" items={[{ key: "compute", label: t("sandboxes.computeInstance"), children: stateLabels[diag.data.workspace.state] ?? diag.data.workspace.state },
           { key: "dsh", label: t("sandboxes.dshService"), children: dsh[diag.data.dsh] ?? diag.data.dsh }]}/> : <Spin/>}
     </Space>

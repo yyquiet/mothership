@@ -1,3 +1,7 @@
+import { createParser } from "eventsource-parser";
+import { GatewayError } from "../gateway-types";
+import { modelMessages } from "../errors";
+import { rejectedProbe } from "../test-results";
 import type { GatewayModelConfig, ModelTestResult } from "../../contracts";
 import { probeModel } from "./probe";
 
@@ -27,19 +31,35 @@ export interface LiteLlmClient {
 
 /** An upstream status and a local diagnostic safe to show without the upstream body. */
 export class GatewayUpstreamError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string,
+    readonly kind: "http" | "connection" | "timeout" | "invalid" | "pages" = "http") {
     super(message);
     this.name = "GatewayUpstreamError";
   }
 }
 
+/** Management and budget calls never use a provider status as a console HTTP status. */
+export function managementFailure(error: GatewayUpstreamError, syncing = false) {
+  const status = syncing ? 503 : error.status === 504 ? 504 : 502;
+  const code = error.kind === "pages" ? "MODEL_USAGE_PAGE_LIMIT" :
+    error.kind === "invalid" ? "MODEL_GATEWAY_INVALID_RESPONSE" :
+    error.status === 504 || error.status === 408 ? "MODEL_GATEWAY_TIMEOUT" :
+    error.status === 401 || error.status === 403 ? "MODEL_GATEWAY_AUTH_FAILED" :
+    error.status === 429 ? "MODEL_GATEWAY_RATE_LIMITED" :
+    error.status < 500 ? "MODEL_GATEWAY_REJECTED" : "MODEL_GATEWAY_FAILED";
+  return new GatewayError(status, code, syncing ? modelMessages.MODEL_SYNC_FAILED : undefined);
+}
+
 const managementTimeout = 15_000;
 const completionTimeout = 600_000;
 const probeTimeout = 45_000;
+// Non-stream JSON must be inspected before delivery. Bound the decoded body even without Content-Length.
+const maxCompletionBytes = 32 * 1024 * 1024;
 const pageSize = 100;
 const maxUsagePages = 500;
 const llmRoutes = ["llm_api_routes"];
-const sseBreak = /\r?\n\r?\n/;
+// A CRLF is one line ending, even when a second ending is needed to finish a frame.
+const sseBreak = /(?:\r\n|\r(?!\n)|\n){2}/;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -54,7 +74,7 @@ function count(value: unknown): value is number {
 }
 
 function invalidResponse(): GatewayUpstreamError {
-  return new GatewayUpstreamError(502, "LiteLLM returned invalid management data");
+  return new GatewayUpstreamError(502, "LiteLLM returned invalid management data", "invalid");
 }
 
 async function json(response: Response): Promise<Record<string, unknown>> {
@@ -70,7 +90,7 @@ async function discard(response: Response): Promise<void> {
 function modelPayload({ id, alias, apiKey, config }: ManagedModelInput) {
   const base = URL.parse(config.baseURL);
   if (!base || !["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash)
-    throw new GatewayUpstreamError(400, "Invalid model provider URL");
+    throw new GatewayUpstreamError(400, "Invalid model provider URL", "invalid");
   let path = base.pathname.replace(/\/+$/, "");
   if (config.protocol === "anthropic") {
     if (!path.endsWith("/v1/messages")) path += path.endsWith("/v1") ? "/messages" : "/v1/messages";
@@ -92,39 +112,131 @@ function modelPayload({ id, alias, apiKey, config }: ManagedModelInput) {
   };
 }
 
-function sseData(frame: string): string {
-  return frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+function completionFailure(status: number, quota = false) {
+  const code = quota ? "insufficient_quota" : status === 429 ? "rate_limit_exceeded" : "upstream_error";
+  return Response.json({ error: { code, type: code, message: quota ? "本周期额度已用完，请联系系统管理员。" :
+    status === 429 ? "上游模型请求受限，请稍后重试。" : "上游模型调用失败。" } }, { status });
 }
 
-/** Replaces LiteLLM error events even when the proxy already sent HTTP 200. */
-function safeCompletion(response: Response): Response {
+// JSON.parse keeps only the last occurrence of a key. Before forwarding the original
+// bytes, reject ambiguous objects, including names written with JSON escapes. The
+// parser already validated the grammar, so only object boundaries and strings matter.
+function parseCompletion(text: string): unknown {
+  const value: unknown = JSON.parse(text);
+  const objects: Set<string>[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "{") objects.push(new Set());
+    else if (text[i] === "}") objects.pop();
+    else if (text[i] === '"') {
+      const start = i;
+      let escaped = false;
+      while (text[++i] !== '"') {
+        if (text[i] === "\\") { escaped = true; i++; }
+      }
+      const end = i;
+      while (i + 1 < text.length && /\s/.test(text[i + 1]!)) i++;
+      if (text[i + 1] !== ":") continue;
+      const key = escaped ? JSON.parse(text.slice(start, end + 1)) as string : text.slice(start + 1, end);
+      const keys = objects.at(-1)!;
+      if (keys.has(key)) throw invalidResponse();
+      keys.add(key);
+    }
+  }
+  return value;
+}
+
+const usageDetailFields: Readonly<Record<string, readonly string[]>> = {
+  prompt_tokens_details: ["audio_tokens", "cache_write_tokens", "cached_tokens", "image_tokens", "text_tokens"],
+  completion_tokens_details: ["accepted_prediction_tokens", "audio_tokens", "reasoning_tokens", "rejected_prediction_tokens", "text_tokens"],
+};
+
+/** Some gateways omit choices on the final usage frame. Only forward documented counters and token details. */
+export function isUsageOnlyCompletion(value: unknown) {
+  const result = object(value);
+  if (!result || Object.keys(result).length !== 1 || !Object.hasOwn(result, "usage")) return false;
+  const usage = object(result.usage);
+  return !!usage && count(usage.prompt_tokens) && count(usage.completion_tokens) &&
+    Object.entries(usage).every(([key, value]) => {
+      if (["prompt_tokens", "completion_tokens", "total_tokens"].includes(key)) return count(value);
+      if (!Object.hasOwn(usageDetailFields, key)) return false;
+      const details = object(value);
+      return value === null || (!!details && Object.entries(details).every(([field, tokens]) =>
+        usageDetailFields[key]!.includes(field) && count(tokens)));
+    });
+}
+
+// Inspect only protocol fields. Content, reasoning and tool arguments may themselves describe errors.
+function completionEnvelope(value: unknown, streaming = false) {
+  const result = object(value);
+  if (result?.error != null) return "error";
+  if (streaming && isUsageOnlyCompletion(result)) return "ok";
+  if (!Array.isArray(result?.choices) || result.detail != null) return "invalid";
+  for (const item of result.choices) {
+    const choice = object(item);
+    if (!choice) return "invalid";
+    if (choice.error != null || choice.finish_reason === "error") return "error";
+  }
+  return "ok";
+}
+
+/** Check the complete non-stream envelope before releasing any bytes. Keep valid model output byte-for-byte. */
+export async function safeCompletion(response: Response): Promise<Response> {
   const contentType = response.headers.get("content-type");
   const headers = contentType ? { "Content-Type": contentType } : undefined;
-  if (!contentType?.startsWith("text/event-stream") || !response.body)
-    return new Response(response.body, { status: response.status, headers });
+  if (!response.body) return completionFailure(502);
+  if (contentType?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream") {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for await (const chunk of response.body) {
+        size += chunk.byteLength;
+        if (size > maxCompletionBytes) return completionFailure(502);
+        chunks.push(chunk);
+      }
+      const bytes = Buffer.concat(chunks, size);
+      const result = completionEnvelope(parseCompletion(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+      if (result !== "ok") return completionFailure(result === "error" ? response.status : 502);
+      return new Response(bytes, { status: response.status, headers });
+    } catch { return completionFailure(502); }
+  }
 
   const encoder = new TextEncoder();
-  const streamError = encoder.encode('data: {"error":{"message":"LiteLLM completion stream failed"}}\n\n');
+  const streamError = encoder.encode('data: {"error":{"code":"upstream_error","type":"upstream_error","message":"LiteLLM completion stream failed"}}\n\n');
   let buffer = "";
+  let trailingCR = false;
+  const parser = createParser({
+    onEvent({ data, event }) {
+      if (event === "error" || (data && data.trimStart() !== "[DONE]" && completionEnvelope(parseCompletion(data), true) !== "ok"))
+        throw invalidResponse();
+    },
+  });
   const stream = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string, Uint8Array>({
     transform(chunk, controller) {
+      if (!chunk) return;
+      // Preserve the second half of a split CRLF already counted as the final CR of a frame.
+      if (trailingCR && chunk.startsWith("\n")) {
+        controller.enqueue(encoder.encode("\n"));
+        chunk = chunk.slice(1);
+      }
+      trailingCR = false;
       buffer += chunk;
       let delimiter = sseBreak.exec(buffer);
       while (delimiter) {
         const boundary = delimiter.index + delimiter[0].length;
         const frame = buffer.slice(0, delimiter.index);
         try {
-          const data = sseData(frame);
-          if (/^event:\s*error\s*$/m.test(frame) || (data && data !== "[DONE]" && object(JSON.parse(data))?.error)) {
-            controller.enqueue(streamError);
-            controller.terminate();
-            return;
-          }
+          // The parser defers a trailing CR. Inspect a complete event with an unambiguous
+          // terminator, then release the original bytes including comments and separators.
+          // Error events without data are not dispatched. Match only physical SSE lines,
+          // since Unicode line separators can occur inside JSON string values.
+          if (/(?:^|[\r\n])event:[ \t]*error[ \t]*(?=[\r\n]|$)/.test(frame)) throw invalidResponse();
+          parser.feed(frame + "\n\n");
         } catch {
           controller.enqueue(streamError);
           controller.terminate();
           return;
         }
+        trailingCR = boundary === buffer.length && buffer.endsWith("\r");
         controller.enqueue(encoder.encode(buffer.slice(0, boundary)));
         buffer = buffer.slice(boundary);
         delimiter = sseBreak.exec(buffer);
@@ -191,7 +303,7 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
         body: options.body ? JSON.stringify(options.body) : undefined,
       });
     } catch {
-      throw new GatewayUpstreamError(signal.aborted ? 504 : 502, "Could not reach LiteLLM");
+      throw new GatewayUpstreamError(signal.aborted ? 504 : 502, "Could not reach LiteLLM", signal.aborted ? "timeout" : "connection");
     }
   }
 
@@ -247,33 +359,38 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
         { id: "stream", status: "skipped" }, { id: "usage", status: "skipped" },
         ...(input.config.supportsTools ? [{ id: "tools" as const, status: "skipped" as const }, { id: "toolResult" as const, status: "skipped" as const }] : []),
       ];
-      const update = (id: ModelTestResult["checks"][number]["id"], passed: boolean, message: string) => {
-        const check = checks.find((item) => item.id === id)!;
-        check.status = passed ? "passed" : "failed";
-        check.message = passed ? undefined : message;
+      const fail = (failure: Pick<ModelTestResult["checks"][number], "code" | "message" | "details">) => {
+        checks[0] = { id: "connection", status: "failed", ...failure };
       };
+      let signal: AbortSignal | undefined;
+      let cleanupFailure: ModelTestResult["cleanupFailure"];
       const id = crypto.randomUUID();
       const alias = `mothership-test-${id}`;
       try {
         await client.upsertModel({ ...input, id, alias });
         // Configuration validation uses LiteLLM's server-side system identity, independent of personal quotas.
-        const signal = AbortSignal.timeout(probeTimeout);
+        const deadline = AbortSignal.timeout(probeTimeout);
+        signal = deadline;
         await probeModel(input.config.supportsTools, async body => successful(await client.complete({ ...body, model: alias,
           metadata: { spend_logs_metadata: { mothershipPurpose: "model_connection_test", mothershipActorId: input.actorId,
-            mothershipModelId: input.id, mothershipModelRevision: input.revision } } }, key, signal)), checks);
+            mothershipModelId: input.id, mothershipModelRevision: input.revision } } }, key, deadline)), checks);
       } catch (error) {
-        const status = error instanceof GatewayUpstreamError ? error.status : undefined;
-        const message = status === 429 ? "系统测试请求受限（429），请检查网关系统预算或上游限流后重试。" :
-          status === 401 || status === 403 ? `鉴权失败（${status}），请检查网关配置和上游 API Key。` :
-          status === 400 || status === 422 ? `请求被拒绝（${status}），请检查上游协议、模型 ID 和请求参数。` :
-          status === 504 ? "连接或响应超时，请检查上游地址和网络后重试。" :
-          status ? `模型网关返回错误（${status}），请检查服务状态后重试。` : "无法完成模型请求，请检查网关和上游连接。";
-        update("connection", false, message);
+        if (error instanceof GatewayUpstreamError && error.kind === "http" && error.status >= 400 && error.status <= 599)
+          fail(rejectedProbe(error.status));
+        else {
+          const code = signal?.aborted || (error instanceof GatewayUpstreamError && error.kind === "timeout")
+            ? "MODEL_TEST_TIMEOUT" : "MODEL_TEST_CONNECTION_FAILED";
+          fail({ code, message: modelMessages[code] });
+        }
       } finally {
         const cleanup = await Promise.allSettled([client.deleteModel(id)]);
-        if (cleanup.some((entry) => entry.status === "rejected")) update("connection", false, "Could not remove temporary model test resources");
+        if (cleanup.some((entry) => entry.status === "rejected")) {
+          const failure = { code: "MODEL_TEST_CLEANUP_FAILED", message: modelMessages.MODEL_TEST_CLEANUP_FAILED } as const;
+          if (checks.some(check => check.status === "failed")) cleanupFailure = failure;
+          else fail(failure);
+        }
       }
-      return { ok: checks.every((check) => check.status === "passed"), checks, testedAt };
+      return { ok: checks.every((check) => check.status === "passed"), checks, testedAt, ...(cleanupFailure && { cleanupFailure }) };
     },
     async setUser({ userId, budget, spend }) {
       const body = { user_id: userId, max_budget: budget, ...(spend === undefined ? {} : { spend }) };
@@ -308,7 +425,7 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
     async usage({ from, to, userId }) {
       const start = Date.parse(from);
       const end = Date.parse(to);
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) throw new GatewayUpstreamError(400, "Invalid usage time range");
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) throw new GatewayUpstreamError(400, "Invalid usage time range", "invalid");
       const query = new URLSearchParams({ start_date: timestampQuery(start), end_date: timestampQuery(Math.ceil(end / 1000) * 1000),
         page_size: String(pageSize), sort_by: "startTime", sort_order: "asc" });
       if (userId !== undefined) query.set("user_id", userId);
@@ -337,16 +454,14 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
         if (result.data.length === 0 && result.total_is_capped) return rows;
         if (result.data.length === 0 || (exactTotal !== undefined && seen.size > exactTotal)) throw invalidResponse();
       }
-      throw new GatewayUpstreamError(502, "LiteLLM usage exceeds the page limit; shorten the date range");
+      throw new GatewayUpstreamError(502, "LiteLLM usage exceeds the page limit; shorten the date range", "pages");
     },
     async complete(input, key, signal) {
       const response = await call("v1/chat/completions", { body: input, key, signal, timeoutMs: completionTimeout });
       if (response.ok) return safeCompletion(response);
       const error = object(object(await response.json().catch(() => undefined))?.error);
       const quota = response.status === 429 && [error?.type, error?.code].some(value => value === "insufficient_quota" || value === "budget_exceeded");
-      const code = quota ? "insufficient_quota" : response.status === 429 ? "rate_limit_exceeded" : "upstream_error";
-      return Response.json({ error: { code, type: code, message: quota ? "本周期额度已用完，请联系系统管理员。" :
-        response.status === 429 ? "上游模型请求受限，请稍后重试。" : "上游模型调用失败。" } }, { status: response.status });
+      return completionFailure(response.status, quota);
     },
   };
   return client;

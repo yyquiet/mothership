@@ -6,6 +6,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { makePrivate } from "../instance/storage.mjs";
 
+// Only this launch deadline can trigger a retry. Fetch timeouts and process exits cannot.
+export class NativeReadyTimeout extends Error {}
+
 function getPort() {
   return new Promise((resolve, reject) => {
     const probe = createServer();
@@ -30,7 +33,7 @@ async function exchange(origin, token, signal) {
 }
 
 /** Owns a native DSH subprocess, with a separate home, agents directory, and loopback port for each instance. */
-export function runDsh({ path, projectDirectory, entry, overlay, environment, notification = () => {} }) {
+export function runDsh({ path, projectDirectory, entry, overlay, environment, captureErrors, notification = () => {} }) {
   let child;
   let cycle;
   let target;
@@ -78,7 +81,7 @@ export function runDsh({ path, projectDirectory, entry, overlay, environment, no
       }
     }
   }
-  async function start() {
+  async function start({ readyMs = 60_000, phase = () => {}, native } = {}) {
     if (child || cycle && !cycle.signal.aborted) throw new Error("DSH is already starting or running.");
     const startup = new AbortController();
     cycle = startup;
@@ -95,9 +98,14 @@ export function runDsh({ path, projectDirectory, entry, overlay, environment, no
         "--no-open", "--host", "127.0.0.1", "--port", String(port)], {
         env: { ...process.env, ...environment, DSH_HOME: home, DSH_AGENTS_HOME: agents,
           PATH: [dirname(process.execPath), join(dirname(entry), "..", "..", "..", ".bin"), process.env.PATH ?? ""].join(delimiter) },
-        cwd: projectDirectory, windowsHide: true, stdio: ["ignore", "pipe", "ignore", "ipc"], execArgv: [],
+        // Only inherit the fixed supervisor's private stderr pipe, never a user's terminal.
+        cwd: projectDirectory, windowsHide: true, stdio: ["ignore", "pipe", captureErrors ? "inherit" : "ignore", "ipc"],
+        // The first Linux session lock reads glibc from a Node report. Avoid blocking DSH on reverse DNS.
+        execArgv: process.platform === "linux" ? ["--report-exclude-network"] : [],
       });
       child = processHandle;
+      if (native) processHandle.once("exit", (exitCode, signal) => Object.assign(native, { exitCode, signal }));
+      phase("listen");
       exited = new Promise((resolve) => {
         const finish = () => {
           if (child === processHandle) {
@@ -108,17 +116,20 @@ export function runDsh({ path, projectDirectory, entry, overlay, environment, no
           }
           resolve();
         };
-        processHandle.once("error", finish);
+        // A failed kill also emits "error". Only a failed spawn or actual exit
+        // proves that this instance can safely start another native process.
+        processHandle.on("error", () => { if (!processHandle.pid) finish(); });
         processHandle.once("exit", finish);
       });
       const ensureReady = new Promise((resolve, reject) => {
         const lines = createInterface({ input: processHandle.stdout });
-        const deadline = AbortSignal.any([startup.signal, AbortSignal.timeout(35_000)]);
-        const failed = () => reject(new Error("DSH startup ended before readiness."));
+        const deadline = AbortSignal.any([startup.signal, AbortSignal.timeout(readyMs)]);
+        const failed = () => reject(startup.signal.aborted ?
+          new Error("DSH startup ended before readiness.") : new NativeReadyTimeout());
         deadline.addEventListener("abort", failed, { once: true });
         let exchanging = false;
         lines.on("line", async line => {
-          if (exchanging || !line.startsWith("dsh web: http")) return;
+          if (deadline.aborted || exchanging || !line.startsWith("dsh web: http")) return;
           let token;
           try {
             const url = new URL(line.slice("dsh web: ".length).trim());
@@ -127,6 +138,7 @@ export function runDsh({ path, projectDirectory, entry, overlay, environment, no
             if (!token) return;
           } catch { return; }
           exchanging = true;
+          phase("authenticate");
           try {
             while (!deadline.aborted) {
               try {

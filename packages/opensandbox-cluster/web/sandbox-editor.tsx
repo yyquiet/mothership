@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ClusterApiError, type ClusterClient } from "./api/client";
+import { creationRejected, LocalError } from "./api/errors";
 import type { Pool, Resources, SandboxInput } from "./api/types";
 import { Editor, Field, Select, Textarea } from "./components";
 import { t } from "./i18n";
@@ -13,16 +14,23 @@ function newSandboxId(): string {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
+function parse(text: string, code: "INVALID_ENV" | "INVALID_COMMAND"): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new LocalError(code);
+  }
+}
 /** Validate advanced JSON before reserving any capacity. */
 function environment(text: string): Record<string, string> {
-  const parsed: unknown = JSON.parse(text);
+  const parsed: unknown = parse(text, "INVALID_ENV");
   if (
     !parsed ||
     typeof parsed !== "object" ||
     Array.isArray(parsed) ||
     Object.values(parsed).some((value) => typeof value !== "string")
   )
-    throw new Error(t("环境变量须为字符串键值对象"));
+    throw new LocalError("INVALID_ENV");
   return parsed as Record<string, string>;
 }
 /** Structured create form keeps resource units identical in both scheduling modes. */
@@ -47,7 +55,7 @@ export function SandboxEditor({
   const [target, setTarget] = useState("/workspace");
   const [resources, setResources] = useState<Resources>({ cpu: 1, memoryMb: 512, diskGb: 5, gpuCount: 0 });
   const [lease, setLease] = useState("");
-  const [countAttempted, setCountAttempted] = useState(false);
+  const [attempted, setAttempted] = useState(false);
   const labels: Record<keyof Resources, string> = {
     cpu: t("CPU（核）"),
     memoryMb: t("内存（MB）"),
@@ -59,12 +67,12 @@ export function SandboxEditor({
       title={t("新建沙盒")}
       description={t("选择池后由 Cluster 分配节点。创建失败的残留可在节点的沙盒对账中检查。")}
       close={close}
+      submitted={attempted}
       save={async () => {
-        if (countAttempted) throw new Error(t("此创建请求已发送，请关闭表单并在列表中检查，避免重复创建"));
-        if (!pool) throw new Error(t("请选择池"));
-        const command: unknown = JSON.parse(entrypoint);
+        if (!pool) throw new LocalError("SELECT_POOL");
+        const command: unknown = parse(entrypoint, "INVALID_COMMAND");
         if (!Array.isArray(command) || command.some((value) => typeof value !== "string"))
-          throw new Error(t("启动命令须为字符串数组"));
+          throw new LocalError("INVALID_COMMAND");
         const input: SandboxInput = {
           sandbox_id: id.trim(),
           resources: {
@@ -75,13 +83,24 @@ export function SandboxEditor({
           sandbox: { image: { uri: image.trim() }, entrypoint: command },
         };
         if (pool.schedulingMode === "resources" && lease) input.lease_seconds = Number(lease);
-        if (pool.schedulingMode === "count") setCountAttempted(true);
+        setAttempted(true);
         try {
           await client.createSandbox(poolId, pool.schedulingMode, input);
           saved();
         } catch (error) {
-          if (error instanceof ClusterApiError && error.createRejected) setCountAttempted(false);
+          const rejected = creationRejected(error, pool.schedulingMode);
+          if (rejected) setAttempted(false);
           saved();
+          if (
+            !rejected &&
+            !(
+              error instanceof ClusterApiError && ["ALLOCATION_CHANGED", "ALLOCATION_EXISTS"].includes(error.code ?? "")
+            )
+          )
+            throw new LocalError(
+              "CREATE_UNKNOWN",
+              error instanceof LocalError || error instanceof ClusterApiError ? error.requestId : undefined,
+            );
           throw error;
         }
       }}
@@ -98,18 +117,12 @@ export function SandboxEditor({
         >
           {pools.map((p) => (
             <option value={p.id} key={p.id}>
-              {p.name} · {p.schedulingMode}
+              {p.name} · {p.schedulingMode === "count" ? t("数量模式") : t("资源模式")}
             </option>
           ))}
         </Select>
       </Field>
-      <Field
-        label={t("沙盒 ID")}
-        value={id}
-        onChange={(e) => setId(e.target.value)}
-        disabled={countAttempted}
-        required
-      />
+      <Field label={t("沙盒 ID")} value={id} onChange={(e) => setId(e.target.value)} disabled={attempted} required />
       <Field
         label={t("镜像")}
         value={image}

@@ -1,8 +1,8 @@
-import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
+import { translatedText, useT } from "@mothership/ui/i18n";
 import { useState } from "react";
 import { App, Button, Dropdown, Spin, type MenuProps } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { CheckOutlined, LeftOutlined, RightOutlined, UserOutlined, SettingOutlined, LockOutlined, LogoutOutlined, usePageLeaveGuard } from "@mothership/ui";
+import { CheckOutlined, FailureText, LeftOutlined, RightOutlined, UserOutlined, SettingOutlined, LockOutlined, LogoutOutlined, usePageLeaveGuard } from "@mothership/ui";
 import { AccountLoginDrawer } from "@mothership/identity/web";
 import type { AccountActor } from "./account-identity";
 import type { RequestApi } from "./api";
@@ -33,7 +33,7 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
     if (working || !await requestLeave()) return;
     setWorking(true);
     try { await api(path, method, method === "POST" ? {} : undefined); await onChanged(); }
-    catch (error) { void message.error(error instanceof Error ? errorMessage(error) : t("console.accountActionFailedTryAgain")); void sessions.refetch(); }
+    catch (error) { void message.error(error instanceof Error ? <FailureText failure={error}/> : t("console.accountActionFailedTryAgain")); void sessions.refetch(); }
     finally { setWorking(false); }
   }
   async function confirmSignOut(session?: AccountSession) {

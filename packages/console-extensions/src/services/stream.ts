@@ -63,7 +63,7 @@ export function streamOperation(
         // 只序列化快照，不保留原对象的 getter 或 toJSON。
         const value = result.value;
         if (!value || typeof value !== "object" || Array.isArray(value)) return abort();
-        const snapshot = Object.fromEntries(Object.entries(value));
+        const snapshot = structuredClone(value);
         if (!valid(snapshot)) return abort();
         const chunk = encoder.encode(`event: chunk\ndata: ${JSON.stringify(snapshot)}\n\n`);
         bytes += chunk.byteLength;

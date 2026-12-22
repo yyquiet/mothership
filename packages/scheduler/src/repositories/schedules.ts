@@ -1,5 +1,6 @@
 import { and, count, desc, eq, getTableColumns, gte, inArray, lt, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { outcome, publicRun, type RunResult } from "../services/errors";
 import { run, schedule } from "../../db/schema";
 import type { Overrides, Run, Source, Status } from "../../contracts";
 
@@ -19,7 +20,7 @@ const projection = { ...getTableColumns(run), scheduledAt: instant(run.scheduled
 export function schedules(db: PostgresJsDatabase) {
   return {
     async recover() {
-      await db.update(run).set({ status: "interrupted", finishedAt: new Date().toISOString(), reason: "服务中断，未自动重试" })
+      await db.update(run).set({ ...outcome("SCHEDULER_INTERRUPTED"), finishedAt: new Date().toISOString() })
         .where(inArray(run.status, ["running", "cancelling"]));
     },
     async clean(now: number) {
@@ -47,17 +48,18 @@ export function schedules(db: PostgresJsDatabase) {
       return saved;
     },
     async insert({ source, ownerId, key, ...record }: Run) {
-      await db.insert(run).values(record);
+      await db.insert(run).values({ ...record, reasonCode: record.reasonCode ?? null });
     },
-    async finish(id: string, status: Status, reason: string | null, finishedAt: string | null) {
+    async finish(id: string, result: RunResult, finishedAt: string | null) {
       // 同一运行的结果允许重投；已终结的记录不再被迟到的状态覆盖。
-      await db.update(run).set({ status, reason, finishedAt })
+      await db.update(run).set({ ...result, finishedAt })
         .where(and(eq(run.id, id), inArray(run.status, ["running", "cancelling"])));
     },
     async latest(ids: string[]) {
       if (!ids.length) return [];
-      return db.selectDistinctOn([run.taskId], projection).from(run).innerJoin(schedule, eq(run.taskId, schedule.id))
+      const rows = await db.selectDistinctOn([run.taskId], projection).from(run).innerJoin(schedule, eq(run.taskId, schedule.id))
         .where(inArray(run.taskId, ids)).orderBy(run.taskId, desc(run.scheduledAt), desc(run.id));
+      return rows.map(publicRun);
     },
     async today() {
       const [stats] = await db.select({ success: sql<number>`count(*) filter (where status = 'success')::int`,
@@ -74,7 +76,7 @@ export function schedules(db: PostgresJsDatabase) {
           .limit(pageSize).offset((page - 1) * pageSize),
         db.select({ total: count() }).from(run).innerJoin(schedule, join).where(where),
       ]);
-      return { items, page, pageSize, total: stats.total };
+      return { items: items.map(publicRun), page, pageSize, total: stats.total };
     },
   };
 }

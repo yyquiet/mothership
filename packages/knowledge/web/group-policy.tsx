@@ -1,5 +1,6 @@
+import { FailureText } from "@mothership/ui";
 import { referenceLabel } from "@mothership/publications/web";
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Modal, Select, Space, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -46,7 +47,7 @@ export function GroupPolicy({ api, entry }: { api: BrowserApi; entry: KnowledgeE
         client.invalidateQueries({ queryKey: ["enterprise-directories"] })]);
     },
   });
-  if (state.error) return <Alert showIcon type="error" title={t("knowledge.couldNotLoadDirectoryRestrictions")} description={errorMessage(state.error)}
+  if (state.error) return <Alert showIcon type="error" title={t("knowledge.couldNotLoadDirectoryRestrictions")} description={<FailureText failure={state.error}/>}
     action={<Button onClick={() => void state.refetch()}>{t("common.retry")}</Button>}/>;
   if (!state.data || !state.data.policy && !state.data.options.length) return null;
   const { policy, options, available } = state.data;
@@ -61,7 +62,7 @@ export function GroupPolicy({ api, entry }: { api: BrowserApi; entry: KnowledgeE
     <Select aria-label={t("knowledge.selectDirectoryCondition")} placeholder={t("knowledge.chooseGroupOrDepartment")} className="ms-full-width" value={target?.value}
       options={choices} onChange={setSelected} disabled={preview.isPending || apply.isPending} showSearch={{ optionFilterProp: "label" }}/>
     <Button disabled={!target} loading={preview.isPending} onClick={() => { if (target) { apply.reset(); preview.mutate(target.choice); } }}>{t("knowledge.previewAccessChanges")}</Button>
-    {preview.error && <Alert type="error" showIcon title={errorMessage(preview.error)}/>}
+    {preview.error && <Alert type="error" showIcon title={<FailureText failure={preview.error}/>}/>}
     {review && <Modal open title={t("knowledge.confirmDirectoryRestrictions")} okText={t("common.confirmChanges")} cancelText={t("common.cancel")} confirmLoading={apply.isPending}
       okButtonProps={{ danger: review.result.gained.length > 0, disabled: apply.isError }}
       cancelButtonProps={{ disabled: apply.isPending }} onCancel={() => { if (!apply.isPending) preview.reset(); }}
@@ -74,7 +75,7 @@ export function GroupPolicy({ api, entry }: { api: BrowserApi; entry: KnowledgeE
         {changes(t("knowledge.gainingAccess"), review.result.gained)}
         <div>{t("knowledge.linkedCount", { count: review.result.references.length })}</div>
         {review.result.references.map(referenceLabel).map(row => <div key={row.key}>{row.label}</div>)}
-        {apply.error && <Alert showIcon type="error" title={errorMessage(apply.error)} description={t("knowledge.cancelThisConfirmationRefreshAndPreview")}/>}
+        {apply.error && <Alert showIcon type="error" title={<FailureText failure={apply.error}/>} description={t("knowledge.cancelThisConfirmationRefreshAndPreview")}/>}
       </Space>
     </Modal>}
   </Space>;

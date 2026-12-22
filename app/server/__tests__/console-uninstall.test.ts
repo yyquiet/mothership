@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createScheduler } from "@mothership/scheduler";
 import { createConsoleExtensions } from "@mothership/console-extensions";
-import { pack } from "@mothership/console-sdk";
+import { pack, z, defineExtension } from "@mothership/console-sdk";
 import type { ObjectStore } from "@mothership/oss";
 import type { Permissions } from "@mothership/authorization";
 import { createApp } from "../app";
@@ -11,30 +11,29 @@ import { temporaryDatabase } from "./temporary-database";
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
 const origin = "http://localhost";
 const base = "/api/console-extensions";
-const manifest = {
-  format: 1,
-  key: "retained",
-  requires: ["schedules"],
+const manifest = defineExtension({
+  key: "retained", name: "保留", host: "^2", version: "1.0.0",
+  config: { token: { type: "secret", title: "密钥" } },
+  capabilities: { scheduler: { purpose: "检查" } },
+  contributes: {
   schedules: [{ key: "check", title: "定期检查", cron: "0 2 * * *" }],
-  sdk: "^1",
-  version: "1.0.0",
-  config: { token: "secret" },
   pages: [{ key: "settings", title: "设置" }],
   operations: [
-    { key: "write", method: "PUT", input: {}, output: {} },
-    { key: "check", method: "GET", output: { configured: "boolean" } },
+    { key: "write", method: "PUT", input: z.strictObject({}), output: z.strictObject({}) },
+    { key: "check", method: "GET", output: z.strictObject({ configured: z.boolean() }) },
   ],
   resources: [{ key: "report", protocol: 1, tool: "report", title: "报表", description: "生成报表", fields: {}, inputs: {} }],
-};
+  },
+});
 const web = "export function register() {}";
 const code = `export function activate() {
   return {
     handlers: {
       async write({config}) { await config.update(0,{token:"retained-value"}); return {}; },
-      check({secrets}) { return {configured:secrets.get("token")==="retained-value"}; },
+      async check({secrets}) { return {configured:await secrets.get("token")==="retained-value"}; },
     },
-    schedules: {check({ actor, config, secrets }) {
-      if (actor || config.update || config.read().revision !== 1 || secrets.get("token") !== "retained-value" || secrets.get("other"))
+    schedules: {async check({ actor, config, secrets }) {
+      if (actor || config.update || (await config.read()).revision !== 1 || await secrets.get("token") !== "retained-value" || await secrets.get("other"))
         throw Error("retained-value");
     }},
     resources: {report() {return "report";}},
@@ -94,7 +93,7 @@ test.skipIf(!url)(
       identity,
       origin,
       objectStore,
-      protocols: async () => manifest.resources,
+      protocols: async () => manifest.contributes.resources,
       impact: async () => ({ resources: 1, versions: 1, grants: 1, references: unknownImpact ? null : 1 }),
     };
     const completed = Promise.withResolvers<void>();
@@ -147,12 +146,11 @@ test.skipIf(!url)(
     const grouped = (key: string, title: string, version = "1.0.0") =>
       pack(
         {
-          format: 1,
-          sdk: "^1.1.0",
+          name: key, host: "^2",
           key,
           version,
-          groups: [{ key: "shared", title }],
-          pages: [{ key: "reports", title: "报表", group: "shared" }],
+          contributes: { groups: [{ key: "shared", title }],
+          pages: [{ key: "reports", title: "报表", group: "shared" }] },
         },
         undefined,
         web,
@@ -215,8 +213,14 @@ test.skipIf(!url)(
     expect((await call("/api/scheduler/runs")).data).toHaveLength(1);
     const [upgraded] = await plans();
     expect(upgraded.enabled).toBe(true);
+    const [resource] = await host.registry();
+    const run = async () => resource.run({ definition: {}, input: {}, signal: new AbortController().signal });
+    expect(await run()).toBe("report");
     expect((await select(2, null)).status).toBe(200);
-    expect((await plans())[0].id).toBe(job.id);
+    await expect(run()).rejects.toThrow("扩展已停用");
+    expect(await plans()).toEqual([]);
+    expect(await host.registry()).toEqual([]);
+    expect((await call(taskPath + "/run", "POST", { revision: upgraded.revision })).status).toBe(409);
     expect((await uninstall(3)).status).toBe(409);
     await restart(true);
     expect((await uninstall(3)).status).toBe(409);
@@ -262,10 +266,10 @@ test.skipIf(!url)(
     const v3 = { ...manifest, version: "3.0.0" };
     for (const incompatible of [
       pack(manifest, code + "\n", web),
-      pack({ ...v3, config: { token: "string" } }, code, web),
+      pack({ ...v3, config: { token: { type: "string", title: "密钥" } } }, code, web),
       pack({ ...v3, config: {} }, code, web),
-      pack({ ...v3, resources: [] }, code, web),
-      pack({ ...v3, resources: [{ ...manifest.resources[0], protocol: 2 }] }, code, web),
+      pack({ ...v3, contributes: { ...v3.contributes, resources: [] } }, code, web),
+      pack({ ...v3, contributes: { ...v3.contributes, resources: [{ ...manifest.contributes.resources[0], protocol: 2 }] } }, code, web),
     ]) {
       expect((await upload(incompatible, 4, true)).status).toBe(409);
       expect((await upload(incompatible, 4)).status).toBe(409);
@@ -317,12 +321,12 @@ test.skipIf(!url)(
     expect((await select(5, null)).status).toBe(200);
     await restart();
     expect((await uninstall(6)).status).toBe(200);
-    const reinstalled = { ...v3, schedules: [...manifest.schedules,
-      { key: "new-at-reinstall", title: "重装新增", cron: "* * * * *", enabled: true }] };
+    const reinstalled = { ...v3, contributes: { ...v3.contributes, schedules: [...manifest.contributes.schedules,
+      { key: "new-at-reinstall", title: "重装新增", cron: "* * * * *", enabled: true }] } };
     const reinstalledCode = code.replace("schedules: {", 'schedules: {"new-at-reinstall"(){},');
     const bundle = pack(reinstalled, reinstalledCode, web);
     expect(await list()).toMatchObject({ uninstalled: true });
-    expect((await upload(bundle, 7, true)).data.manifest.schedules).toMatchObject(reinstalled.schedules);
+    expect((await upload(bundle, 7, true)).data.manifest.schedules).toMatchObject(reinstalled.contributes.schedules);
     expect((await upload(bundle, 7)).status).toBe(200);
     await restart();
     expect(await plans()).toMatchObject([
@@ -345,9 +349,9 @@ test.skipIf(!url)(
     expect((await upload(b, 0)).status).toBe(200);
 
     // 重装事件仍存在，后续版本首次注册的新键不能继承旧键的暂停覆盖。
-    const expanded = pack({ ...reinstalled, version: "4.0.0", schedules: [...reinstalled.schedules,
+    const expanded = pack({ ...reinstalled, version: "4.0.0", contributes: { ...reinstalled.contributes, schedules: [...reinstalled.contributes.schedules,
       { key: "added", title: "新任务", cron: "0 3 * * *" },
-      { key: "optional", title: "可选任务", cron: "0 4 * * *", enabled: false }] },
+      { key: "optional", title: "可选任务", cron: "0 4 * * *", enabled: false }] } },
       reinstalledCode.replace("schedules: {", "schedules: {added(){},optional(){},"), web);
     expect((await upload(expanded, 8)).status).toBe(200);
     await restart();
@@ -360,12 +364,12 @@ test.skipIf(!url)(
     expect((await select(9, null)).status).toBe(200);
     await restart();
     expect((await uninstall(10)).status).toBe(200);
-    const pending = { ...manifest, version: "5.0.0", schedules: [...manifest.schedules,
-      { key: "pending", title: "待生效的重装任务", cron: "0 3 * * *" }] };
+    const pending = { ...manifest, version: "5.0.0", contributes: { ...manifest.contributes, schedules: [...manifest.contributes.schedules,
+      { key: "pending", title: "待生效的重装任务", cron: "0 3 * * *" }] } };
     const pendingCode = code.replace("schedules: {", "schedules: {pending(){},");
     expect((await upload(pack(pending, pendingCode, web), 11)).status).toBe(200);
-    const next = pack({ ...pending, version: "6.0.0", schedules: [...pending.schedules,
-      { key: "later", title: "后续升级任务", cron: "0 4 * * *" }] },
+    const next = pack({ ...pending, version: "6.0.0", contributes: { ...pending.contributes, schedules: [...pending.contributes.schedules,
+      { key: "later", title: "后续升级任务", cron: "0 4 * * *" }] } },
       pendingCode.replace("schedules: {", "schedules: {later(){},"), web);
     expect((await upload(next, 12)).status).toBe(200);
     await restart();

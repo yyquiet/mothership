@@ -56,7 +56,9 @@ test.skipIf(!url)(
     const fresh = await service.status();
     const valid = { ...data, bootId: fresh.bootId, snapshot: fresh.snapshot };
     expect(fresh.mode).toBe("automatic");
-    expect((await service.send(valid, "http://other.test")).status).toBe(403);
+    const rejected = await service.send(valid, "http://other.test");
+    expect(rejected.status).toBe(403);
+    expect((await rejected.json()).error.code).toBe("INVALID_ORIGIN");
     delete permissions["extension.restart"];
     expect((await service.send(valid)).status).toBe(403);
     permissions["extension.restart"] = "all";

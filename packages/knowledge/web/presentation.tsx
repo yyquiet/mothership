@@ -1,8 +1,8 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Descriptions, Empty, Space, Spin, Tag, Typography } from "antd";
-import { WorkDrawer } from "@mothership/ui";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import type { KnowledgeConfiguration, KnowledgeDocument, KnowledgeEntry, KnowledgeServiceStatus, KnowledgeSource } from "../contracts";
-import type { BatchItem } from "./view";
+import { documentFailure, documentStage, type BatchItem } from "./view";
 
 export type NativeAction = (id?: string) => void;
 
@@ -39,9 +39,11 @@ export function DocumentStatus({ document }: { document: KnowledgeDocument }) {
   const t = useT();
   const labels = { ready: t("knowledge.ready"), processing: t("common.processing"), failed: t("knowledge.processingFailed"), deleting: t("knowledge.deleting") };
   const colors = { ready: "success", processing: "processing", failed: "error", deleting: "warning" };
+  const stage = documentStage(document.stage);
+  const failure = documentFailure(document);
   return <div><Tag color={colors[document.status]}>{labels[document.status]}</Tag>
-    {document.stage && <div className="ms-cell-note">{document.stage}</div>}
-    {document.error && <div className="knowledge-item-error">{document.error}</div>}
+    {stage && <div className="ms-cell-note">{stage}</div>}
+    {failure && <div className="knowledge-item-error"><FailureText failure={failure}/></div>}
   </div>;
 }
 
@@ -53,7 +55,8 @@ export function BatchResults<T>({ items, successText = translate("knowledge.rece
     <div className="knowledge-break"><strong>{item.label}</strong></div>
     <Tag color={item.state === "failed" ? "error" : item.state === "succeeded" ? "success" : "default"}>
       {{ queued: t("knowledge.awaitingSubmission"), pending: t("knowledge.submitting"), waiting: t("knowledge.processingVerifyResult"), succeeded: successText, failed: t("common.failed") }[item.state]}</Tag>
-    {item.error && <Typography.Text type="danger" className="knowledge-break">{item.error}</Typography.Text>}
+    {item.diagnostic ? <Typography.Paragraph type="danger" className="knowledge-break"><FailureText failure={item.diagnostic} summary={item.error}/></Typography.Paragraph>
+      : item.error && <Typography.Text type="danger" className="knowledge-break">{item.error}</Typography.Text>}
   </div>)}</div>;
 }
 
@@ -63,11 +66,11 @@ export function ServiceDrawer({ service, error, loading, onClose, onRetry }: {
 }) {
   const t = useT();
   return <WorkDrawer open title={t("knowledge.knowledgeServiceStatus")} onClose={onClose} footer={null}>
-    {loading ? <Spin/> : error ? <Alert type="error" showIcon title={errorMessage(error)} action={<Button onClick={onRetry}>{t("common.retry")}</Button>}/>
+    {loading ? <Spin/> : error ? <Alert type="error" showIcon title={<FailureText failure={error}/>} action={<Button onClick={onRetry}>{t("common.retry")}</Button>}/>
       : service ? <Space orientation="vertical" size={20} className="ms-full-width">
         <Alert showIcon type={service.state === "ready" ? "success" : service.state === "unconfigured" ? "info" : "error"}
           title={service.state === "ready" ? t("knowledge.serviceAvailable") : service.state === "unconfigured" ? t("knowledge.knowledgeModuleDisabled") : t("knowledge.cannotConnectToKnowledgeService")}
-          description={service.message ?? (service.configured ? undefined : t("knowledge.deployAndConfigureTheKnowledgeService2"))}/>
+          description={(service.configured ? t("errors.UPSTREAM_UNAVAILABLE") : t("knowledge.deployAndConfigureTheKnowledgeService2"))}/>
         <Descriptions column={1} items={[
           { key: "version", label: t("common.serviceVersion"), children: `WeKnora ${service.version}` },
           { key: "search", label: t("knowledge.platformSearch"), children: t("knowledge.semanticSearchNoGeneratedAnswers") },

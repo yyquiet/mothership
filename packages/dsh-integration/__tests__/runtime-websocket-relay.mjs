@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,9 @@ const limit = 100 * 1024 * 1024;
 
 // Exercise the real relay against a local carrier fixture without invoking a model or member workspace.
 if (process.env.MOTHERSHIP_RELAY_NATIVE_FIXTURE === "true") {
+  assert.equal(process.report.excludeNetwork, true, "native DSH diagnostics must skip reverse DNS");
+  assert.ok(process.report.getReport().header.glibcVersionRuntime, "Linux lock detection still sees glibc");
+  assert(!process.env.NODE_OPTIONS?.includes("--report-exclude-network"));
   const server = createServer((request, response) => {
     if (request.url === "/?token=fixture") response.writeHead(303, { "Set-Cookie": cookie, Location: "/" }).end();
     else response.writeHead(404).end();
@@ -28,14 +31,11 @@ if (process.env.MOTHERSHIP_RELAY_NATIVE_FIXTURE === "true") {
   console.log("dsh web: http://127.0.0.1:3081/?token=fixture");
 } else {
   const home = await mkdtemp(join(tmpdir(), "mothership-relay-frames-"));
-  const bin = join(home, "bin");
-  await mkdir(bin);
-  await writeFile(join(bin, "dsh"), '#!/bin/sh\nexec node "$MOTHERSHIP_RELAY_FIXTURE_SCRIPT"\n', { mode: 0o700 });
   const key = "w".repeat(43);
   const address = Object.values(networkInterfaces()).flat().find(item => item?.family === "IPv4" && !item.internal)?.address;
   assert(address, "The relay needs a non-loopback IPv4 address");
   const relay = spawn("node", ["/opt/mothership/relay.mjs"], {
-    env: { ...process.env, PATH: bin + ":" + process.env.PATH, HOME: home, DSH_HOME: home,
+    env: { ...process.env, HOME: home, DSH_HOME: home,
       MOTHERSHIP_RELAY_NATIVE_FIXTURE: "true", MOTHERSHIP_RELAY_FIXTURE_SCRIPT: process.argv[1],
       MOTHERSHIP_RELAY_KEY: key, MOTHERSHIP_DSH_APPEARANCE: "false",
       MOTHERSHIP_RESOURCE_ORIGIN: "", MOTHERSHIP_RESOURCE_TOKEN: "" },

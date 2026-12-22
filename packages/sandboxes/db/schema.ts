@@ -8,6 +8,8 @@ export interface WorkspaceCleanupState {
   nodeEtag: string;
   providerId: string | null;
   phase: "new" | "locating" | "ready" | "verified" | "done";
+  failureCode?: "SANDBOX_CLEANUP_PENDING" | "SANDBOX_CLEANUP_CONFIG_CHANGED" | "SANDBOX_CLEANUP_NODE_CHANGED"
+    | "SANDBOX_STORAGE_CHANGED" | "SANDBOX_RUNTIME_REQUEST_FAILED";
 }
 
 export const sandbox = pgTable("workspaces", {

@@ -43,7 +43,7 @@ export function createSkillPreview(store: { visible(scope: ResourceScope, versio
     const active = await store.visible(scope, versionId);
     if (!active || active.resource.id !== id || active.version.id !== versionId ||
       (active.resource.currentVersionId !== versionId && !await allowRuntimeVersion?.(scope, versionId))) {
-      throw new PublicationError(404, "找不到 Skill 版本");
+      throw new PublicationError(404, "找不到 Skill 版本", "SKILL_VERSION_MISSING");
     }
     return active;
   }
@@ -53,7 +53,7 @@ export function createSkillPreview(store: { visible(scope: ResourceScope, versio
     const { resource, version } = await authorizedVersion(scope, id, versionId);
     const { definition } = version;
     const tooLarge = (size: number): SkillPreview => ({ path, size, text: null, reason: "too-large" });
-    const missing = () => new PublicationError(404, "找不到 Skill 文件");
+    const missing = () => new PublicationError(404, "找不到 Skill 文件", "SKILL_FILE_MISSING");
 
     if (!isSkillManifest(definition)) {
       const bytes = legacyFiles(definition, legacyKey(resource.key, version.number)).get(path);

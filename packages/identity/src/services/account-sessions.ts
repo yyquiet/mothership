@@ -1,3 +1,4 @@
+import { accountSessionLimit } from "../../limits";
 import { parseCookies } from "better-auth/cookies";
 import type { createAuthFactory } from "../adapters/better-auth";
 import { IdentityError } from "../types";
@@ -18,7 +19,7 @@ export function createAccountSessionService(auth: Auth, transaction: ReturnType<
   async function change(request: Request, id: string, action: "set-active" | "revoke") {
     const { sessions, current } = await available(request.headers);
     const target = sessions.find(item => item.session.id === id);
-    if (!target) throw new IdentityError(404, "此账号登录已过期，请重新添加账号。");
+    if (!target) throw new IdentityError(404, "此账号登录已过期，请重新添加账号。", "ACCOUNT_SESSION_EXPIRED");
     const headers = new Headers(request.headers);
     if (current?.session.id === target.session.id) {
       // A legacy active cookie proves the same session even before its first retained-cookie write.
@@ -30,11 +31,28 @@ export function createAccountSessionService(auth: Auth, transaction: ReturnType<
     const response = await auth.handler(new Request(new URL(`/api/auth/multi-session/${action}`, request.url), {
       method: "POST", headers, body: JSON.stringify({ sessionToken: target.session.token }),
     }));
+    return sessionResponse(response);
+  }
+
+  // Account management is our JSON API. Never forward arbitrary Better Auth diagnostics or control codes.
+  function sessionFailure(status: number, nativeCode: unknown) {
+    if (status === 401 && nativeCode === "INVALID_SESSION_TOKEN")
+      return new IdentityError(status, "此账号登录已过期，请重新添加账号。", "ACCOUNT_SESSION_EXPIRED");
+    if (status === 401) return new IdentityError(status, "请重新登录", "UNAUTHENTICATED");
+    if (status === 403) return new IdentityError(status, "没有操作权限", "PERMISSION_DENIED");
+    if (status === 429) return new IdentityError(status, "请求过于频繁", "RATE_LIMITED");
+    return new IdentityError(status, "账号操作失败，请重试。", "ACCOUNT_SESSION_FAILED");
+  }
+
+  async function sessionResponse(response: Response) {
     const outgoing = new Headers({ "Cache-Control": "no-store" });
+    const retryAfter = response.headers.get("Retry-After");
+    if (retryAfter) outgoing.set("Retry-After", retryAfter);
     for (const cookie of response.headers.getSetCookie()) outgoing.append("set-cookie", cookie);
     if (!response.ok) {
-      const body = await response.json().catch(() => null) as { message?: string } | null;
-      return Response.json({ error: body?.message ?? "账号操作失败，请重试。" }, { status: response.status, headers: outgoing });
+      const body = await response.json().catch(() => null);
+      const failure = sessionFailure(response.status, body?.code);
+      return Response.json(failure.publicBody(), { status: response.status, headers: outgoing });
     }
     return Response.json({ ok: true }, { headers: outgoing });
   }
@@ -46,15 +64,16 @@ export function createAccountSessionService(auth: Auth, transaction: ReturnType<
     },
     async signIn(request: Request) {
       if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
-        throw new IdentityError(415, "登录接口仅接受 JSON 请求。");
+        throw new IdentityError(415, "登录接口仅接受 JSON 请求。", "ACCOUNT_LOGIN_JSON_REQUIRED");
       }
       const proof = await available(request.headers);
       const body = await request.clone().json().catch(() => null) as { email?: unknown } | null;
       async function authenticate(context: Auth) {
         const { sessions } = await available(request.headers, context);
-        if (sessions.length >= 5 && typeof body?.email === "string" &&
+        if (sessions.length >= accountSessionLimit && typeof body?.email === "string" &&
           !sessions.some(item => item.user.email.toLowerCase() === (body.email as string).trim().toLowerCase())) {
-          throw new IdentityError(409, "最多保留 5 个账号，请先退出一个账号后再添加。");
+          throw new IdentityError(409, `最多保留 ${accountSessionLimit} 个账号，请先退出一个账号后再添加。`,
+            "ACCOUNT_SESSION_LIMIT", { limit: accountSessionLimit });
         }
         return context.handler(request);
       }
@@ -69,8 +88,8 @@ export function createAccountSessionService(auth: Auth, transaction: ReturnType<
     },
     activate: (request: Request, id: string) => change(request, id, "set-active"),
     revoke: (request: Request, id: string) => change(request, id, "revoke"),
-    deactivate: (request: Request) => auth.handler(new Request(new URL("/api/auth/multi-session/deactivate", request.url), {
+    deactivate: async (request: Request) => sessionResponse(await auth.handler(new Request(new URL("/api/auth/multi-session/deactivate", request.url), {
       method: "POST", headers: request.headers, body: "{}",
-    })),
+    }))),
   };
 }

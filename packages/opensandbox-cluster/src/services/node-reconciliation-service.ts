@@ -132,12 +132,14 @@ export class NodeReconciliationService {
 
   private requireSuccess(response: Response): void {
     if (!response.ok)
-      throw new LifecycleError("NODE_REQUEST_FAILED", 502, `node reconciliation HTTP ${response.status}`);
+      throw new LifecycleError("NODE_REQUEST_FAILED", 502, `node reconciliation HTTP ${response.status}`, {
+        upstreamStatus: response.status,
+      });
   }
 
   private async remote(serverId: string, method: string, path: string): Promise<Response> {
     const server = this.servers.getCredentials(serverId);
-    if (!server) throw new LifecycleError("NOT_FOUND", 404, "server not found");
+    if (!server) throw new LifecycleError("NOT_FOUND", 404, "server not found", { reason: "SERVER_MISSING" });
     try {
       const target = this.resolver.resolve(serverId);
       return await this.client.request(

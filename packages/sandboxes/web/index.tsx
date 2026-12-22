@@ -1,13 +1,13 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { failureMessage, translate, useT } from "@mothership/ui/i18n";
 import { useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Table, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { usePermissions, PageHeader, TableDateTime } from "@mothership/ui";
-import { admissionHelp, expired, workspaceStatus, type Api, type Member, type Workspace, type WorkspaceOptions } from "./types";
+import { FailureText, usePermissions, PageHeader, TableDateTime } from "@mothership/ui";
+import { admissionHelp, expired, workspaceFailure, workspaceStatus, type Api, type Member, type Workspace, type WorkspaceOptions } from "./types";
 import { WorkspaceDetails } from "./workspace-details";
 import { WorkspaceForm } from "./workspace-form";
 export { RuntimePage } from "./runtime-page";
-export { expired, workspaceStatus, type Workspace } from "./types";
+export { expired, workspaceFailure, workspaceStatus, type Workspace } from "./types";
 
 type Action = "start" | "restart" | "stop" | "delete" | "retry";
 const confirms = {
@@ -68,12 +68,12 @@ export function SandboxesPage({ api, organizationId, memberId }: { api: Api; org
       extra={canAssign && <Button type="primary" disabled={!options.data || !members.data || !items.data} onClick={() => setForm("new")}>{t("sandboxes.assignWorkspace")}</Button>}/>
     <div className="ms-toolbar"><Input allowClear className="identity-user-search" aria-label={t("sandboxes.searchMemberNameOrEmail")} placeholder={t("sandboxes.searchMemberNameOrEmail")} value={search} onChange={e => setSearch(e.target.value)}/>
       <Select aria-label={t("sandboxes.workspaceStatus")} value={filter} onChange={setFilter} options={Object.entries({ all:t("sandboxes.allWorkspaces"), ready:t("common.running"), stopped:t("sandboxes.stopped"), retained:t("common.retained"), pending:t("common.processing"), expired:t("common.expired") }).map(([value,label]) => ({ value,label }))}/></div>
-    {issue && <Alert type="error" title={errorMessage(issue)} description={issue === command.error ? commandHelp : undefined}/>}
+    {issue && <Alert type="error" title={<FailureText failure={issue}/>} description={issue === command.error ? commandHelp : undefined}/>}
     <Table rowKey="id" scroll={{ x: 1120 }} dataSource={shown} loading={items.isPending} columns={[
       { title: t("common.member"), width: 205, render: (_,w) => <><strong>{w.member?.name ?? w.memberId}</strong><small className="ms-cell-note">{w.member?.email}</small>
         {!w.member?.active && <small className="ms-cell-note">{w.member?.removedAt ? (w.retained && !w.operation ? t("sandboxes.removedRestoreAfterRejoining") : t("sandboxes.removedFromOrganization")) : t("sandboxes.memberDisabled")}</small>}</> },
       { title: t("common.status"), width: 125, render: (_,w) => <><Tag color={w.error ? "error" : w.operation ? "processing" : w.state === "ready" && !expired(w) ? "success" : "default"}>{workspaceStatus(w)}</Tag>
-        {w.error && <small className="ms-cell-note">{w.error}</small>}</> },
+        {w.error && <small className="ms-cell-note">{failureMessage(workspaceFailure(w))}</small>}</> },
       { title: t("sandboxes.pool"), render: (_,w) => poolName(w) }, { title: t("sandboxes.resources"), render: (_,w) => <>{w.cpu} {t("sandboxes.cores")} {w.memoryMb} MiB<small className="ms-cell-note">{t("sandboxes.reservedStorage")} {w.diskGb} GiB</small></> },
       { title: t("sandboxes.image"), dataIndex: "image" }, { title: t("sandboxes.expires"), width: 132, render: (_,w) => <TableDateTime value={w.expiresAt}/> },
       { title: t("common.actions"), fixed: "right", width: 136, render: (_,w) => <fieldset className="ms-row-actions" disabled={command.isPending}>{actions(w)}</fieldset> },
@@ -84,6 +84,6 @@ export function SandboxesPage({ api, organizationId, memberId }: { api: Api; org
       onRetry={() => command.mutate({ w: selected, action: "retry" })}/>}
     {confirm && <Modal open title={confirms[confirm.action][0]} okText={confirms[confirm.action][0]} okButtonProps={{ danger: true }} confirmLoading={command.isPending}
       onOk={() => command.mutate({ w: confirm.w, action: confirm.action })} onCancel={() => { if (!command.isPending) { setConfirm(undefined); command.reset(); } }}>
-      <p>{confirm.w.member?.name} · {confirms[confirm.action][1]}</p>{command.error && <Alert type="error" title={errorMessage(command.error)} description={commandHelp}/>}</Modal>}
+      <p>{confirm.w.member?.name} · {confirms[confirm.action][1]}</p>{command.error && <Alert type="error" title={<FailureText failure={command.error}/>} description={commandHelp}/>}</Modal>}
   </section>;
 }

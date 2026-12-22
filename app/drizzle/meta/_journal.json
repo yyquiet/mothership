@@ -57,6 +57,41 @@
       "when": 1797337319495,
       "tag": "0007_scheduler",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797521478697,
+      "tag": "0008_extension_scoped_config",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797577144813,
+      "tag": "0009_business_error_codes",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797610142955,
+      "tag": "0010_extension_runtime_cleanup",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797656528207,
+      "tag": "0011_extension_file_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797848432529,
+      "tag": "0012_app_exports",
+      "breakpoints": true
     }
   ]
 }

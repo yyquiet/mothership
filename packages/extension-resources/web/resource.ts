@@ -18,6 +18,7 @@ export function resourceApi(api: BrowserApi, { type, installationId, generation 
   const scoped = (url: string) => url === path || url.startsWith(path + "/") ? url + "?" + query : url;
   const request: BrowserApi = (url, method, data, signal, headers) => api(scoped(url), method, data, signal, headers);
   request.page = api.page;
+  request.receipt = (url, ...args) => api.receipt(scoped(url), ...args);
   request.raw = api.raw;
   return request;
 }

@@ -58,6 +58,8 @@ export type PluginDefinition = {
   components?: PluginComponents;
   composition?: PluginCompositionSource[];
 };
+/** Advisory grant information aligned with legacy warning strings. Null preserves a text-only item. */
+export type PluginGrantGap = Pick<PluginDependency, "kind" | "versionId"> | { name: string; number: number };
 /** A private upload bound to the current account and the observed resource revision. */
 export type PluginUploadPreview = {
   id: string;
@@ -65,6 +67,7 @@ export type PluginUploadPreview = {
   definition: PluginDefinition;
   expiresAt: string;
   dependencyWarnings: string[];
+  dependencyGaps?: (PluginGrantGap | null)[];
   current: {
     id: string;
     revision: number;
@@ -87,6 +90,9 @@ export type PluginDirectPublishInput = {
 export type PluginSubmission = {
   /** Admin preview only, recomputed from current dependency policy. */
   dependencyWarnings?: string[];
+  dependencyGaps?: (PluginGrantGap | null)[];
+  /** Structural failures block approval, never inspection or rejection. */
+  dependencyFailure?: { code: string; message: string; status: number };
   id: string;
   resourceId: string | null;
   artifactId: string;
@@ -163,6 +169,8 @@ export type PluginInstallation = {
   instanceId: string | null;
 };
 
+/** Browser confirmation and download requests stay on the authenticated gateway. */
+export const appExportBrowserPath = "/api/v1/workbench/app-exports";
 /** Reserved browser gateway namespace for the managed workspace plugin center. */
 export const pluginBrowserPath = "/api/v1/workbench/plugins";
 
@@ -245,3 +253,21 @@ export type PluginReceipt = Pick<
 export type PluginReceiptReply = PluginInstallation & { source: "workspace-report"; fresh: boolean };
 /** UTF-8 source is always carried as JSON. Binary or large content has metadata only. */
 export type PluginFilePreview = PluginFile & { text: string | null };
+
+/** 最近导出的公开投影，不含企业清单、工作台凭证和存储键。 */
+export type AppExportSummary = {
+  /** User-provided settings only. A retry must re-read and authorize each current Bundle. */
+  description: string;
+  pluginNames: string[];
+  id: string;
+  name: string;
+  version: string;
+  status: "building" | "uploading" | "verifying" | "ready" | "failed" | "cancelled" | "deleting";
+  createdAt: string;
+  expiresAt: string | null;
+  size: number | null;
+  sha256: string | null;
+  errorCode: string | null;
+  errorParams?: { maxBytes: number } | null;
+  requestId: string;
+};

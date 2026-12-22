@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { knowledgeBinding as bindings, knowledgeOperation as operations } from "../../db/schema";
 import { KnowledgeError } from "../types";
@@ -23,6 +23,12 @@ export function createKnowledgeRepository(db: PostgresJsDatabase) {
       if (existing.actorId !== input.actorId || existing.fingerprint !== input.fingerprint || existing.kind !== input.kind)
         throw new KnowledgeError(409, "Request ID was already used for another operation", "idempotency_conflict");
       return { operation: existing, fresh: fresh.length > 0 };
+    },
+    /** The preceding claim verifies actor and fingerprint. Only one concurrent retry may dispatch. */
+    async retryRejectedCreate(id: string) {
+      return (await db.update(operations).set({ status: "started", updatedAt: new Date() })
+        .where(and(eq(operations.id, id), eq(operations.kind, "create"), eq(operations.status, "rejected"),
+          isNull(operations.upstreamId), isNull(operations.resourceId))).returning())[0];
     },
     async operation(id: string) { return (await db.select().from(operations).where(eq(operations.id, id)))[0] ?? null; },
     updateOperation: (id: string, patch: Partial<Pick<KnowledgeOperation, "status" | "resourceId" | "upstreamId" | "targetId" | "marker">>) =>

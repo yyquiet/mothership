@@ -13,3 +13,4 @@ export function createExtensionResourcesModule(deps: ExtensionResourceDependenci
   const { current, visible, currentVersion, publishedVersion, store: { list } } = service;
   return { plugin, current, visible, currentVersion, publishedVersion, list, run: service.run, impact: service.impact, protocols: service.protocols };
 }
+export { extensionResourceErrorCodes } from "./errors";

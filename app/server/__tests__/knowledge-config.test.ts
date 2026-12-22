@@ -61,3 +61,22 @@ test("internal OIDC pins the configured callback even with a wildcard, rejecting
     env.WEKNORA_FRONTEND_URL + "#", env.WEKNORA_FRONTEND_URL + "/a/..", "https://100.64.0.10:39980"])
     expect(() => read({ MOTHERSHIP_INTERNAL_HTTP_ORIGINS: "*", WEKNORA_FRONTEND_URL: value })).toThrow();
 });
+
+test("WeKnora diagnostics distinguish missing credentials, invalid values and the offending MCP field", () => {
+  const base = { WEKNORA_URL: "https://api.example.org", WEKNORA_FRONTEND_URL: "https://ui.example.org", WEKNORA_API_KEY: "fixture" };
+  const endpoint = { WEKNORA_MCP_ENDPOINT_ID: "valid" };
+  const token = { WEKNORA_MCP_TOKEN: "private-test-token" };
+  for (const [fields, code, field] of [
+    [{ WEKNORA_API_KEY: "" }, "CONFIG_WEKNORA_INCOMPLETE", "WEKNORA_API_KEY"],
+    [{ WEKNORA_API_KEY: "private\nkey" }, "CONFIG_WEKNORA_API_KEY_INVALID", "WEKNORA_API_KEY"],
+    [{ WEKNORA_API_KEY: "   " }, "CONFIG_WEKNORA_API_KEY_INVALID", "WEKNORA_API_KEY"],
+    [endpoint, "CONFIG_WEKNORA_MCP_INCOMPLETE", "WEKNORA_MCP_ENDPOINT_ID and WEKNORA_MCP_TOKEN together"],
+    [token, "CONFIG_WEKNORA_MCP_INCOMPLETE", "WEKNORA_MCP_ENDPOINT_ID and WEKNORA_MCP_TOKEN together"],
+    [{ ...token, WEKNORA_MCP_ENDPOINT_ID: "../private" }, "CONFIG_WEKNORA_MCP_INVALID", "WEKNORA_MCP_ENDPOINT_ID"],
+    [{ ...endpoint, WEKNORA_MCP_TOKEN: "private" }, "CONFIG_WEKNORA_MCP_INVALID", "WEKNORA_MCP_TOKEN"],
+  ] as const) {
+    const error = (() => { try { knowledgeConfig({ ...base, ...fields }); } catch (cause) { return cause; } })();
+    expect(error).toMatchObject({ code, message: expect.stringContaining(field) });
+    expect(String(error)).not.toContain("private");
+  }
+});

@@ -1,10 +1,11 @@
-import { MessageError, translate, useT } from "@mothership/ui/i18n";
+import { currentLanguage, MessageError, translatedText, useT } from "@mothership/ui/i18n";
 import * as React from "react";
 import { Alert, Button, Card, Form, Input, Space, Spin, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import type { BrowserApi } from "@mothership/ui";
 import type { Register, SlotProps } from "@mothership/console-sdk/web";
-import type { CatalogItem } from "../contracts";
+import { extensionText, type CatalogItem } from "../contracts";
+import { Settings, configurationClient } from "./settings";
 import { streamOperation } from "./stream";
 
 function scoped(path: string, organizationId?: string) {
@@ -40,7 +41,7 @@ class Boundary extends React.Component<React.PropsWithChildren, { failed: boolea
     return { failed: true };
   }
   render() {
-    return this.state.failed ? <Alert type="error" title={translate("extensions.extensionFailedToRenderRefreshOr")} /> : this.props.children;
+    return this.state.failed ? <Alert type="error" title={translatedText("extensions.extensionFailedToRenderRefreshOr")} /> : this.props.children;
   }
 }
 
@@ -49,7 +50,7 @@ function Entry({ api, item, name, source, context }: {
 }) {
   const t = useT();
   // 只在安装或授权信息变化时重新注册；宿主重绘产生的新参数对象不能重置组件状态。
-  const [View, setView] = React.useState<React.ElementType | null>();
+  const [View, setView] = React.useState<React.ElementType | MessageError>();
   React.useEffect(() => {
     const controller = new AbortController();
     const base = "/api/v1/extensions/" + item.id;
@@ -66,12 +67,21 @@ function Entry({ api, item, name, source, context }: {
       }
       const views = mod.register({
         React,
+        useText() {
+          useT();
+          return (key, fallback) => extensionText(item.locales, currentLanguage(), key, fallback);
+        },
+        config: {
+          canEdit: scope => !!item.configScopes?.includes(scope),
+          read: scope => configurationClient(api, item, scope).read(controller.signal),
+          update: (scope, revision, values) => configurationClient(api, item, scope).update(revision, values, controller.signal),
+        },
         ui: { Button, Input, Alert, Space, Card, Typography, Form },
         api: {
           canCall: (key) => item.operations.some((o) => o.key === key),
           async call(key, input, signal) {
             const targetOp = target(key, false, signal);
-            return api(targetOp.path, targetOp.method, input ?? (targetOp.method === "POST" ? {} : undefined),
+            return api(targetOp.path, targetOp.method, targetOp.method === "GET" ? undefined : input ?? {},
               targetOp.signal, { "X-Mothership-Generation": item.generation });
           },
           stream(key, input, signal) {
@@ -81,16 +91,19 @@ function Entry({ api, item, name, source, context }: {
         },
       });
       const component = views[source]?.[name];
-      if (!component) throw new MessageError("extensions.declarationAndModuleMismatch");
+      if (!component) {
+        setView(new MessageError("extensions.declarationAndModuleMismatch"));
+        return;
+      }
       setView(() => component);
     };
     void load().catch(() => {
-      if (!controller.signal.aborted) setView(null);
+      if (!controller.signal.aborted) setView(new MessageError("extensions.couldNotLoadEntryCheckThe"));
     });
     return () => controller.abort();
   }, [api, item, name, source]);
   if (View === undefined) return <Spin />;
-  if (!View) return <Alert type="error" title={t("extensions.couldNotLoadEntryCheckThe")} />;
+  if (View instanceof MessageError) return <Alert type="error" title={t(View.key)} />;
   return <Boundary><View {...context} /></Boundary>;
 }
 
@@ -113,7 +126,10 @@ export function ExtensionView({
   const match = pages.find((p) => p.url === path);
   if (loading) return <Spin />;
   if (!match) return <Alert type="warning" title={t("extensions.extensionPageDisabledOrInaccessible")}/>;
-  return <Entry key={path + match.item.generation + (match.item.organizationId ?? "")} api={api} item={match.item} source="pages" name={match.page.key} />;
+  return <React.Fragment key={path + match.item.generation + (match.item.organizationId ?? "")}>
+    <Settings api={api} target={match.item} scopes={match.item.configScopes} />
+    <Entry api={api} item={match.item} source="pages" name={match.page.key} />
+  </React.Fragment>;
 }
 
 type SlotTarget = {
@@ -131,7 +147,7 @@ export function extensionSlots(api: BrowserApi, items: CatalogItem[], ...[at, co
       a.item.key.localeCompare(b.item.key, "en") || a.slot.key.localeCompare(b.slot.key, "en"))
     .map(({ item, slot }) => ({
       key: "extension:" + item.id + ":" + slot.key,
-      label: slot.title,
+      label: extensionText(item.locales, currentLanguage(), "slots." + slot.key, slot.title),
       icon: slot.icon,
       children: <Entry key={`${item.id}:${slot.key}:${item.generation}:${item.organizationId ?? ""}`}
         api={api} item={item} source="slots" name={slot.key} context={context} />,

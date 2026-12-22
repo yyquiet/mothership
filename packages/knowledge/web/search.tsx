@@ -1,4 +1,5 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { FailureText } from "@mothership/ui";
+import { useT } from "@mothership/ui/i18n";
 import { Alert, Button, Empty, Input, Space, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import type { BrowserApi } from "@mothership/ui";
@@ -19,7 +20,7 @@ export function KnowledgeSearch({ api, resourceId, query, onQuery, disabledReaso
       onChange={event => { onQuery(event.target.value); search.reset(); }} disabled={search.isPending}/>
     <div className="knowledge-right"><Button type="primary" disabled={!!disabledReason || !query.trim()} loading={search.isPending}
       onClick={() => search.mutate(query)}>{t("knowledge.semanticSearch")}</Button></div>
-    {search.error && <Alert type="error" showIcon title={errorMessage(search.error)} description={t("knowledge.queryKeptRetryLater")}/>}
+    {search.error && <Alert type="error" showIcon title={<FailureText failure={search.error}/>} description={t("knowledge.queryKeptRetryLater")}/>}
     {!search.isPending && !search.error && search.data && <div aria-live="polite">
       {search.data.results.length ? search.data.results.map(hit => <article className="knowledge-hit" key={hit.id}>
         <div className="knowledge-section-heading"><Typography.Text strong className="knowledge-break">{hit.title}</Typography.Text>

@@ -1,8 +1,8 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { useState } from "react";
 import { Alert, Button, Card, InputNumber, Modal, Space, Switch, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { usePermissions } from "@mothership/ui";
+import { FailureText, usePermissions } from "@mothership/ui";
 import type { ExtensionQuota, UsageReport } from "../contracts";
 import { currency, gatewayPath, gatewayTime, modelsPath, type GatewayPageProps, type ModelList } from "./gateway-view";
 
@@ -32,7 +32,7 @@ function Decision({ api, row, reset, close }: GatewayPageProps & { row: Extensio
         <Space><Switch aria-label={t("models.pauseCalls")} checked={paused} onChange={setPaused}/>{t("models.pauseCalls")}</Space>
         <Typography.Text type="secondary">{t("models.usedThisMonth")} {currency(row.used)}{t("models.aZeroBudgetOrPauseBlocks")}</Typography.Text>
       </>}
-      {save.error && <Alert type="error" showIcon title={errorMessage(save.error)}/>}
+      {save.error && <Alert type="error" showIcon title={<FailureText failure={save.error}/>}/>}
     </Space>
   </Modal>;
 }
@@ -45,7 +45,7 @@ export function ExtensionQuotas({ api }: GatewayPageProps) {
   const [decision, setDecision] = useState<{ row: ExtensionQuota; reset: boolean }>();
   return <section className="gateway-stack">
     <Typography.Text type="secondary">{t("models.eachExtensionHasItsOwnBudget")}</Typography.Text>
-    {rows.error && <Alert type="error" showIcon title={errorMessage(rows.error)} action={<Button onClick={() => void rows.refetch()}>{t("common.retry")}</Button>}/>}
+    {rows.error && <Alert type="error" showIcon title={<FailureText failure={rows.error}/>} action={<Button onClick={() => void rows.refetch()}>{t("common.retry")}</Button>}/>}
     <Table<ExtensionQuota> rowKey="id" loading={rows.isPending} dataSource={rows.data} scroll={{ x: 780 }} pagination={{ hideOnSinglePage: true }}
       locale={{ emptyText: rows.error ? t("models.unableToLoad") : t("models.noInstalledExtensionsRequestingModelAccess") }} columns={[
         { title: t("common.consoleExtensions"), render: (_, row) => <>{row.key}{!row.active && <span className="ms-cell-note">{t("models.stopped")}</span>}</> },
@@ -79,7 +79,7 @@ export function ExtensionModelSummary({ api, id }: GatewayPageProps & { id: stri
     {names && <div>{t("models.authorizedModels")}{names.join(translate("common.listSeparator")) || t("common.none")}</div>}
     {row && <div>{t("models.monthlyBudget")} {currency(row.budget)} {t("models.remaining")} {currency(row.remaining)}{row.paused && t("models.paused2")}<div>{t("models.nextReset")} {gatewayTime(row.nextResetAt)}</div></div>}
     {report.data && <div>{t("models.monthlySpend")} {currency(report.data.totals.spend)} · {report.data.totals.requests} {t("models.requests")}</div>}
-    {error && <Alert type="warning" title={errorMessage(error)}/>}
+    {error && <Alert type="warning" title={<FailureText failure={error}/>}/>}
     <Typography.Text type="secondary">{t("models.manageModelGrantsAndIndependentBudgets")}</Typography.Text>
   </Card>;
 }

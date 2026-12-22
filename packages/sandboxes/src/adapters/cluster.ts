@@ -26,14 +26,24 @@ export interface Cluster {
     image: string;
     persistent: boolean;
   }): Promise<Allocation>;
+  inspectRuntime(id: string, provider: string): Promise<{ state: string; canStart: boolean }>;
+  start(id: string, provider: string): Promise<boolean>;
+  ready(id: string, provider: string): Promise<boolean>;
   get(instanceId: string): Promise<Allocation | null>;
   forgetReleased(proof: { instanceId: string; providerId: string; poolId: string; nodeId: string }): Promise<void>;
   remove(instanceId: string): Promise<boolean>;
 }
+type CreateRejection = "NO_SLOT" | "NO_RESOURCES" | "IMAGE_PULL" | "START_FAILED" | "NO_CAPACITY";
+function createRejection(code: unknown, reason: unknown): CreateRejection | undefined {
+  if (code === "NO_CAPACITY") return reason === "NO_SLOT" || reason === "NO_RESOURCES" ? reason : "NO_CAPACITY";
+  if (code === "CREATE_FAILED" && (reason === "IMAGE_PULL" || reason === "START_FAILED")) return reason;
+}
+
 export class ClusterError extends Error {
   constructor(
     readonly definitive: boolean,
     readonly status = 502,
+    readonly rejection?: CreateRejection,
   ) {
     super("Sandbox cluster request failed");
   }
@@ -62,7 +72,7 @@ export function createCluster(options: {
     return fetch(new URL(path, options.url), {
       ...init,
       headers,
-      signal: AbortSignal.timeout(15_000),
+      signal: init?.signal ?? AbortSignal.timeout(15_000),
       redirect: "error",
     }).catch(() => {
       throw new ClusterError(false);
@@ -89,8 +99,34 @@ export function createCluster(options: {
     };
   };
   const path = (id: string) => `/api/v2/sandboxes/${encodeURIComponent(id)}`;
+  const native = (id: string, provider: string) =>
+    `/api/v1/sandboxes/${encodeURIComponent(id)}/proxy/v1/sandboxes/${encodeURIComponent(provider)}`;
   return {
     runtime: createRuntimeClient(request),
+    async inspectRuntime(id, provider) {
+      const response = await request(native(id, provider) + "/runtime", { signal: AbortSignal.timeout(4000) });
+      if (!response.ok) throw new ClusterError(false, response.status);
+      const parsed = z.object({ id: z.literal(provider), state: z.string().min(1), canStart: z.boolean() })
+        .safeParse(await response.json().catch(() => null));
+      if (!parsed.success) throw new ClusterError(false);
+      return parsed.data;
+    },
+    async start(id, provider) {
+      const response = await request(path(id) + "/start", { method: "POST" });
+      if (!response.ok) throw new ClusterError(false, response.status);
+      const parsed = z.object({ sandbox_id: z.literal(id), provider_sandbox_id: z.literal(provider),
+        state: z.literal("running"), changed: z.boolean() }).safeParse(await response.json().catch(() => null));
+      if (!parsed.success) throw new ClusterError(false);
+      return parsed.data.changed;
+    },
+    async ready(id, provider) {
+      const response = await request(native(id, provider) + "/proxy/3080/__mothership/ready", {
+        headers: { "X-Mothership-Relay-Key": relayKey(options.relaySecret, id) },
+        signal: AbortSignal.timeout(3000),
+      });
+      await response.body?.cancel();
+      return response.status === 204;
+    },
     async create({ instanceId, workspaceId, image, persistent, poolId, nodeId, leaseSeconds, cpu, memoryMb, diskGb }) {
       const response = await request(`/api/v2/pools/${encodeURIComponent(poolId ?? options.poolId)}/sandboxes`, {
         method: "POST",
@@ -134,7 +170,7 @@ export function createCluster(options: {
           (response.status === 404 && code === "NOT_FOUND") ||
           (response.status === 409 && (code === "NO_CAPACITY" || code === "CREATE_FAILED")) ||
           (response.status === 502 && code === "CREATE_FAILED");
-        throw new ClusterError(definitive, response.status);
+        throw new ClusterError(definitive, response.status, definitive ? createRejection(code, body?.error?.details?.params?.reason) : undefined);
       }
       return parse(response, instanceId);
     },

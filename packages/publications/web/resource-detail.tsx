@@ -1,9 +1,9 @@
 import { referenceLabel } from "./reference-label";
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Descriptions, Empty, Space, Spin, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { TableDateTime, WorkDrawer } from "@mothership/ui";
+import { FailureText, TableDateTime, WorkDrawer } from "@mothership/ui";
 import type { OrganizationIds, ResourceReference, SystemPublicationEvent, SystemPublicationOperation } from "../contracts";
 import type { ResourcePageProps } from "./index";
 import { resourceScopeLabel } from "./organization-grant";
@@ -76,7 +76,7 @@ export function ResourceHistory({ api, path, resourceId }: { api: Api; path: str
   const events = useQuery({ queryKey: [path, resourceId, "history"], staleTime: 0,
     queryFn: () => api<SystemPublicationEvent[]>(`${path}/${resourceId}/history`) });
   if (events.isPending) return <Spin/>;
-  if (events.error) return <Alert type="error" showIcon title={errorMessage(events.error)}/>;
+  if (events.error) return <Alert type="error" showIcon title={<FailureText failure={events.error}/>}/>;
   if (!events.data?.length) return <Empty description={t("common.noActivityYet")}/>;
   return <Space orientation="vertical" size={12} className="ms-full-width">{events.data.map((event) =>
     <div key={event.id} className="ms-resource-history-entry"><TableDateTime value={event.at}/>

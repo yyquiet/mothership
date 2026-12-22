@@ -66,16 +66,16 @@ function decimalTotal(values: number[]) {
   }
   return { positive: coefficient > 0n, value: Number(`${coefficient}e-${scale}`) };
 }
-const fail = (message: string): never => {
-  throw new WorkspaceError(409, message);
+const fail = (message: string, code: NonNullable<WorkspaceError["code"]>): never => {
+  throw new WorkspaceError(409, message, code);
 };
-const bad = (message: string): never => {
-  throw new WorkspaceError(400, message);
+const bad = (message: string, code: NonNullable<WorkspaceError["code"]>): never => {
+  throw new WorkspaceError(400, message, code);
 };
 const fixedTarget = (n: RuntimeNode) => JSON.stringify([n.transportMode, n.baseUrl, n.routeHost ?? null]);
-const safeName = (s?: string) => (s === undefined ? undefined : s.trim() || bad("名称不能为空。"));
+const safeName = (s?: string) => (s === undefined ? undefined : s.trim() || bad("名称不能为空。", "SANDBOX_NAME_REQUIRED"));
 function platform(actor: Actor, action: string) {
-  if (!can(actor, action)) throw new WorkspaceError(403, "需要系统管理员权限。");
+  if (!can(actor, action)) throw new WorkspaceError(403, "需要系统管理员权限。", "SANDBOX_ADMIN_REQUIRED");
 }
 
 /** Computes resource-mode reservations from logical data and live inventory under the same scheduling lock as writes. */
@@ -101,7 +101,7 @@ export function createRuntimeService(
     await initialize();
     return (await api.pools()).filter(p => poolPurpose(p.tags) === kind);
   };
-  const missing = (): never => { throw new WorkspaceError(404, "资源不存在。"); };
+  const missing = (): never => { throw new WorkspaceError(404, "资源不存在。", "NOT_FOUND"); };
   const getPool = async (id: string) => (await pools()).find((p) => p.id === id) ?? missing();
   const getNode = async (id: string) => {
     await initialize();
@@ -111,7 +111,7 @@ export function createRuntimeService(
   };
   const verifyNode = (n: RuntimeNode, w: Workspace) => {
     if (n.id !== w.nodeId || n.poolId !== w.poolId || n.workspaceRoot !== w.nodeRoot || fixedTarget(n) !== w.nodeTarget)
-      fail("原节点或持久化目录已变更，需要运维核实。");
+      fail("原节点或持久化目录已变更，需要运维核实。", "SANDBOX_STORAGE_CHANGED");
   };
   async function usage(n: RuntimeNode, skip?: Workspace, strict = false) {
     const logical = (kind === "workspace" ? await repo.onNode(n.id) : []).filter((w) => w.id !== skip?.id);
@@ -252,7 +252,7 @@ export function createRuntimeService(
   /** Never choose another node once the assignment has recorded a data location. */
   async function select(pool: Pool, resources: Dimensions, previous?: Workspace) {
     if (poolPurpose(pool.tags) !== kind) missing();
-    if (pool.status !== "active") fail("资源池已暂停新分配。");
+    if (pool.status !== "active") fail("资源池已暂停新分配。", "SANDBOX_POOL_PAUSED");
     for (const n of await api.nodes(pool.id)) {
       if (n.poolId !== pool.id) continue;
       if (previous && n.id !== previous.nodeId) continue;
@@ -277,7 +277,7 @@ export function createRuntimeService(
     throw new WorkspaceError(
       409,
       previous ? "原数据节点当前无法接纳此配置。" : "资源池中没有可接纳此配置的节点。",
-      "NO_ELIGIBLE_NODE",
+      "NO_ELIGIBLE_NODE", { reason: previous ? "NODE" : "POOL" },
     );
   }
   /** Stopped workspaces reserve their data only; another running workspace may hold the compute slot. */
@@ -287,11 +287,11 @@ export function createRuntimeService(
     if (pool.schedulingMode === "resources") {
       const limits = capacity(n);
       if (resources.cpu > limits.cpu || resources.memoryMb > limits.memoryMb)
-        throw new WorkspaceError(409, "配置超过原数据节点的计算容量。", "NO_ELIGIBLE_NODE");
+        throw new WorkspaceError(409, "配置超过原数据节点的计算容量。", "NO_ELIGIBLE_NODE", { reason: "NODE_COMPUTE" });
       if (resources.diskGb > previous.diskGb) {
         const u = await usage(n, previous, true);
         if (!u.complete || u.reservedDiskGb + resources.diskGb > limits.diskGb)
-          throw new WorkspaceError(409, "原数据节点的存储预留不足或实例资源未知。", "NO_ELIGIBLE_NODE");
+          throw new WorkspaceError(409, "原数据节点的存储预留不足或实例资源未知。", "NO_ELIGIBLE_NODE", { reason: "NODE_STORAGE" });
       }
     }
     return { nodeId: n.id, nodeRoot: n.workspaceRoot, nodeTarget: fixedTarget(n) };
@@ -306,8 +306,11 @@ export function createRuntimeService(
     getPool,
     select,
     initialize,
+    /** Read the workspace topology without fetching capacity and native inventories. */
+    recoveryPools: pools,
+    verifyNode,
     async verifyLocation(w: Workspace) {
-      if (!w.nodeId) fail("工作台缺少数据节点配置，请检查工作台资源。");
+      if (!w.nodeId) fail("工作台缺少数据节点配置，请检查工作台资源。", "SANDBOX_NODE_MISSING");
       verifyNode(await getNode(w.nodeId!), w);
     },
     async options(a: Actor, org: string) {
@@ -332,7 +335,7 @@ export function createRuntimeService(
       platform(a, "pool.manage");
       return exclusive(async () => {
         const p = id ? await getPool(id) : null;
-        if (p && input.mode && p.schedulingMode !== input.mode) bad("资源池模式不可变更。");
+        if (p && input.mode && p.schedulingMode !== input.mode) bad("资源池模式不可变更。", "SANDBOX_POOL_MODE_FIXED");
         const name = safeName(input.name) ?? p?.name;
         const def = input.defaultLeaseSeconds ?? p?.defaultLeaseSeconds ?? policy.leaseSeconds;
         const max = input.maxLeaseSeconds ?? p?.maxLeaseSeconds ?? policy.maxLeaseSeconds;
@@ -345,7 +348,7 @@ export function createRuntimeService(
           max < def ||
           max > 94608000
         )
-          bad("请检查资源池名称及租期。");
+          bad("请检查资源池名称及租期。", "SANDBOX_POOL_SETTINGS_INVALID");
         const newId = id ?? crypto.randomUUID();
         await api.mutate(id ? "pools/" + encodeURIComponent(id) : "pools", id ? "PUT" : "POST", {
           id: newId,
@@ -363,8 +366,8 @@ export function createRuntimeService(
       platform(a, "pool.manage");
       return exclusive(async () => {
         await getPool(id);
-        if (id === defaultPoolId) fail("内置资源池不可删除。");
-        if ((await repo.inPool(id)).length || (await api.nodes(id)).length) fail("资源池仍有关联节点或工作台。");
+        if (id === defaultPoolId) fail("内置资源池不可删除。", "SANDBOX_BUILTIN_POOL_PROTECTED");
+        if ((await repo.inPool(id)).length || (await api.nodes(id)).length) fail("资源池仍有关联节点或工作台。", "SANDBOX_POOL_REFERENCED");
         await api.mutate("pools/" + encodeURIComponent(id), "DELETE");
       });
     },
@@ -372,7 +375,7 @@ export function createRuntimeService(
       platform(a, "node.manage");
       return exclusive(async () => {
         const n = id ? await getNode(id) : null;
-        const poolId = input.poolId ?? n?.poolId ?? bad("请选择资源池。");
+        const poolId = input.poolId ?? n?.poolId ?? bad("请选择资源池。", "SANDBOX_POOL_REQUIRED");
         const p = await getPool(poolId);
         const name = safeName(input.name) ?? n?.name;
         const baseUrl = input.baseUrl ?? n?.baseUrl;
@@ -383,7 +386,7 @@ export function createRuntimeService(
           !/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+$/.test(root) ||
           root.split("/").some((s) => s === "." || s === "..")
         )
-          bad("节点目录无效。");
+          bad("节点目录无效。", "SANDBOX_NODE_DIRECTORY_INVALID");
         if (input.baseUrl !== undefined || !n) {
           const u = baseUrl && URL.canParse(baseUrl) ? new URL(baseUrl) : null;
           if (
@@ -395,24 +398,24 @@ export function createRuntimeService(
             u.hash ||
             u.pathname !== "/"
           )
-            bad("节点连接地址无效。");
+            bad("节点连接地址无效。", "SANDBOX_NODE_ADDRESS_INVALID");
           if (baseUrl !== n?.baseUrl) {
             for (const candidate of await api.pools())
               if ((await api.nodes(candidate.id)).some(other => other.id !== n?.id && nodeConnectionOrigin(other.baseUrl) === nodeConnectionOrigin(baseUrl!)))
-                fail("节点连接地址已登记，请为不同资源池使用独立节点。");
+                fail("节点连接地址已登记，请为不同资源池使用独立节点。", "SANDBOX_NODE_ADDRESS_TAKEN");
           }
         }
         if (
           (!n && !input.apiKey) ||
           (input.apiKey !== undefined && (!input.apiKey.trim() || /[\x00-\x1f]/.test(input.apiKey)))
         )
-          bad("节点凭据无效。");
+          bad("节点凭据无效。", "SANDBOX_NODE_CREDENTIAL_INVALID");
         if (n && (poolId !== n.poolId || baseUrl !== n.baseUrl || root !== n.workspaceRoot)) {
-          if ((await repo.onNode(n.id)).length) fail("有工作台引用的节点无法更改数据位置。");
+          if ((await repo.onNode(n.id)).length) fail("有工作台引用的节点无法更改数据位置。", "SANDBOX_NODE_STORAGE_REFERENCED");
           const inventory = await api.inventory(n.id);
           if (inventory.unbound.length || inventory.bindings.some((b) => !terminal.has(b.state)))
-            fail("有运行实例的节点无法更改数据位置。");
-          if (baseUrl !== n.baseUrl && !input.apiKey) bad("更换节点地址时必须重新提供凭据。");
+            fail("有运行实例的节点无法更改数据位置。", "SANDBOX_NODE_STORAGE_ACTIVE");
+          if (baseUrl !== n.baseUrl && !input.apiKey) bad("更换节点地址时必须重新提供凭据。", "SANDBOX_NODE_CREDENTIAL_REQUIRED");
         }
         const resizing = (["cpuCapacity", "memoryCapacityMb", "diskCapacityGb", "maxSandboxes"] as const).some(
           key => input[key] !== undefined && input[key] !== n?.[key],
@@ -427,21 +430,21 @@ export function createRuntimeService(
             input.memoryCapacityMb !== undefined ||
             input.diskCapacityGb !== undefined
           )
-            bad("数量池仅接受数量容量。");
+            bad("数量池仅接受数量容量。", "SANDBOX_COUNT_REQUIRED");
           const max = input.maxSandboxes ?? n?.maxSandboxes;
-          if (max == null || max < (n ? 0 : 1)) bad("数量容量无效。");
-          if (max! < u.allocatedCount) fail("容量低于已分配数量。");
+          if (max == null || max < (n ? 0 : 1)) bad("数量容量无效。", "SANDBOX_COUNT_INVALID");
+          if (max! < u.allocatedCount) fail("容量低于已分配数量。", "SANDBOX_COUNT_IN_USE");
         } else {
-          if (input.maxSandboxes !== undefined) bad("资源池需要 CPU、内存和存储容量。");
+          if (input.maxSandboxes !== undefined) bad("资源池需要 CPU、内存和存储容量。", "SANDBOX_DIMENSIONS_REQUIRED");
           const c = {
             cpu: input.cpuCapacity ?? n?.cpuCapacity,
             memoryMb: input.memoryCapacityMb ?? n?.memoryCapacityMb,
             diskGb: input.diskCapacityGb ?? n?.diskCapacityGb,
           };
-          if (dimensions.some((d) => !c[d] || c[d]! <= 0)) bad("资源容量必须为正数。");
+          if (dimensions.some((d) => !c[d] || c[d]! <= 0)) bad("资源容量必须为正数。", "SANDBOX_DIMENSIONS_INVALID");
           if (decimalTotal([...u.cpuReservations, -c.cpu!]).positive || c.diskGb! < u.reservedDiskGb || c.memoryMb! < u.allocated.memoryMb)
-            fail("容量低于已分配资源。");
-          if (n && !u.complete && dimensions.some((d) => c[d]! < capacity(n)[d])) fail("实例资源未知，无法安全缩容。");
+            fail("容量低于已分配资源。", "SANDBOX_DIMENSIONS_IN_USE");
+          if (n && !u.complete && dimensions.some((d) => c[d]! < capacity(n)[d])) fail("实例资源未知，无法安全缩容。", "SANDBOX_USAGE_UNKNOWN");
         }
         const newId = id ?? crypto.randomUUID();
         await api.mutate(id ? "servers/" + encodeURIComponent(id) : "servers", id ? "PUT" : "POST", {
@@ -465,11 +468,11 @@ export function createRuntimeService(
       platform(a, "node.manage");
       return exclusive(async () => {
         await getNode(id);
-        if (id === defaultNodeId) fail("内置节点不可删除。");
-        if ((await repo.onNode(id)).length) fail("节点仍有关联工作台。");
+        if (id === defaultNodeId) fail("内置节点不可删除。", "SANDBOX_BUILTIN_NODE_PROTECTED");
+        if ((await repo.onNode(id)).length) fail("节点仍有关联工作台。", "SANDBOX_NODE_REFERENCED");
         const inventory = await api.inventory(id);
         if (inventory.unbound.length || inventory.bindings.some((b) => !terminal.has(b.state)))
-          fail("节点仍有关联实例。");
+          fail("节点仍有关联实例。", "SANDBOX_NODE_ALLOCATED");
         await api.mutate("servers/" + encodeURIComponent(id), "DELETE");
       });
     },

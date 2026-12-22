@@ -1,6 +1,30 @@
 import { expect, spyOn, test } from "bun:test";
 import { Elysia, t } from "elysia";
 import { createApp } from "../app";
+import { requestIdFor } from "@mothership/api/server";
+
+test("宿主分派时分配的跟踪标识用于成功、失败和流式响应，不采信调用方标识", async () => {
+  const issued: string[] = [];
+  const service = createApp(new Elysia()
+    .get("/api/users/:id", ({ request, params, status }) => {
+      issued.push(requestIdFor(request));
+      return params.id === "missing" ? status(404, { error: "不存在" }) : { name: "示例" };
+    })
+    .post("/api/v1/extensions/:id/operations/:key/stream", ({ request }) => {
+      issued.push(requestIdFor(request));
+      return new Response("event: done\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } });
+    }));
+  for (const path of ["/api/users/one", "/api/users/missing", "/api/v1/extensions/example/operations/ask/stream"]) {
+    const response = await service.handle(new Request("http://localhost" + path, {
+      method: path.endsWith("stream") ? "POST" : "GET", headers: { "X-Request-Id": "external" },
+    }));
+    const id = issued[issued.length - 1];
+    expect(response.headers.get("X-Request-Id")).toBe(id);
+    expect(id).not.toBe("external");
+    if (!path.endsWith("stream")) expect((await response.json()).requestId).toBe(id);
+  }
+  expect(new Set(issued).size).toBe(3);
+});
 
 const app = createApp(new Elysia()
   .get("/api/users", () => [{ id: "user" }])

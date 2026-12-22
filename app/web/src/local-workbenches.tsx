@@ -1,8 +1,8 @@
-import { currentLanguage, errorMessage, translate, useIssue, useT } from "@mothership/ui/i18n";
+import { currentLanguage, translate, useIssue, useT } from "@mothership/ui/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Collapse, Descriptions, Modal, Space, Tooltip, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { WorkDrawer } from "@mothership/ui";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import type { LocalWorkbench, WorkbenchOperation } from "@mothership/workbenches/contracts";
 import { ApiError, type RequestApi } from "./api";
@@ -10,7 +10,7 @@ import { localOperation, refreshForLocalRetry, unconfirmed, waitForLocalHandoff 
 import { useDshUpdate } from "./dsh-update";
 import { localWorkbenchCommand } from "./local-workbench-command";
 import { LocalWorkbenchSetup, osNames, WorkbenchCommandText, type SetupIntent } from "./local-workbench-setup";
-import { localizedHandoff, openWorkbenchTab, WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
+import { submitHandoff, type WorkbenchHandoff, openWorkbenchTab, WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 
 import { catalogKey, newWorkbenchRequestId, postWorkbench, retryable, type Catalog, type useWorkbenchCatalog } from "./local-workbench-api";
 
@@ -25,6 +25,21 @@ function readableStatus(item: LocalWorkbench): WorkbenchCardStatus {
 }
 
 const running = (operation: WorkbenchOperation | undefined) => operation?.status === "queued" || operation?.status === "dispatched";
+
+/** A device diagnostic must never select an unrelated console message or control a retry. */
+export function restartFeedback(result?: Pick<WorkbenchOperation, "status" | "errorCode">) {
+  if (result?.status === "expired" || (result?.status === "failed" && result.errorCode === "RESULT_UNKNOWN"))
+    return { type: "warning", title: translate("errors.RESULT_UNKNOWN") } as const;
+  if (result?.status !== "failed") return;
+  switch (result.errorCode) {
+    case "DSH_STATE": return { type: "warning", title: translate("console.restartStateChanged") } as const;
+    case "DEVICE_OFFLINE": return { type: "error", title: [translate("errors.DEVICE_OFFLINE"),
+      translate("console.reconnectOnTheOriginalDevice")].join(" · ") } as const;
+    case "GENERATION_CHANGED": return { type: "error", title: translate("errors.GENERATION_CHANGED") } as const;
+    case "ACCESS_REVOKED": return { type: "error", title: translate("errors.ACCESS_REVOKED") } as const;
+    default: return { type: "error", title: translate("console.dshRestartFailedCheckTheStartup") } as const;
+  }
+}
 
 const launcherRoots = {
   macos: "~/Library/Application Support/Mothership/LocalWorkbenches",
@@ -43,7 +58,7 @@ function LocalWorkbenchRunGuide({ item }: { item: LocalWorkbench }) {
     stop = localWorkbenchCommand({ ...device, action: "stop" });
     resume = localWorkbenchCommand({ ...device, action: "resume" });
   } catch (error) {
-    return <Alert type="error" title={errorMessage(error as Error)}/>;
+    return <Alert type="error" title={<FailureText failure={error as Error}/>}/>;
   }
   return <div>
     <Typography.Title level={5}>{t("console.stopAndRestart")}</Typography.Title>
@@ -105,6 +120,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
     refetchInterval: query => running(query.state.data ?? operation) ? 2000 : false,
   });
   const result = status.data ?? operation;
+  const restartIssue = restartFeedback(result);
   const restarting = running(result);
   const allowed = new Set(item.allowedActions);
   const update = useDshUpdate(api, allowed.has("update") && !restarting ? path + "/dsh-update" : undefined,
@@ -149,7 +165,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
     setIssue(undefined);
     try {
       const original = target ? { returnTo: target.returnTo, expectedOriginId: target.originId } : undefined;
-      const result = await api<{ url: string; operationId?: string }>(path + "/connect", "POST",
+      const result = await api<WorkbenchHandoff & { operationId?: string }>(path + "/connect", "POST",
         direct ? { mode, expectedGeneration: item.bindingGeneration, ...original } : original,
         direct ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : signal);
       if (signal.aborted) return;
@@ -160,9 +176,9 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
         return;
       }
       const operation = direct ? localOperation(result, target?.originId) : undefined;
-      if (target) location.replace(localizedHandoff(result.url));
+      if (target) submitHandoff(result);
       else if (pendingLaunch && !pendingLaunch.tab.closed) {
-        pendingLaunch.tab.location.replace(localizedHandoff(result.url, pendingLaunch));
+        submitHandoff(result, pendingLaunch);
         launch.current = null;
         if (operation) {
           const status = await waitForLocalHandoff(api, path, operation, signal);
@@ -264,8 +280,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
         title={t("console.localOpenCancelled")}/>}
       {issue && !managing && <Alert type="error" title={issue}/>}
       {restarting && <Alert type="info" title={t("console.restartingDsh")}/>}
-      {result?.status === "expired" && <Alert type="warning" title={t("console.restartUnconfirmedCheckDeviceStatus")}/>}
-      {result?.status === "failed" && <Alert type="error" title={t("console.dshRestartFailedCheckTheStartup")}/>}
+      {restartIssue && <Alert {...restartIssue}/>}
       {status.error && <Alert type="warning" title={t("console.couldNotReadRestartResult")} action={
         <Button size="small" onClick={() => void status.refetch()}>{t("common.retry")}</Button>}/>}
     </WorkbenchCard>
@@ -328,7 +343,7 @@ export function LocalWorkbenchList({ api, base, catalog, intent, setIntent, reco
     void refresh();
   }
   return <>
-    {catalog.error && <Alert type="error" title={errorMessage(catalog.error)} action={retryable(catalog.error) ?
+    {catalog.error && <Alert type="error" title={<FailureText failure={catalog.error}/>} action={retryable(catalog.error) ?
       <Button size="small" aria-label={t("console.reloadLocalWorkspaces")} onClick={() => void refresh()}>{t("common.retry")}</Button> : undefined}/>}
     {reconnect && !unauthorized && !catalog.isPending && !items.some(item => item.id === reconnect.workspaceId) &&
       <Alert type="error" title={t("console.workspaceNoLongerAccessibleReturnTo")}/>}

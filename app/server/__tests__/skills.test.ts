@@ -18,7 +18,7 @@ type Inspected = {
     id: string; name: string; existing: { id: string; revision: number } | null;
     diff: { added: string[]; changed: string[]; removed: string[] }; unchanged: boolean;
   }[];
-  failures: { name: string; error: string }[];
+  failures: { name: string; error: string; code?: string }[];
 };
 type Imported = { results: { id: string; resourceId?: string; status: "created" | "updated" | "unchanged" | "failed"; error?: string; reinspectionRequired?: boolean }[] };
 
@@ -107,7 +107,7 @@ test.skipIf(!database)("Skill imports a complete binary bundle as a private draf
     const stale = (await (await inspect(overwriteFiles)).json()).data as Inspected;
     expect(pending.packages[0]?.diff).toEqual({ added: ["references/notes.md"], changed: ["scripts/task.sh"], removed: ["references/nested/file.bin"] });
     expect((await commit(pending)).results[0]?.status).toBe("updated");
-    expect((await commit(stale)).results[0]).toMatchObject({ status: "failed", reinspectionRequired: true });
+    expect((await commit(stale)).results[0]).toMatchObject({ status: "failed", code: "SKILL_REINSPECT", reinspectionRequired: true });
     const releaseWhileDraftExists = (await (await inspect([[name + ".zip", zipBytes]])).json()).data as Inspected;
     expect((await commit(releaseWhileDraftExists)).results[0]?.status).toBe("unchanged");
     const secondDraft = (await (await request(url)).json()).data as { revision: number; organizationIds: string[] };
@@ -232,6 +232,10 @@ test.skipIf(!database)("Skill inspection rejects ambiguous paths and reports inv
     const preview = (await response.json()).data as Inspected;
     expect(preview.packages.map(({ name }) => name).sort()).toEqual([another, name]);
     expect(preview.failures.map(({ name }) => name).sort()).toEqual(["conflicting", "invalid-name", "oversize"]);
+    const failed = Object.fromEntries(preview.failures.map(item => [item.name, item]));
+    expect(failed.conflicting.code).toBe("SKILL_PATH_CONFLICT");
+    expect(failed["invalid-name"].code).toBe("SKILL_DIRECTORY_MISMATCH");
+    expect(failed.oversize).toMatchObject({ code: "SKILL_FILE_SIZE_LIMIT", details: { params: { maxBytes: 20 * 1024 * 1024 } } });
     const first = await request(path + "/import", { body: {
       uploadId: preview.uploadId, selections: [{ id: preview.packages[0]!.id }],
     } });
@@ -284,5 +288,20 @@ test.skipIf(!database)("migration-era Skill keys keep their resource identity ac
       expect((await commit(inspected)).results[0]).toMatchObject({ status: "updated", resourceId: id });
     }
     expect((await (await request(url)).json()).data).toMatchObject({ key: oldKey, draft: { name } });
+  } finally { await fixture.cleanup(); }
+});
+
+test.skipIf(!database)("Skill batch limit returns the actual bound, a safe error and the matching trace", async () => {
+  const fixture = await setup();
+  try {
+    const files = Array.from({ length: 51 }, (_, i): FileInput => [`batch/s${i}/SKILL.md`, rootFile("s" + i)]);
+    const accepted = await fixture.inspect(files.slice(0, 50));
+    expect(accepted.ok).toBe(true);
+    expect((await accepted.json()).data.packages).toHaveLength(50);
+    const response = await fixture.inspect(files);
+    expect(response.status).toBe(413);
+    const body = await response.json();
+    expect(body.requestId).toBe(response.headers.get("X-Request-Id"));
+    expect(body.error).toEqual({ code: "SKILL_BATCH_LIMIT", message: "一次最多上传 50 个 Skill", details: { params: { limit: 50 } } });
   } finally { await fixture.cleanup(); }
 });

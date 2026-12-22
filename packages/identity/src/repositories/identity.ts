@@ -30,7 +30,7 @@ export async function assertGrantUsers(db: PostgresJsDatabase, userIds: readonly
   const ids = [...new Set(userIds)];
   if (!ids.length) return;
   const users = await db.select({ id: user.id }).from(user).where(inArray(user.id, ids));
-  if (users.length !== ids.length) throw new IdentityError(400, "Unknown grant user");
+  if (users.length !== ids.length) throw new IdentityError(400, "Unknown grant user", "GRANT_USER_UNKNOWN");
 }
 
 /** Existing grants remain valid records while a tenant is suspended. */
@@ -38,9 +38,9 @@ export async function assertGrantOrganizations(db: PostgresJsDatabase, organizat
   const ids = [...new Set(organizationIds)];
   if (!ids.length) return;
   if (ids.some(id => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)))
-    throw new IdentityError(422, "Unknown grant organization");
+    throw new IdentityError(422, "Unknown grant organization", "GRANT_ORGANIZATION_UNKNOWN");
   const rows = await db.select({ id: organization.id }).from(organization).where(inArray(organization.id, ids));
-  if (rows.length !== ids.length) throw new IdentityError(422, "Unknown grant organization");
+  if (rows.length !== ids.length) throw new IdentityError(422, "Unknown grant organization", "GRANT_ORGANIZATION_UNKNOWN");
 }
 
 type Membership = typeof member.$inferSelect;

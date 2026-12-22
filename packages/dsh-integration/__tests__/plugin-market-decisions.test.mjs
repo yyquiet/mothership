@@ -9,7 +9,7 @@ const react = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 let snapshot;
 const serverReact = { ...react, useSyncExternalStore: () => snapshot };
-function component(file) {
+function component(file, renderer = serverReact) {
   const output = buildSync({
     entryPoints: [fileURLToPath(new URL("../image/plugins/views/" + file + ".mjs", import.meta.url))],
     bundle: true,
@@ -21,7 +21,7 @@ function component(file) {
   const module = { exports: {} };
   // Intranet HTTP exposes getRandomValues but may omit randomUUID.
   new Function("require", "module", "exports", "crypto", output.outputFiles[0].text)(
-    (id) => (id === "react" ? serverReact : require(id)),
+    (id) => (id === "react" ? renderer : require(id)),
     module,
     module.exports,
     { getRandomValues: crypto.getRandomValues.bind(crypto) },
@@ -327,6 +327,16 @@ test("member enable retries echo the observed epoch with the same ID, and a late
   expect(requests[2].enableEpoch).toBe(4);
 });
 
+test("a submission permission denial shows the actual reason without reconnecting a valid workspace", () => {
+  const { Submissions } = component("submissions");
+  snapshot = { denied: true, denial: { code: "submission-denied", wireCode: "SUBMISSION_DENIED" } };
+  const html = render(Submissions, { api: {} });
+  expect(html).toContain("当前账号无权投稿此插件");
+  expect(html).not.toContain("工作台访问已失效");
+  snapshot = { denied: true };
+  expect(render(Submissions, { api: {} })).toContain("工作台访问已失效");
+});
+
 test("a disappeared submission closes the stale withdrawal and requests a fresh list", async () => {
   const { withdrawSubmission } = component("submissions");
   const state=createMarketState(), settled=[];
@@ -475,4 +485,79 @@ test("transient Host observation failures never direct a local enterprise user t
     expect(html).not.toContain("中管理此插件");
     expect(html).not.toContain("升级到");
   }
+});
+
+for (const control of ["Continue", "Controls"]) {
+  test.each([401, 403])(control + " clears the current view on %d but ignores a previous connection's denial", async status => {
+    const { createInstallActions } = component("../install-actions", {
+      ...serverReact,
+      useState: initial => [typeof initial === "function" ? initial() : initial, () => {}],
+      useEffect() {},
+    });
+    const state = createMarketState();
+    const requests = [];
+    const actions = createInstallActions({
+      rpc: { async call(_path, _method, { args }) {
+        requests.push(args.input);
+        throw Error("opaque native failure");
+      } },
+    }, { currentBinding: () => "binding", installed: async () => { throw { status }; } });
+    const click = () => {
+      const node = actions[control]({
+        installation: { ...receipt, operationId: "original", policy: "allowed", resumable: true },
+        refresh: () => { throw Error("must not reload on denial"); },
+        onDenied: state.denialHandler(),
+      });
+      return node.props.children.at(-1).props.onClick();
+    };
+    await state.read("list", async () => [row]);
+    const old = click();
+    state.reset();
+    await state.read("list", async () => [other]);
+    await old;
+    expect(state.getSnapshot().list.data).toEqual([other]);
+    await state.read("detail", async () => other);
+    const current = click();
+    await state.read("inventory", async () => [other], true);
+    await current;
+    expect(state.getSnapshot()).toEqual({ denied: true });
+    expect(requests.map(input => input.method)).toEqual(Array(2).fill(control === "Continue" ? "resume" : "toggle"));
+    if (control === "Continue") expect(requests.map(input => input.operationId)).toEqual(["original", "original"]);
+  });
+}
+
+test("a hidden denial is delivered on remount only to the same native generation", async () => {
+  const { registerMarket } = component("../client");
+  const { settleHiddenAuthorAttempt } = component("../author-attempt");
+  const { AuthorForm } = component("author", {
+    ...serverReact,
+    useState: initial => [initial(), () => {}],
+    useLayoutEffect: effect => effect(),
+  });
+  let id = 1, submissions;
+  registerMarket({
+    connection: { generation: { getSnapshot: () => ({ id }) } },
+    effect() {},
+    slots: {
+      inject: (_, register) => register(),
+      register({ id }, render) { if (id.endsWith("/submissions")) submissions = render; },
+    },
+  }, { AuthorForm, api: { currentBinding: () => "same-binding" } });
+  const { authorDraft } = submissions().props;
+  const state = createMarketState();
+  const check = Promise.withResolvers();
+  const old = authorDraft.get();
+  old.attempt = { cancel: () => check.promise };
+  const pending = settleHiddenAuthorAttempt(old, old.attempt);
+  id++;
+  const current = authorDraft.get();
+  current.notes = "new draft";
+  check.reject({ status: 401 });
+  await pending;
+  expect(authorDraft.get()).toEqual({ notes: "new draft" });
+  current.attempt = { cancel: async () => { throw { status: 403, code: "maintainer-required" }; } };
+  await settleHiddenAuthorAttempt(current, current.attempt);
+  expect(AuthorForm({ memory: authorDraft.get(), onDenied: state.denialHandler() })).toBeNull();
+  await Promise.resolve();
+  expect(state.getSnapshot().denial.code).toBe("maintainer-required");
 });

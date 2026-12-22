@@ -1,0 +1,1 @@
+ALTER TABLE "console_extension" ADD COLUMN "runtime_cleanup" jsonb;

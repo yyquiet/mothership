@@ -117,7 +117,8 @@ test.skipIf(!database)("an open workbench retains its original identity through 
   const original = await send.me();
   const workbenches = createWorkbenchSessions();
   const ticket = workbenches.issue({ workspaceId: "workspace-a", organizationId: "organization-a", identityCookie: send.cookieHeader() });
-  const connection = workbenches.redeem(ticket!, "workspace-a")!;
+  const { selector, proof } = workbenches.bind(ticket!, "workspace-a")!;
+  const connection = workbenches.redeem(selector, "workspace-a", proof)!;
   const stored = workbenches.read(connection, "workspace-a")!;
   await send("/api/auth/sign-in/email", "POST", users[1]);
   const accounts = await send.sessions();

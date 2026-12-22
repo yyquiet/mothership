@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createWorkbenchRecovery } from "../image/appearance/recovery.mjs";
+import { createWorkbenchRecovery } from "../image/workbench/recovery.mjs";
 
 /** Advances wall time and asynchronous completions without waiting through deployment windows. */
 function fixture() {

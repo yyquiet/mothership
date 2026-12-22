@@ -1,5 +1,6 @@
 import type { Actor } from "@mothership/identity";
 import type { PersonalModelUsage, QuotaAllowance, UsageReport } from "../../contracts";
+import { modelMessages } from "../errors";
 import { budgetPeriod } from "./gateway-utils";
 
 /** Isolates accounting failures so authorized members can still inspect either successful section. */
@@ -30,9 +31,13 @@ export function createPersonalModelUsage(sources: {
       quota,
       period,
       report,
+      ...(!quota || !report ? { errorCodes: {
+        ...(!quota ? { quota: "MODEL_PERSONAL_QUOTA_UNAVAILABLE" } : {}),
+        ...(!report ? { report: "MODEL_PERSONAL_REPORT_UNAVAILABLE" } : {}),
+      } } : {}),
       errors: {
-        ...(!quota ? { quota: "个人额度暂时不可用，请稍后重试。" } : {}),
-        ...(!report ? { report: "个人用量暂时不可用，请稍后重试。" } : {}),
+        ...(!quota ? { quota: modelMessages.MODEL_PERSONAL_QUOTA_UNAVAILABLE } : {}),
+        ...(!report ? { report: modelMessages.MODEL_PERSONAL_REPORT_UNAVAILABLE } : {}),
       },
     };
   };

@@ -1,5 +1,5 @@
 import { Elysia, t } from "elysia";
-import { recordRequestError } from "../logging/http-logger";
+import { problemBody } from "../../error-contract";
 import { managedErrorResponses, managedHeaders, resourceViewSchema } from "../schemas/managed-schemas";
 import { isValidClusterApiKey } from "../security/api-auth";
 import type { NodeReconciliationService } from "../services/node-reconciliation-service";
@@ -12,28 +12,20 @@ export function createNodeReconciliationRoutes(config: ClusterConfig, reconcilia
     .onBeforeHandle(({ request, set }) => {
       if (!isValidClusterApiKey(request, config)) {
         set.status = 401;
-        return { error: { code: "UNAUTHORIZED", message: "invalid cluster service credentials" } };
+        return problemBody("UNAUTHORIZED", "invalid cluster service credentials");
       }
     })
-    .onError(({ error, code, set, request }) => {
-      recordRequestError(request, error);
-      set.status = error instanceof LifecycleError ? error.status : code === "VALIDATION" ? 400 : 502;
-      return {
-        error: {
-          code:
-            error instanceof LifecycleError
-              ? error.code
-              : code === "VALIDATION"
-                ? "INVALID_REQUEST"
-                : "NODE_REQUEST_FAILED",
-          message:
-            error instanceof LifecycleError
-              ? error.message
-              : code === "VALIDATION"
-                ? "invalid request"
-                : "node reconciliation failed",
-        },
-      };
+    .onError(({ error, code, set }) => {
+      if (error instanceof LifecycleError) {
+        set.status = error.status;
+        return problemBody(error.code, error.message, error.params);
+      }
+      if (code === "VALIDATION" || code === "PARSE") {
+        set.status = 400;
+        return problemBody("INVALID_REQUEST", "invalid request");
+      }
+      set.status = 502;
+      return problemBody("NODE_REQUEST_FAILED", "node reconciliation failed");
     })
     .get(
       "/:serverId/unbound-sandboxes",

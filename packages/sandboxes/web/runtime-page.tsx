@@ -1,11 +1,12 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
 import { useState } from "react";
 import { Alert, Button, Descriptions, Input, Modal, Select, Space } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { usePermissions, PageHeader, WorkDrawer } from "@mothership/ui";
+import { FailureText, usePermissions, PageHeader, WorkDrawer } from "@mothership/ui";
 import { dateText, instanceStateText, leaseText, modeText, type Api, type Pool, type RuntimeNode, type Instance } from "./types";
 import { Capacity, InstanceTable, NodeTable, PoolTable, type RuntimeAction } from "./runtime-tables";
 import { NodeForm, PoolForm } from "./runtime-forms";
+import { RecoveryModal } from "./recovery-modal";
 import { runtimePages, type RuntimePageKind } from "./runtime-config";
 
 type Confirm = { item: Pool | RuntimeNode; action: "toggle" | "delete" };
@@ -22,6 +23,8 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
   const permissions = usePermissions();
   const view = runtimePages[kind], base = view.base;
   const client = useQueryClient();
+  const canRecover = kind === "workspace" && permissions["pool.read"] && permissions["node.read"] && permissions["node.recover"];
+  const [recover, setRecover] = useState(false);
   const [poolId, setPool] = useState<string>();
   const [nodeId, setNode] = useState<string>();
   const [editor, edit] = useState<Editor>();
@@ -70,10 +73,10 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
     <PageHeader title={node?.name ?? pool?.name ?? view.title}
       description={node ? t("sandboxes.viewInstancesAndAllocatedCapacityOn") : pool ? t("sandboxes.poolLeaseSummary", { mode: modeText[pool.mode], lease: leaseText(pool.defaultLeaseSeconds), maximum: leaseText(pool.maxLeaseSeconds) }) : view.description}
       extra={node ? <Button onClick={() => setNode(undefined)}>{t("sandboxes.backToNodes")}</Button> : pool ? pool.active && permissions["node.manage"] && <Button type="primary" onClick={() => edit({ kind:"node",pool })}>{t("sandboxes.connectNode")}</Button> :
-        <Space wrap>{firstPool && permissions["node.manage"] && <Button onClick={() => edit({ kind:"node",pool:firstPool })}>{t("sandboxes.connectNode")}</Button>}{permissions["pool.manage"] && <Button type="primary" onClick={() => edit({ kind:"pool" })}>{t("sandboxes.newPool")}</Button>}</Space>}/>
+        <Space wrap>{canRecover && <Button onClick={() => setRecover(true)}>{t("sandboxes.recoverInstances")}</Button>}{firstPool && permissions["node.manage"] && <Button onClick={() => edit({ kind:"node",pool:firstPool })}>{t("sandboxes.connectNode")}</Button>}{permissions["pool.manage"] && <Button type="primary" onClick={() => edit({ kind:"pool" })}>{t("sandboxes.newPool")}</Button>}</Space>}/>
     {poolId && <Space wrap aria-label={t("common.fieldLabel", { group: view.title, field: t("sandboxes.navigation") })}><Button type="link" onClick={() => openPool()}>{view.title}</Button> / {nodeId ?
       <><Button type="link" onClick={() => setNode(undefined)}>{pool?.name ?? poolId}</Button> / {node?.name ?? nodeId}</> : pool?.name ?? poolId}</Space>}
-    {error && <Alert type="error" title={errorMessage(error)}/>}
+    {error && <Alert type="error" title={<FailureText failure={error}/>}/>}
     {notice && <Alert type="info" title={notice.name + (notice.healthy ? t("sandboxes.connected") : t("sandboxes.connectionFailed"))} closable/>}
     {pool && !pool.active && <Alert type="warning" title={t("sandboxes.poolPausedForNewAllocationsExisting")}/>}
     {nodeId ? <>{node && <Alert type="info" title={modeText[node.mode]} description={<Capacity item={node}/>}/>}
@@ -83,13 +86,14 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
         <><div className="ms-toolbar"><Input aria-label={t("sandboxes.searchPools")} placeholder={t("sandboxes.searchPoolNamesOrTags")} allowClear value={search} onChange={e => setSearch(e.target.value)} style={{ width:260,maxWidth:"100%" }}/>
           <Select aria-label={t("sandboxes.filterTags")} placeholder={t("sandboxes.allTags")} allowClear value={tagFilter} onChange={setTagFilter} style={{ minWidth:160,maxWidth:"100%" }} options={tags.map(value => ({ value,label:value }))}/></div>
           <PoolTable data={filteredPools} loading={pools.isPending} onView={p => openPool(p.id)} onAction={act} busy={mutation.isPending}/></>}
+    {canRecover && recover && <RecoveryModal api={api} base={base} onClose={() => setRecover(false)} onDone={refresh}/>}
     {editor?.kind === "pool" && <PoolForm api={api} kind={kind} pool={editor.pool} onClose={() => edit(undefined)} onSaved={poolSaved}/>}
     {editor?.kind === "node" && <NodeForm api={api} kind={kind} pools={pools.data ?? []} initialPool={editor.pool} node={editor.node} onClose={() => edit(undefined)} onSaved={done}/>}
     {confirm && <Modal open title={confirm.action === "delete" ? t("sandboxes.removeResource") : confirm.item.active ? t("sandboxes.pauseAllocations") : t("sandboxes.resumeAllocations")} okText={t("common.confirm")} okButtonProps={{ danger:confirm.action === "delete" }}
       onOk={() => mutation.mutate(confirm)} confirmLoading={mutation.isPending} onCancel={() => { if (!mutation.isPending) { ask(undefined); mutation.reset(); } }}>
       <p>{confirm.item.name} · {confirm.action === "delete" ? t("sandboxes.onlyRemoveNonBuiltInResources") :
         confirm.item.active ? t("sandboxes.pauseNewAllocationsExistingLeasesContinue") : t("sandboxes.acceptNewInstanceAllocations")}</p>
-      {mutation.error && <Alert type="error" title={errorMessage(mutation.error)}/>}
+      {mutation.error && <Alert type="error" title={<FailureText failure={mutation.error}/>}/>}
     </Modal>}
     {detail && <WorkDrawer footer={null} open title={t("sandboxes.instanceDetails")} size="min(450px,100vw)" onClose={() => setDetail(undefined)}>
       <Descriptions column={1} size="small" items={Object.entries({

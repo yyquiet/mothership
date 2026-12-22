@@ -1,6 +1,8 @@
+import { randomBytes } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import { once } from "node:events";
+import { text } from "../messages.mjs";
 import { bridgeMux } from "./direct-mux.mjs";
 import { localHeaders, localTarget } from "../transport/channel.mjs";
 import { encoded, platformOrigin, uuid } from "../transport/platform.mjs";
@@ -8,7 +10,7 @@ import { directSessions } from "./direct-sessions.mjs";
 
 const loopback = "127.0.0.1";
 const apiPrefix = "/api/v1/workbench/";
-const rpc = /^\/api\/mothershipPlugin(?:Author|Install)\/invoke$/;
+const rpc = /^\/api\/mothership(?:Plugin(?:Author|Install)|AppExport)\/invoke$/;
 const bindings = ["x-mothership-resource-binding", "x-mothership-plugin-binding"];
 const responseHeaders = ["content-type", "content-length", "content-range", "content-disposition",
   "content-encoding", "content-language", "accept-ranges", "last-modified", "etag", "expires", "vary", "pragma",
@@ -24,11 +26,11 @@ function enterprise(method, path) {
   const route = path.slice(apiPrefix.length).split("/").map(part => uuid(part) ? ":id" : part).join("/");
   if (path.includes(":")) return false;
   switch (method) {
-    case "GET": return ["appearance", "connection", "dsh-update", "resources/account", "resources/catalog",
+    case "GET": return ["app-exports", "app-exports/:id", "app-exports/:id/download", "appearance", "connection", "dsh-update", "resources/account", "resources/catalog",
       "resources/usage", "resources/items/:id", "resources/items/:id/file", "plugins/catalog", "plugins/installed",
       "plugins/catalog/:id/versions", "plugins/catalog/:id/versions/:id", "plugins/author-targets", "plugins/submission-target",
       "plugins/upload-intents/:id", "plugins/submissions", "plugins/submissions/:id"].includes(route);
-    case "POST": return ["restart", "dsh-update", "resources/items/:id/run", "plugins/upload-intents",
+    case "POST": return ["app-exports", "app-exports/:id/cancel", "restart", "dsh-update", "resources/items/:id/run", "plugins/upload-intents",
       "plugins/upload-intents/:id/abandon", "plugins/submissions/:id/withdraw"].includes(route);
     case "PATCH": return route === "resources/items/:id/preference";
     default: return false;
@@ -41,7 +43,7 @@ function route(path, origin, method) {
   if (url.origin !== origin || url.pathname !== path.split("?", 1)[0] || url.searchParams.has("token")) return;
   if (enterprise(method, url.pathname)) return { url, proxy: true };
   const decoded = decodeURIComponent(url.pathname);
-  if (/%[\da-f]{2}|\/\//i.test(decoded) || /^\/api\/mothershipPlugin(?:Author|Install)/i.test(decoded)) return;
+  if (/%[\da-f]{2}|\/\//i.test(decoded) || /^\/api\/mothership(?:Plugin(?:Author|Install)|AppExport)/i.test(decoded)) return;
   return { url: localTarget(origin, path), proxy: false };
 }
 
@@ -54,24 +56,30 @@ function returnPath(value, origin) {
   return "/";
 }
 
-function handoffPage(destination, english) {
-  return `<!doctype html><html lang="${english ? "en" : "zh-CN"}"><meta charset="utf-8"><title>${english ? "Open local workspace" : "进入本地工作台"}</title>
-<p id="state">${english ? "Connecting to workspace…" : "正在连接工作台…"}</p>
+function handoffPage(destination, english, selector = "") {
+  const lang = english ? "en" : "zh";
+  const failures = { required: text("HANDOFF_REQUIRED", lang), 400: text("HANDOFF_INVALID", lang), 401: text("HANDOFF_AUTH", lang),
+    403: text("HANDOFF_DENIED", lang), 503: text("HANDOFF_UNAVAILABLE", lang), fallback: text("HANDOFF_FAILED", lang) };
+  return `<!doctype html><html lang="${english ? "en" : "zh-CN"}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${text("HANDOFF_TITLE", lang)}</title>
+<p id="state" role="status">${text("HANDOFF_CONNECTING", lang)}</p>
 <script>
-const ticket=location.hash.slice(1);
+const failures=${JSON.stringify(failures).replace(/</g, "\\u003c")};
+function failed(status){document.getElementById("state").textContent=failures[status]??failures.fallback}
+const selector=${JSON.stringify(selector)};
 history.replaceState(null,"",location.pathname);
 (async()=>{
   const post=(path,body,headers)=>fetch(path,{method:"POST",body,headers,redirect:"error"});
-  const redeemed=await post("/_handoff",ticket);
-  if(!redeemed.ok)throw Error();
-  const headers={"X-Mothership-Handoff":redeemed.headers.get("X-Mothership-Handoff")};
+  if(!selector)return failed("required");
+  const redeemed=await post("/_handoff",selector);
+  if(!redeemed.ok)return failed(redeemed.status);
+  const headers={"X-Mothership-Language":"${lang}","X-Mothership-Handoff":redeemed.headers.get("X-Mothership-Handoff")};
   const confirm=()=>post("/_handoff/confirm",undefined,headers);
   let response=await confirm().catch(()=>null);
   if(!response||response.status===503)response=await confirm();
-  if(!response.ok)throw Error();
-  try{sessionStorage.setItem("mothership:handoff-language","${english ? "en" : "zh"}");sessionStorage.setItem("mothership:workbench-context",response.headers.get("X-Mothership-Workbench-Context"))}catch{}
+  if(!response.ok)return failed(response.status);
+  try{sessionStorage.setItem("mothership:handoff-language","${lang}");sessionStorage.setItem("mothership:workbench-context",response.headers.get("X-Mothership-Workbench-Context"))}catch{}
   location.replace(${JSON.stringify(destination).replace(/</g, "\\u003c")});
-})().catch(()=>{document.getElementById("state").textContent="${english ? "Could not connect to the local workspace. Try again from Mothership." : "无法连接本地工作台，请返回 Mothership 重试。"}"});
+})().catch(()=>failed());
 </script>`;
 }
 
@@ -80,15 +88,15 @@ function browserKey(request) {
   if (values?.length === 1) return values[0].slice("mothership-local=".length);
 }
 
-function browserScope(request, instanceId, port, handoff = false) {
+function browserScope(request, instanceId, port, handoff = false, formOrigin) {
   const { host, origin: from, "sec-fetch-site": site } = request.headers;
   const loginRef = host?.split(".")[1];
   if (!/^[0-9a-f]{32}$/.test(loginRef) || host !== "l-" + instanceId + "." + loginRef + ".localhost:" + port) return;
   const origin = "http://" + host;
-  if (from !== undefined && from !== origin) return;
+  if (from !== undefined && from !== (formOrigin ?? origin)) return;
   if (request.rawHeaders.filter((value, i) => i % 2 === 0 && value.toLowerCase() === "host").length !== 1) return;
   if (!handoff && site && site !== "same-origin" && site !== "none") return;
-  if (!["GET", "HEAD"].includes(request.method) && from !== origin) return;
+  if (!["GET", "HEAD"].includes(request.method) && from !== (formOrigin ?? origin)) return;
   return { origin, loginRef };
 }
 
@@ -143,7 +151,14 @@ function forward(request, response, destination, headers, watch) {
 /** One listener per binding. Target renewal keeps sockets alive, target withdrawal ends only native streams. */
 export async function startDirect({ identity, request, target }) {
   if (!uuid(identity.instanceId) || !uuid(identity.workbenchId)) throw Error("Invalid local workbench identity.");
+  const platform = platformOrigin(identity.platformOrigin);
   const sessions = directSessions(identity, request);
+  // The first navigation is cross-site. Redeem on the next same-origin request so an existing
+  // Strict session cookie survives reopening, including when two tabs launch concurrently.
+  const pending = new Map();
+  const random = () => randomBytes(24).toString("base64url");
+  const handoffCookie = (selector, proof) =>
+    `mothership-handoff-${selector}=${proof}; HttpOnly; SameSite=Strict; Path=/_handoff; Max-Age=${proof ? 60 : 0}`;
   const nativeStreams = new Set();
   let backend;
   function changed() {
@@ -164,34 +179,60 @@ export async function startDirect({ identity, request, target }) {
   async function handle(req, res) {
     const end = status => res.writeHead(status, noStore).end();
     const key = browserKey(req);
-    const page = req.method === "GET" && req.url.split("?", 1)[0] === "/_handoff";
-    const scope = browserScope(req, identity.instanceId, port, page);
+    const handoff = req.url.split("?", 1)[0] === "/_handoff";
+    const form = handoff && req.method === "POST" && req.headers.origin === platform;
+    const page = handoff && (req.method === "GET" || form);
+    const scope = browserScope(req, identity.instanceId, port, page, form ? platform : undefined);
     if (!scope) return end(403);
     const { origin, loginRef } = scope;
+    const length = Number(req.headers["content-length"] ?? 0);
+    const chunked = req.headers["transfer-encoding"] !== undefined;
     if (page) {
       const params = new URL(req.url, origin).searchParams;
       const path = returnPath(params.get("returnTo"), origin);
-      return res.writeHead(200, { ...noStore, "Content-Type": "text/html; charset=utf-8",
+      let selector, proof;
+      if (form) {
+        if (length !== "ticket=".length + 32 || chunked || req.headers["content-type"]?.split(";")[0] !== "application/x-www-form-urlencoded")
+          return end(400);
+        let body = "";
+        for await (const part of req) body += part.toString("latin1");
+        const ticket = /^ticket=([\w-]{32})$/.exec(body)?.[1];
+        if (!ticket) return end(400);
+        const now = Date.now();
+        for (const [id, entry] of pending) if (entry.until <= now) pending.delete(id);
+        if (pending.size >= 128) return end(503);
+        selector = random();
+        proof = random();
+        pending.set(selector, { ticket, proof, loginRef, until: now + 60_000 });
+      }
+      return res.writeHead(form ? 200 : 401, { ...noStore, "Content-Type": "text/html; charset=utf-8",
+        ...(form && { "Set-Cookie": handoffCookie(selector, proof) }),
         "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" })
-        .end(handoffPage(path, params.get("lang") === "en"));
+        .end(handoffPage(path, params.get("lang") === "en", selector));
     }
-    const length = Number(req.headers["content-length"] ?? 0);
-    const chunked = req.headers["transfer-encoding"] !== undefined;
     if (req.method === "POST" && req.url === "/_handoff") {
       if (length !== 32 || chunked) return end(400);
       if (!backend) return end(503);
-      let ticket = "";
-      for await (const part of req) ticket += part.toString("latin1");
-      if (!encoded(ticket, 24)) return end(400);
-      const grant = await sessions.redeem(loginRef, key, ticket);
+      let selector = "";
+      for await (const part of req) selector += part.toString("latin1");
+      if (!encoded(selector, 24)) return end(400);
+      const entry = pending.get(selector);
+      const name = "mothership-handoff-" + selector + "=";
+      const cookies = req.headers.cookie?.split(/;\s*/).filter(pair => pair.startsWith(name));
+      if (!entry || entry.until <= Date.now() || entry.loginRef !== loginRef ||
+          cookies?.length !== 1 || cookies[0] !== name + entry.proof) return end(401);
+      pending.delete(selector);
+      const grant = await sessions.redeem(loginRef, key, entry.ticket);
       if (grant.status !== 200) return end(grant.status);
       return res.writeHead(204, { ...noStore, "X-Mothership-Handoff": grant.nonce,
-        "Set-Cookie": "mothership-local=" + grant.key + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200" }).end();
+        "Set-Cookie": ["mothership-local=" + grant.key + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200",
+          handoffCookie(selector, "")] }).end();
     }
     if (req.method === "POST" && req.url === "/_handoff/confirm") {
       if (length || chunked) return end(400);
       if (!backend) return end(503);
-      const grant = await sessions.confirm(loginRef, key, req.headers["x-mothership-handoff"]);
+      const grant = await sessions.confirm(loginRef, key, req.headers["x-mothership-handoff"],
+        req.headers["x-mothership-language"] === "en" ? "en" : "zh");
       if (grant.status !== 200) return end(grant.status);
       return res.writeHead(204, { ...noStore, "X-Mothership-Workbench-Context": JSON.stringify(grant.context) }).end();
     }
@@ -200,7 +241,9 @@ export async function startDirect({ identity, request, target }) {
     const selected = route(req.url, origin, req.method);
     if (!selected || selected.url.pathname === "/api/remote.mux") return end(404);
     const { proxy, url } = selected;
-    if (proxy && (chunked || length > (rpc.test(url.pathname) ? 16 : 128) * 1024)) return end(413);
+    // Export selections carry up to 50 plugin identifiers and the application description.
+    const limitKiB = url.pathname === "/api/mothershipAppExport/invoke" ? 64 : rpc.test(url.pathname) ? 16 : 128;
+    if (proxy && (chunked || length > limitKiB * 1024)) return end(413);
     const grant = await sessions.authorize(loginRef, key, proxy);
     if (res.destroyed) return;
     if (grant.status !== 200) return end(grant.status);
@@ -228,7 +271,7 @@ export async function startDirect({ identity, request, target }) {
     if (socket.destroyed) return;
     if (grant.status !== 200) return reject(grant.status);
     if (!backend) return reject(503);
-    bridgeMux(req, socket, head, localTarget(backend.origin, req.url), backend.cookie, nativeWatch(grant), authorize);
+    bridgeMux(req, socket, head, localTarget(backend.origin, req.url), backend.cookie, nativeWatch(grant), authorize, grant.lang);
   }
 
   changed();

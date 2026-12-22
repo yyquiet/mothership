@@ -57,3 +57,15 @@ test("paged requests and idempotent workbench mutations keep their actor and ope
   expect(await postWorkbench(api, new URL("restart", server.url).href, { requestId: "command" }, "retry", new AbortController().signal))
     .toEqual({ account: "owner", requestId: "command", key: "retry" });
 });
+
+test("submission receipts use the same account-bound multipart and JSON transport", async () => {
+  const api = forAccount("batch-owner");
+  const form = new FormData();
+  form.set("name", "first");
+  const first = await api.receipt(server.url.href, "POST", form);
+  const next = await api.receipt(server.url.href, "POST", { name: "retry" });
+  expect(first).toMatchObject({ requestId: expect.any(String), data: { account: "batch-owner", body: { name: "first" } } });
+  expect(next).toMatchObject({ requestId: expect.any(String), data: { account: "batch-owner", body: { name: "retry" } } });
+  expect(next.requestId).not.toBe(first.requestId);
+  await expect(api.receipt(new URL("denied", server.url).href)).rejects.toMatchObject({ status: 409, code: "ACCOUNT_CHANGED" });
+});

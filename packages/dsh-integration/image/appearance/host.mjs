@@ -1,15 +1,12 @@
-import { bootstrapCss } from "./palette.mjs";
+import { defaultBrand, parseBrand } from "@mothership/ui/brand";
+import { initialCss } from "./palette.mjs";
 
-/** Adds only presentation and a public navigation URL to native DSH index responses. */
+/** The standalone patch carries only local, validated brand data. */
 export function apply(ctx, config = {}) {
-  let consoleUrl;
-  if (config.consoleUrl) {
-    const url = new URL(config.consoleUrl);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid console URL");
-    consoleUrl = url.origin;
-  }
+  const brand = parseBrand(config.brand) ?? defaultBrand;
+  const bootstrapCss = initialCss(brand);
   ctx.on("webserver/index-inject", table => {
     table.push({ kind: "style", text: bootstrapCss });
-    table.push({ kind: "global", name: "__MOTHERSHIP_APPEARANCE__", value: { consoleUrl } });
+    table.push({ kind: "global", name: "__MOTHERSHIP_APPEARANCE__", value: { brand } });
   });
 }

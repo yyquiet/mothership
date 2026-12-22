@@ -1,3 +1,4 @@
+export { AuthorizationError, authorizationErrorCodes } from "./errors";
 export * from "./permissions";
 export * from "./repositories/roles";
 export { syncAuthorization } from "./services/sync";

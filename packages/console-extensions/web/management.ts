@@ -31,8 +31,15 @@ export function manifestOf(row: Installation) {
   );
 }
 
+// 保留的静态页面摘要并不表示后台仍然运行；重选同版本也必须重新启动。
+export function needsRestart(row: Installation) {
+  return row.running !== row.desired || (!!row.running && row.generation === null);
+}
+
 /** A pending disable must not be confused with a confirmed stop. */
 export function intent(row: Installation) {
+  if (row.runtimeCleanup) return translate(row.runtimeCleanup.failure ? "extensions.runtimeCleanupFailed" : "extensions.runtimeCleaning");
+  if (row.running && row.generation === null) return translate(row.desired ? "extensions.pendingEnable" : "extensions.backendStopped");
   if (row.cleanupPending) return translate("extensions.cleanupIncomplete");
   if (row.uninstalled) return translate("extensions.uninstalled");
   if (row.failure) return translate("extensions.inactive");
@@ -92,10 +99,12 @@ export function restartTicket(data: Summary) {
 /** An unchanged boot identifier is not proof of success, even if health checks pass. */
 export function compareRestart(ticket: ReturnType<typeof restartTicket>, data: Summary) {
   if (ticket.bootId === data.restart.bootId) return undefined;
-  return ticket.targets
-    .filter((target) => {
-      const item = data.items.find((row) => row.key === target.key);
-      return !item || item.uninstalled || item.failure || item.running !== target.desired || item.desired !== target.desired;
-    })
-    .map((t) => t.key);
+  const failures: string[] = [];
+  for (const target of ticket.targets) {
+    const item = data.items.find(row => row.key === target.key);
+    if (!item || item.uninstalled || item.failure || item.worker === "tripped" || item.runtimeCleanup?.failure ||
+      needsRestart(item) || item.desired !== target.desired) failures.push(target.key);
+    else if (item.worker === "recovering" || item.runtimeCleanup) return "recovering" as const;
+  }
+  return failures;
 }

@@ -1,3 +1,4 @@
+import { pluginFeedback } from "./feedback.mjs";
 import { msg, displayLocale } from "../locale.mjs";
 import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ResourceIcon } from "../resources/view.mjs";
@@ -53,7 +54,7 @@ export function useMarketView(connection, load) {
     if (snapshot.denied || status === "error" || status === "unavailable") position.current = null;
     if (section.current && (status === "ready" || !position.current)) section.current.style.minHeight = "";
   }, [snapshot.list, snapshot.denied]);
-  return { state, snapshot, section, position };
+  return { state, snapshot, section, position, onDenied: state.denialHandler() };
 }
 
 /** Keeps request failures distinct from a confirmed empty list; reads may be retried in place. */
@@ -62,14 +63,14 @@ export function Feedback({ result, denied, retry }) {
     ? msg("accessExpiredReopenTheWorkspace")
     : ({
         loading: msg("loading"),
-        unavailable: msg("removedOrInaccessibleToThisWorkspace"),
-        error: msg("couldNotLoadTryAgainLater"),
+        unavailable: pluginFeedback(result?.failure, "removedOrInaccessibleToThisWorkspace"),
+        error: pluginFeedback(result?.failure, "couldNotLoadTryAgainLater"),
       }[result?.status] ?? msg("waitingForTheWorkspaceToConnect"));
   return h(
     "div",
     { className: "mp-feedback", role: "status" },
     message,
-    denied && typeof window !== "undefined" && window.__MOTHERSHIP_APPEARANCE__?.consoleUrl && h(Button, {
+    denied && typeof window !== "undefined" && window.__MOTHERSHIP_WORKBENCH__?.consoleUrl && h(Button, {
       onClick: () => window.dispatchEvent(new Event(dshWorkbenchReconnectEvent)),
     }, msg("reconnect")),
     !denied && ["error", "unavailable"].includes(result?.status) && h(Button, { onClick: retry }, msg("retry")),
@@ -84,13 +85,13 @@ export function Button({ children, primary, link, className = "", ...props }) {
 /** Informational guidance within the enterprise extension's existing theme. */
 export function Notice({ title, children }) {
   return h("div", { className: "mp-notice" }, h(ResourceIcon, { name: "info", size: 18 }),
-    h("div", null, h("strong", null, title), children && h("p", null, children)));
+    h("div", null, h("strong", null, title), children && h("div", null, children)));
 }
 
 /** Empty content keeps the same visual hierarchy as the confirmed prototype. */
 export function Empty({ title, children, glyph = "◇" }) {
   return h("div", { className: "mp-empty", role: "status" }, h("div", { className: "mp-empty-glyph", "aria-hidden": true }, glyph),
-    h("h3", null, title), children && h("p", null, children));
+    h("h3", null, title), children && h("div", null, children));
 }
 
 /** Accessible native modal with built-in focus restoration, focus trap and Escape handling. */

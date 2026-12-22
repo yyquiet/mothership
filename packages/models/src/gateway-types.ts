@@ -1,3 +1,4 @@
+import { modelMessages } from "./errors";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { Actor } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
@@ -23,10 +24,13 @@ export interface GatewayManagement {
 
 /** Safe HTTP failure owned by the model control plane. */
 export class GatewayError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, readonly code: keyof typeof modelMessages | "SIGN_IN_REQUIRED",
+    legacyMessage?: typeof modelMessages[keyof typeof modelMessages]) {
+    super(legacyMessage ?? (code === "SIGN_IN_REQUIRED" ? "请先登录。" : modelMessages[code]));
+  }
 }
 
 /** OpenAI-compatible inference failures remain separate from management API errors. */
-export class GatewayInferenceError extends GatewayError {
-  constructor(status: number, message: string, readonly code: string, readonly type = "access_denied") { super(status, message); }
+export class GatewayInferenceError extends Error {
+  constructor(readonly status: number, message: string, readonly code: string, readonly type = "access_denied") { super(message); }
 }

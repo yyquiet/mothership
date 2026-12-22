@@ -72,3 +72,31 @@ test("default member lifecycle actions and administrator boundaries stay separat
   }
   expect(can({ userId: "profile-only" }, "user.read")).toBe(false);
 });
+
+test("denials use the shared code and malformed role configuration carries a specific operator reason", () => {
+  const role = roles.roles[0];
+  const grant = (key: string, scope = "organization") => ({ key, scope });
+  const configuration = (...permissions: object[]) => ({ roles: [{ ...role, permissions }] });
+  for (const [input, code] of [
+    [null, "AUTHORIZATION_CONFIG_INVALID"],
+    [{ roles: [role, role] }, "AUTHORIZATION_ROLE_INVALID"],
+    [configuration(grant("member.read", "all")), "AUTHORIZATION_SCOPE_INVALID"],
+    [configuration(grant("user.update")), "AUTHORIZATION_ACTION_INVALID"],
+    [configuration(grant("member.*"), grant("member.read")), "AUTHORIZATION_ACTION_DUPLICATE"],
+  ] as const) {
+    expect(() => parseRoles(input)).toThrow(expect.objectContaining({ code }));
+  }
+  expect(() => requirePermission({ permissions: { "member.read": "organization" }, organizationId: "a" },
+    "member.read", { organizationId: "b" })).toThrow(expect.objectContaining({ code: "PERMISSION_DENIED" }));
+});
+
+test("standalone export is independent from submission and limited to the configured organization", async () => {
+  const member = { organizationId: "a", permissions: { "plugin.export": "organization" as const } };
+  expect(can(member, "plugin.export", { organizationId: "a" })).toBe(true);
+  expect(can(member, "plugin.export", { organizationId: "b" })).toBe(false);
+  expect(can(member, "plugin.submit")).toBe(false);
+  expect(can({ ...member, permissions: { "plugin.submit": "organization" } }, "plugin.export")).toBe(false);
+  const roles = parseRoles(Bun.YAML.parse(await Bun.file(new URL("../../config/roles.yaml", import.meta.url)).text()));
+  for (const role of roles.filter(r => r.permissions["plugin.submit"]))
+    expect(role.permissions["plugin.export"]).toBe(role.permissions["plugin.submit"]);
+});

@@ -10,7 +10,9 @@ import { createMcpModule } from "@mothership/mcp";
 import { createSkillsModule } from "@mothership/skills";
 import { createModelsModule } from "@mothership/models";
 import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership/knowledge";
-import { createPluginsModule, readDeploymentLimits, type PluginUploadProof } from "@mothership/plugins";
+import { projectStandaloneBrand, standaloneDescriptor, verifyStandaloneArchive } from "@mothership/dsh-integration/standalone";
+import { exportAccess } from "./workbench/export-access";
+import { createPluginsModule, exportRoutes, readDeploymentLimits, type PluginUploadProof } from "@mothership/plugins";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createWorkbenchesModule, planLocalStop, releaseRoutes, type WorkspaceDeleted } from "@mothership/workbenches";
 import { manifestAccess } from "./workbench/manifest-access";
@@ -445,14 +447,28 @@ export async function assembleBusiness(
       if (cloudRelease) life.mount(cloudRelease.routes);
     },
   );
+  const accessExports = exportAccess(identity, sandboxes?.service, local?.catalog);
+  const pluginRuntime = localPluginRuntime(
+    local, pluginRuntimeAccess(BETTER_AUTH_SECRET, resourceOrigin && sandboxes ? sandboxes.service : null, identity),
+  );
+  const limits = readDeploymentLimits(process.env);
+  async function publicBrand() {
+    const { brand, fallback } = projectStandaloneBrand(await extensions.appearance());
+    return { brand, brandFallback: fallback };
+  }
   const plugins = await host.install(
     "plugins",
     ["agents", "dsh"],
-    () =>
-      createPluginsModule({
+    () => {
+      const module = createPluginsModule({
         db,
         objectStore,
-        limits: readDeploymentLimits(process.env),
+        limits,
+        appExports: {
+          verifyWorkspace: accessExports.verifyWorkspace,
+          descriptor: async () => standaloneDescriptor((await publicBrand()).brand),
+          verifyArchive: async args => verifyStandaloneArchive({ ...args, brand: (await publicBrand()).brand }),
+        },
         compatibility: pluginCompatibility,
         identity,
         sources: {
@@ -474,14 +490,19 @@ export async function assembleBusiness(
         currentReportInstance: async (instanceId, workspaceId) =>
           (await local?.catalog.resolveOrigin(instanceId))?.workspaceId === workspaceId ||
           (await sandboxes?.service.runtimeIdentity(instanceId))?.workspaceId === workspaceId,
-        ...localPluginRuntime(
-          local,
-          pluginRuntimeAccess(BETTER_AUTH_SECRET, resourceOrigin && sandboxes ? sandboxes.service : null, identity),
-        ),
-      }),
+        ...pluginRuntime,
+      });
+      const exports = exportRoutes({ service: module.appExports, resolveRuntime: pluginRuntime.resolveRuntime,
+        limits, brand: publicBrand, browserScope: accessExports.browserScope, consoleContext: accessExports.consoleContext });
+      return { ...module, exports };
+    },
     (value, life) => {
-      life.mount(value.plugin);
-      if (objectStore) life.every(60_000, () => value.reconcile());
+      life.mount(value.plugin, value.exports.plugin);
+      const jobs = value.appExports;
+      if (objectStore) {
+        life.every(60_000, () => value.reconcile());
+        if (jobs) life.every(300_000, () => jobs.reconcile());
+      }
     },
   );
   workbench =
@@ -492,13 +513,15 @@ export async function assembleBusiness(
           cluster: settings ?? undefined,
           ...workbenchConfig,
           local: local ?? undefined,
-          localPlatformOrigin: local ? platformOrigin : undefined,
+          platformOrigin,
           relaySecret: BETTER_AUTH_SECRET,
           cloudRelease: cloudRelease && { descriptor: cloudRelease.descriptor, consoleOrigin: platformOrigin.origin },
           viewer: integration.viewer,
           appearance: extensions.appearance,
           plugins: {
             browser: plugins.browser,
+            exports: plugins.exports.browser,
+            canExport: accessExports.canExport,
             actorSession: identity.actorSession,
             lockMemberSession: identity.lockWorkbenchMemberSession,
             lockTarget: sandboxes?.service.lockWorkbenchTarget ?? (async () => null),

@@ -20,15 +20,15 @@ const config = {
 export function routeError({ error, code }: { error: unknown; code: string | number }) {
   if (error instanceof WorkspaceError || error instanceof IdentityError)
     return Response.json(
-      { error: error.message, code: error.code },
+      { error: error.message, code: error.code, ...(error instanceof WorkspaceError && error.params ? { params: error.params } : {}) },
       { status: error.status },
     );
   if (error instanceof ClusterError)
     return Response.json(
-      { error: "运行服务请求失败，请检查节点配置并重试。" },
+      { code: "SANDBOX_RUNTIME_REQUEST_FAILED", error: "运行服务请求失败，请检查节点配置并重试。" },
       { status: [400, 404, 409].includes(error.status) ? error.status : 502 },
     );
-  if (code === "VALIDATION" || code === "PARSE") return Response.json({ error: "请求参数无效。" }, { status: 400 });
+  if (code === "VALIDATION" || code === "PARSE") return Response.json({ code: "SANDBOX_REQUEST_INVALID", error: "请求参数无效。" }, { status: 400 });
 }
 
 /** Binds logical workspace DTOs to HTTP. Accepted operations remain observable until the worker confirms completion. */
@@ -39,7 +39,7 @@ export function createWorkspaceRoutes(
 ) {
   const actor = async (headers: Headers) => {
     const a = await identity.actor(headers);
-    if (!a) throw new WorkspaceError(401, "请先登录。");
+    if (!a) throw new WorkspaceError(401, "请先登录。", "SIGN_IN_REQUIRED");
     return a;
   };
   async function response(w: Workspace | null) {

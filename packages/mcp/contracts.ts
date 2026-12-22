@@ -35,6 +35,11 @@ export type McpConfigInput = { description?: string } & ({
 export type McpTestStage = "connection" | "initialize" | "discovery";
 export type McpTestStages = Record<McpTestStage, "pending" | "passed" | "failed">;
 
+/** Fixed wire categories emitted by existing runner images. These values are not raw stderr. */
+export const mcpProcessCategories = {
+  auth: "认证失败", missing: "找不到文件或命令", timeout: "请求超时", other: "进程产生错误输出",
+} as const;
+
 /** Runner diagnostics contain only bounded, allowlisted categories and observed process exit codes. */
 export type McpProcessReport = { exitCode: number | null; stderr: string[] };
 
@@ -46,8 +51,8 @@ export type McpTestReport = {
   revision: number;
   updatedAt: string;
   stages: McpTestStages;
-} & ({ state: "running" } | { state: "failed"; message: string } | { state: "passed"; tools: Tool[] });
+} & ({ state: "running" } | { state: "failed"; message: string; code?: string; details?: { params: { upstreamStatus: number } | { limit: number } | { maxBytes: number } } } | { state: "passed"; tools: Tool[] });
 
 /** Administrative projection of a published MCP version. */
 export type McpPublishedConfig = McpConnection & { tools: Tool[] }
-  | { transport: "unconfigured"; tools: []; message: string };
+  | { transport: "unconfigured"; tools: []; message: string; code?: string };

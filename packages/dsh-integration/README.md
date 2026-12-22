@@ -17,7 +17,7 @@ MOTHERSHIP_DSH_RELEASE_DIR="$PWD/data/cloud-dsh-release" ./scripts/dev
 
 工作台网关、Cluster 和中继的 WebSocket 单条消息及发送排队阈值统一为 100 MiB，与原生 DSH 使用的 ws 默认消息预算一致。阈值按连接按需占用内存，不预分配；Bun 的发送排队量可能达到阈值加一条消息。超过消息或排队边界仍会断开连接，历史分页继续使用原生规则。更新中继只需发布运行包。
 
-启用外观插件且配置控制台地址时，插件通过原生 Connection 的公开生命周期接口管理连接恢复，不修改 DSH 源码。失败后依次等待 2、4、8、15 秒，此后每 15 秒重试；从首次断线起最多 180 秒，检查与握手各最多 5 秒。离线或页面隐藏时暂停主动尝试，但不延长截止时间；工作台鉴权 401 或到期后停止自动恢复，联网、聚焦不重置上限。自动恢复仅重新建立原生连接和读取状态，不重放写操作。
+启用外观插件且配置控制台地址时，工作台管理插件通过原生 Connection 的公开生命周期接口管理连接恢复，不修改 DSH 源码。失败后依次等待 2、4、8、15 秒，此后每 15 秒重试；从首次断线起最多 180 秒，检查与握手各最多 5 秒。离线或页面隐藏时暂停主动尝试，但不延长截止时间；工作台鉴权 401 或到期后停止自动恢复，联网、聚焦不重置上限。自动恢复仅重新建立原生连接和读取状态，不重放写操作。
 
 侧栏在鉴权失效、重试到期或自动恢复无法继续后提供「重新连接」，正常连接和自动恢复期间隐藏手动恢复按钮；企业插件、资源页的访问失效提示使用同一恢复入口。显式操作经过控制台，用当前登录校验原账号、组织和工作台，再签发新凭证并返回原生页面原路径。交接时仅将公开目标提示保存在当前工作台标签的 sessionStorage，连接检查成功后更新提示。提示包含访问方式，本机直连使用 `local`，中转使用 `relay`，旧版未标注方式时按中转处理。本机重连还要匹配原实例，无法直连时由成员在控制台主动选择普通「打开」。这些提示不授予权限，读取不到目标时侧栏提供「返回控制台」让成员重新确认。登录过期先登录，账号不符或权限撤销时拒绝交接。工作台凭证仍为进程内存中的固定 12 小时会话，控制层重启后需重签；恢复流程不会自动启动或重建沙盒。未配置控制台地址或关闭外观插件时保留原生连接行为。
 
@@ -27,6 +27,7 @@ MOTHERSHIP_DSH_RELEASE_DIR="$PWD/data/cloud-dsh-release" ./scripts/dev
 
 ```sh
 bun packages/dsh-integration/image/appearance/build.mjs /tmp/mothership-dsh-recovery/appearance
+bun packages/dsh-integration/image/workbench/build.mjs /tmp/mothership-dsh-recovery/workbench
 bun run --cwd app build:web
 bun packages/dsh-integration/__tests__/runtime-workbench-recovery.mjs /tmp/mothership-dsh-recovery /tmp/mothership-dsh-recovery/screenshots
 bun app/web/src/__tests__/workbench-reconnect.browser.mjs
@@ -38,8 +39,8 @@ docker run --rm --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-hot-sync.mjs:/probe.mjs:ro" \
   mothership-dsh:0.1.0 /probe.mjs
 docker run --rm --user 1000:1000 --entrypoint node \
-  -v "$PWD/packages/dsh-integration/__tests__/runtime-scoped-resources.mjs:/probe.mjs:ro" \
-  mothership-dsh:0.1.0 /probe.mjs
+  -v "$PWD/packages/dsh-integration/__tests__:/probe:ro" \
+  mothership-dsh:0.1.0 /probe/runtime-scoped-resources.mjs
 docker run --rm --network none --user 1000:1000 --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-subprocess.mjs:/probe.mjs:ro" \
   mothership-dsh:0.1.0 /probe.mjs
@@ -161,22 +162,49 @@ Author Remote 提供 `projects/limits/preview/upload/reconcile`、`source/compos
 
 源码信息随确认的上传意图冻结，复制到私有投稿记录，不进入公开插件定义、目录或 TGZ。作者可在投稿详情查看，平台管理员在审核的“源码来源”和已发布版本的同名页签读取当时快照；发布版本接口为 `GET /api/plugins/:id/versions/:versionId/source-code`。仓库地址删除用户名、密码、查询及片段，不保存成员绝对目录、原始 Git 错误或凭据。这些信息只是维护线索，不作为授权或源码与制品一致性证明；构建产物仍按原完整分发检查。
 
-原生创造模式 `cordis` 的独立作用域补充短系统指令及 `mothership-plugin-development` Skill，保留原生 `dsh-doc`，不影响普通或企业定制 Agent。引导先检查既有项目和 Git，再推荐可跳过的仓库/目录约定；单项目可直接使用仓库根目录。缺少 Git 只说明按需安装，提交推送由用户或获授权的 Agent 管理。切换普通资源偏好不会移除内置引导；预设代际替换或释放时随原生 scope 清理。这些交互和引导随运行包更新。
-
-
 组合仅自动处理可稳定解析和重定位的原生声明；带配置覆盖的来源须整体加入。动态 YAML、匿名条目和同名根包不能安全自动改写时，使用「已有 Bundle」保留原结构。来源缺失保留为待处理项，作者补齐或明确移除；历史未记录来源时要求重新选源。冻结组合提示只用于回填，不授予路径或包访问权。
 
 投稿检查保留拦截，并区分不受当前规范支持的加载方式、缺失文件、未声明或未随包交付的依赖、版本不匹配及不可用的宿主／Client 模块。检查器只返回已知规则、安全包内文件位置和模块引用，平台 HTTP 与原生 Host Remote 传递同一诊断；页面显示原因和修复建议，可「复制诊断与修复说明」交给 DSH 修改，构建后对同一项目「重新检查」。复制说明包含当前失败项目的标识、已知包名和版本；尚未读到包名时引导核对该项目的 package.json，避免误改其他插件。复制不可用时提供同一份可选中文本。各来源显示基本检查诊断，完整 Bundle 检查再定位跨来源问题。保留逐项复制、重新检查和手动复制回退，同时支持复制全部诊断。合成包可唯一定位的问题转换为原来源内的文件位置；共同冲突列出相关来源。重检重新读取实际文件，不自动提交或安装。
 
 单个问题直接展示具体诊断卡片，包括规则、包内文件行列、原因和逐条修改建议，复制文本保留来源包名及查找项目的指令。patch 的相对文件入口仍不满足分发要求，整改说明指向原 patch 中的 `name` 字段，并引导使用 `package.json#exports` 的公开子路径。组合检查仅校验实际保留的组件，未选中的问题组件不阻断合法组件；错误位置始终使用原来源文件，不能让作者去修改生成的临时 patch。
 
+## 创造模式自检
+
+仅原生创造模式 `cordis` 注册 [开发 Skill](image/skills/mothership-plugin-development/SKILL.md) 和 `mothership_plugin_check`，保留原生 `dsh-doc`。预设替换时随原作用域一起释放。开发或修改 Bundle 后先完成用户授权的构建，再检查实际发布文件。普通安装、使用和阅读不会触发自检。准备投稿时另读[投稿说明](image/skills/mothership-plugin-development/references/submission.md)。
+
+工具的 `projectId` 接受当前工作区 `workspace`、其下项目 `workspace/相对目录` 或原生已安装包 `installed/包名`。只检查已获准访问的项目，不接受任意绝对路径。可选 `target` 为 `submission` 或 `standalone`，仅补充分发提示。Host 通过工作台身份读取 `/api/v1/runtime/app-exports/limits`，复用投稿检查器，不需投稿或导出权限。自检结果区分通过、阻断和未验证，包含可安全公开的诊断。自检不写入源项目，也不执行安装、投稿或导出。功能验证和正式分发检查仍需单独完成。
+
+## 从工作台导出应用
+
+安装带有 `@mothership/dsh-app-export` 的托管运行包后，有 `plugin.export` 权限的成员可在「插件 → 导出应用」操作。旧运行包和无权限账号没有此页签。未配置对象存储时页面给出原因，开发和投稿入口不变。
+
+1. 填写应用名称、SemVer 版本及可选描述。勾选一个或多个已安装的业务 Bundle，默认选中可交付的启用包。可按包名搜索，全选和取消全选仅影响搜索结果中可导出的插件。导出摘要随选择更新。Host 按原生加载顺序创建快照。不可导出的业务插件仍会显示，复选框禁用并说明原因。官方插件和平台内置插件不列入业务插件。无法重建的包可取消勾选，修复或重新构建后再检查。
+2. 检查摘要、顺序、实际品牌、运行环境及依赖提示。纯外观插件自动包含。新环境会按包内默认值加载所选插件，包括你手动勾选的已关闭包。用户修改过的开关、模型、会话、文件、凭据和平台授权不会迁移。企业插件须确认有权分发，平台无法远程撤销、停用或更新下载副本。
+3. 点击「生成应用包」。预览保留 10 分钟，刷新页面后直接重新检查即可替换未确认的预览。工作台在确认前准备领取任务，控制层接受后由工作台独立打包。关页不取消已确认任务。
+4. 生成后自动打开「最近导出」，关闭后可从导出页右上角再次打开。失败或取消后点击「重试」，系统会恢复名称、版本、描述和仍可用的原插件，包括手动勾选过的关闭项。已移除或不可用的插件会列出提示。检查当前版本及依赖，重新确认企业插件分发权后再生成。若任务长时间没有进展，可先取消再重试。首屏显示最近 20 条，点击「加载更多」查看更早记录。中英文切换不重放操作。
+5. 下载 `.tar.gz` 并核对 SHA-256。24 小时内可从 DSH 的「插件 → 导出应用 → 最近导出」重新下载，下载时会复核权限。部署前审阅业务代码，检查是否写入了地址和秘密。按[独立部署模板](#独立部署模板)在目标环境配置模型和外部服务。
+
+Host 在本地使用启动器绑定的工作目录和 DSH Home，在云端使用工作台授权目录。原生 RPC `mothershipAppExport/invoke` 只交接选择、预览、任务引用和状态。按当前安装来源和安装标识区分企业与个人插件。独立安装的本地版本可与同名企业历史记录并存。企业安装变更中、安装标识仍指向企业版本或来源指向受管归档时，不允许按个人插件导出。受管插件优先读取与授权版本摘要相符的缓存，损坏时只下载同一版本。个人本地归档须在允许目录中并匹配 pnpm 锁文件，否则从已安装内容尝试离线重建，不拉取其他版本。已安装的 pnpm 硬链接须与已知内容存储的摘要和文件身份一致。无法证明安全的链接、项目外依赖或不符合当前 DSH 的发布内容会阻断导出。
+
+个人项目暂存后用 `npm pack --ignore-scripts --offline` 确定实际发布文件。预览以各包的归档 SHA-256 标识输入，因而命中缓存时仍有快照与单包检查成本，跳过应用归档生成与上传。未命中时 Host 只读取冻结制品，生成后按任务许可上传。平台复核完成后才允许下载。工作台内容不会通过浏览器上传。
+
+上文的 `runtime-scoped-resources.mjs` 探针在一次性容器中通过模拟模型验证创造模式的工具注册、实际自检及其他预设隔离。它还调用原生插件管理器和导出 RPC，使用回环测试服务核对分段和压缩包摘要。该探针不覆盖平台鉴权、真实模型和对象存储。运行下列测试可检查 Host 的来源与重试，以及生产界面在模拟网关下的桌面、手机和双语交互。预览服务器和浏览器测试分别在两个终端运行，后者需要 `agent-browser`。
+
+```sh
+bun test packages/dsh-integration/__tests__/app-export-host.test.mjs packages/dsh-integration/__tests__/plugin-packager.test.mjs
+bun packages/dsh-integration/__tests__/plugin-market-ui.preview.ts
+node packages/dsh-integration/__tests__/app-export.browser.mjs
+```
+
 ## 外观插件
 
 外观插件 `@mothership/dsh-appearance` 从 `@mothership/ui` 的公开主题和品牌数据构建，经 DSH 原生客户端模块加载。主题服务覆盖配色和基础几何，具名插槽替换侧栏及首页标识，`data-slot` 限定侧栏文字与交互色；不修改 DSH 包文件，不另建会话界面，不移动原生折叠按钮。浅色使用暖白主区、白色面板；深色复用控制台的炭灰主区、灰色面板和输入区，侧栏均保持深绿。浏览器沿用 DSH 保存的浅色、深色或系统偏好，原生代码和终端维持对应模式的专用配色。卸载插件撤回颜色覆盖、局部样式、品牌和 favicon。首屏通过官方 `webserver/index-inject` 扩展事件衔接主题及加载屏，控制层网关不改写 HTML。
 
+外观插件不调用平台接口。托管模式下，`@mothership/dsh-workbench` 读取在线品牌和账号，向外观插件提供可选的标题后缀，负责控制台入口、设备、重连、更新、重启和语言同步。停用外观时一并停用管理插件。二者的加载和回退以整代运行包为单位。独立部署只安装外观插件，启动时通过局部补丁提供包内品牌，非法品牌参数由 Host 回退到默认值。
+
 控制层为新建工作台传入公开的 `MOTHERSHIP_CONSOLE_URL`，用于账号菜单的「打开控制台」新标签页链接；不传内部 API 地址或凭据。构建必须使用仓库根上下文，以免共享主题和镜像外观产生分叉。
 
-侧栏底部、设置上方显示当前工作台账号的姓名，下方一行显示云端或本地电脑的类型图标、类型和设备名。本地设备名使用登记名称，云端使用「云端工作台」。悬停可查看完整姓名、邮箱、所属组织和设备名；收起侧栏时保留用户图标。该入口沿用返回控制台链接，未配置公开控制台地址时只展示身份。浏览器标题在原生标题末尾追加 `(用户名@设备名)`，继续保留 DSH 的会话标题更新。两处共用 `/api/v1/workbench/resources/account` 的只读身份投影，独立于资源目录和用量服务；页面加载、重新可见及窗口获得焦点时刷新，读取失败清除旧姓名。身份取工作台交接时绑定的账号，控制台切换账号不改变已打开工作台的归属。资料只保留在浏览器内存中；卸载外观插件移除标题后缀并恢复原生标题。
+侧栏底部、设置上方显示当前工作台账号的姓名，下方一行显示云端或本地电脑的类型图标、类型和设备名。本地设备名使用登记名称，云端使用「云端工作台」。悬停可查看完整姓名、邮箱、所属组织和设备名；收起侧栏时保留用户图标。该入口沿用返回控制台链接，未配置公开控制台地址时只展示身份。浏览器标题在原生标题末尾追加 `(用户名@设备名)`，继续保留 DSH 的会话标题更新。两处共用 `/api/v1/workbench/resources/account` 的只读身份投影，独立于资源目录和用量服务；页面加载、重新可见及窗口获得焦点时刷新，读取失败清除旧姓名。身份取工作台交接时绑定的账号，控制台切换账号不改变已打开工作台的归属。资料只保留在浏览器内存中；卸载工作台管理插件清除账号后缀，卸载外观插件恢复原生标题。
 
 受管启动 patch 统一停用 `ui-settings-account` 和依赖它的 `ui-account-notifications`，隐藏 DeepSeek 官方个人账号的登录、意见反馈、余额与通知界面。侧栏自动回退到原生「设置」按钮，保留原生设置及企业账号信息。这项工作台默认策略不受外观开关和企业资源配置影响；已有实例在成员确认更新运行包后生效。官方账号服务与个人 API Key 配置不由这项界面策略移除。
 
@@ -195,11 +223,71 @@ docker run --rm --entrypoint node \
 
 知识库清单行带 `kind: knowledge`，通过独立的 `/api/v1/runtime/knowledge/:versionId` 只读 MCP 调用。定制 Agent 的 `knowledge` 固定绑定版本，和普通 MCP 分开校验；未选中的库不会进入它的系统资源作用域。上游 API Key、原生库 ID 和管理凭据不写入清单。
 
+## 独立部署模板
+
+云端与本地运行包在构建期生成 `app-export/standalone.json`。其中包含纯外观 npm 归档、[中文部署说明](image/standalone/README.md)、[英文部署说明](image/standalone/README.en.md)、启动和安装脚本、容器配置及独立 npm 锁文件。生产控制层使用云端构建阶段留存的可信副本。源码开发时第一次使用导出能力会用 esbuild 构建相同副本，修改模板后须重启开发进程。构建前核对 Node.js 24.24.0、pnpm 11.28.5 和 DSH 0.2.2-rc.5。升级时同步更新独立锁文件、Dockerfile、部署脚本与模板版本，并重新验证两种安装路径。
+
+`@mothership/dsh-integration/standalone` 向控制层提供品牌投影、版本摘要和归档验证。工作台先用相同逻辑固化品牌，只保留名称、标题、Logo、favicon 及调色选项。未配置品牌时正常使用 Mothership，配置无效时才提示回退。随后按确认顺序从冻结文件流式生成 `.tar.gz`。控制层逐个核对 USTAR 头、路径、文件类型、字节数、摘要、模板原文和品牌，逐个把业务包交给检查器。格式 1 只接受规范的普通文件、零填充和完整结束块。单次最多 50 个业务包，外层压缩前后分别限制为 600 MiB、500 MiB。
+
+从独立模板 1.0.1 起，独立应用和对应的云端运行包在启动 DSH Web 时给 Node.js 传入 `--report-exclude-network`。Linux 首次写入会话时，文件锁模块通过诊断报告识别 glibc。跳过报告中的网络信息可避免反向 DNS 查询阻塞插件列表等请求。此参数不写入 `NODE_OPTIONS`，也不改变应用的联网配置。旧交付包保留原启动行为，需更新工作台运行包后重新导出。
+
+从 `buildVersion: "3"` 起，下载文件去掉 `.tar.gz` 后与解压目录、默认 Compose 项目同名。例如，合同助手 1.0.0 的目录为 `app-1-0-0-<16 位摘要>`。短摘要取自原始名称、版本、描述、构建信息、品牌及按安装顺序排列的插件名称、版本和内容摘要，使用 SHA-256 前 16 位十六进制字符。即使目录前缀相同，内容不同也能分别部署。短摘要仅用于命名。保留期内的旧包仍按原文件名下载。
+
+多应用并行部署须设置不同的 `DSH_PORT`。重命名目录或部署同一包的多个副本时，分别指定不同的 `COMPOSE_PROJECT_NAME` 或 `docker compose -p` 项目名，避免复用命名卷。
+
+首次安装需要网络。交付目录里的 `./install.sh` 在 `runtime/` 安装固定运行时，通过 DSH 原生 CLI 按顺序从本地插件归档安装，关闭脚本，核对版本和加载顺序后启用新 Profile。Docker Compose 将应用数据放入挂载在 `/app/data` 的命名卷。使用同一制品重启保留数据，换制品须使用新目录及新卷。Web 认证使用 DSH 原生令牌和 Cookie，启动链接仅写入权限为 0600 的 `data/launch.url`。请独立核验模型、业务服务、Skill 和工具。部署前还应核对整包 SHA-256、审阅插件代码及其分发许可。
+
+### 合同助手 Linux 探针
+
+以下命令从仓库根目录执行，使用临时目录、独立 Compose 项目和空数据卷。首次构建需要网络。第一个容器复用已装好依赖的镜像，断开外网后运行 Linux 原生安装和启动脚本。第二个容器使用 Compose 配置，在容器具体 IP 上启动。两次都使用相同的插件、模板和原生 DSH。
+
+```sh
+probe="$PWD/packages/dsh-integration/__tests__/runtime-contract-assistant.mjs"
+scratch="$(mktemp -d)"
+bun packages/dsh-integration/__tests__/contract-assistant.mjs "$scratch/contract.tar.gz"
+tar -xzf "$scratch/contract.tar.gz" -C "$scratch"
+(
+  cd "$scratch"/contract-1-0-0-* || exit 1
+  export COMPOSE_PROJECT_NAME="contract-probe-$$"
+  docker compose build
+  docker run --rm --network none --entrypoint node -v "$probe:/probe.mjs:ro" "$COMPOSE_PROJECT_NAME-app" /probe.mjs
+  docker compose run --rm --entrypoint node -v "$probe:/probe.mjs:ro" app /probe.mjs --container
+  docker compose down --volumes
+)
+```
+
+夹具通过工作台 Host 选择两个本地项目，冻结发布文件，用模拟上传接收器保存结果并逐包回读检查。第二个包覆盖合同条款，加载顺序与包名排序相反。Linux 探针使用一次性模拟模型和回环 MCP 服务，核验原生登录、Agent 预设、人设、Skill 正文及附件、MCP 注册、调用和结果。测试不访问控制层，不使用真实模型凭据。Compose 探针追加 `--service-ports` 并在 `--container` 后追加 `--hold` 可保留两分钟，供手动检查客户端。探针只用于空白测试环境。
+
 ## 工作台语言
 
-云端与本地运行包均由 `image/build/managed-directory.mjs` 构建。三个客户端分别向原生 `locale` 服务注册中英文文案，复用原生语言选择器。侧栏和插件页签使用动态标签，内容组件订阅语言变化。显示名称、个人目录、组织以及模型和插件等业务数据保留原文。金额仍为人民币，用量按上海时区显示。
+云端与本地运行包均由 `image/build/managed-directory.mjs` 构建。工作台管理、资源、企业插件和应用导出客户端分别向原生 `locale` 服务注册中英文文案，复用原生语言选择器。侧栏和插件页签使用动态标签，内容组件订阅语言变化。显示名称、个人目录、组织以及模型和插件等业务数据保留原文。金额仍为人民币，用量按上海时区显示。
 
 启用外观插件并提供控制台地址后，控制台打开的工作台使用浏览器消息同步中英文。控制台使用 `zh-CN`、`en-US`，工作台使用 `zh`、`en`。控制台偏好保存在本机浏览器，工作台原生设置仍由 DSH 保存。仅打开工作台时，保留已保存的其他原生语言。控制台从打开新窗口时开始记录语言选择，覆盖工作台启动、等待连接地址和插件加载阶段。取得并核验交接地址后才开始握手。打开或刷新期间的最后一次主动选择，在收到并验证该窗口的就绪消息后只补发一次。若双方在首次握手前都操作过，以工作台的主动选择为准。就绪消息只标记是否有本地操作，不传递其他原生语言的标识。用户在工作台选择其他语言后，即使 DSH 尚未确认保存，切回标签页也不会覆盖这次选择。用户在任一端明确选择中英文可恢复同步。工作台加载设置期间，保留控制台最后一次明确选择，后续焦点握手不会覆盖它。切换语言无需重启。禁用外观插件时，资源和企业插件仍跟随 DSH 自己的语言设置。关闭原控制台标签页或两端同时刷新丢失窗口引用时，从控制台重新打开工作台即可重新连接。
+
+### 失败提示与兼容性
+
+新增可见失败时，先区分平台 JSON、原生 RPC、运行包诊断与本地状态，再检查现有原因和对应的恢复动作。四个托管客户端由 [Locale 适配](image/locale.mjs) 分别注册 [中文](image/locales/zh.json) 和 [英文](image/locales/en.json)。保存状态、已审核的码和必要的标识，在渲染时调用 `msg`。切换语言只更新显示，不重放请求。审核意见、包名、用户输入和第三方自有文案保留原义。
+
+| 入口 | 信号、展示与恢复 | 主要验证 |
+| --- | --- | --- |
+| 交接后的账号、重连 | 浏览器工作台入口负责交接页。工作台管理插件清除失效账号，按连接状态提示。探测 401 后等用户显式重连，临时断线保留退避与截止时间。窗口、来源和握手仍由原有语言同步核验 | `appearance-account`、`language-sync`、`native-recovery-adapter`、`workbench-recovery` |
+| 更新与重启 | [运行包原因](image/workbench/failures.mjs) 区分检查、重启、更新被拒和已受理的结果。先判断当前可用性，再展示候选包失败或回退原因。本地旧启动器返回空状态时仍可重启。运行包更新回执丢失只按原操作编号查询。设备换连时返回 503，仍须通过原会话和绑定校验。重启发出后无法确认结果时返回 503 和 `RESULT_UNKNOWN`，提示重新连接核对状态，不重放重启 | `cloud-release-update`、`cloud-dsh-menu.browser` |
+| Relay、Bootstrap、安装器 | 就绪探针、HTTP 和 WebSocket 仍按原协议传输。同步状态限于 `current/pending/disabled/unknown`。安装器 IPC 只公开已知运行包原因，文件系统异常按校验失败处理。日志和机器字段不翻译 | `business-errors`、`cloud-release-install`、`runtime-websocket-relay` |
+| 目录、文件、详情、偏好、扩展运行和用量 | [资源面板](image/resources/view.mjs) 按操作展示超时、限流、无效响应或安全摘要。401/403 清理视图，详情 404 移除失效版本，偏好 409 刷新目录。额度和用量按各自结果判定可用性。`errors.quota/report` 保留公开文本，`errorCodes.quota/report` 只接受对应的 `MODEL_PERSONAL_QUOTA_UNAVAILABLE` 和 `MODEL_PERSONAL_REPORT_UNAVAILABLE`。旧响应缺码时按分区显示，恢复成功不保留旧码。重新请求、身份切换和租期到期清除失效的详情 | `resource-viewer-state`、`resource-viewer-view`、`viewer` |
+| 企业插件、投稿、撤回、安装、恢复 | [插件原因表](image/plugins/failures.mjs) 分开维护投稿、检查和安装分类。网关码在客户端转为原生短码。Host 只传公开位置、规则和过滤后的诊断，英文整改步骤在 [诊断词典](image/locales/diagnostics-en.json)。保留投稿意图、安装操作编号和账本阶段。原生 RPC 只抛普通异常时，以当前绑定只读复核已安装清单，禁止从英文句子推断权限或重放写入 | `plugin-author-diagnostics`、`plugin-packager`、`plugin-market-state`、`plugin-installer` |
+| 企业模型 | 原生适配器将托管网关四种已知拒绝映射为 `HTTP_403` 和固定安全描述。原生聊天节点只保留这两项。[资源插件](image/resources/model-failure.mjs) 仅对该码下的已审核原文做显示翻译，复用原生失败与重试组件。无兼容插槽时沿用安全原文。不得据此判权、重试或改写会话历史、工具结果和模型输入 | `business-errors`、`runtime-gateway-errors` |
+
+[浏览器失败投影](image/api.mjs) 校验内容类型、响应结构、错误码和请求编号一致性。只对明确支持的原因给出专用提示，500、未知码或旧响应按状态和操作回退。详情只展示可确认的码和当前请求的 UUID。操作编号与 HTTP 请求编号分开，禁止把查询编号当成历史失败编号。不要将响应正文、异常对象、上游诊断、路径、凭据或任意参数直接传给翻译函数。新增参数必须逐字段校验，并补两种语言的占位符和缺参用例。
+
+从仓库根目录运行以下检查。`cloud-release-build.test.mjs` 使用离线适配器夹具，分别加载云端归档和本地目录中的五个 ModuleLoader 入口，检查词典注册和卸载。真实宿主验收还需要使用锁定的原生 DSH 依赖构建运行包，在隔离工作台复核桌面、手机、浮层开关、切换语言和请求次数。运行包构建方式及镜像探针见本包的外观、插件和模型章节。
+
+```sh
+bun test packages/dsh-integration
+bun run check:api
+bun run check:i18n
+bun run check:ui
+bun packages/dsh-integration/__tests__/cloud-dsh-menu.browser.mjs
+```
 
 ## 资源与用量插件
 
@@ -249,7 +337,7 @@ bun app/server/workbench/__tests__/resource-viewer.preview.ts
 
 [部署、环境配置与运行约束](../../docs/operations/deployment.md)
 
-托管模型适配保留原生 QUOTA、AUTH 和 RATE_LIMIT 分类，仅将平台权限业务码显示为对应中文提示；普通 stream 与 prepared call 使用同一包装。真实适配回归：
+托管模型适配保留原生 QUOTA、AUTH 和 RATE_LIMIT 分类，平台权限拒绝按上文的工作台语言规则展示。普通 stream 与 prepared call 使用同一包装。真实适配回归：
 
 ```sh
 docker run --rm --network none --entrypoint node \

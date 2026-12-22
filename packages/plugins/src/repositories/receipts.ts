@@ -5,7 +5,7 @@ import type { PluginReceipt, PluginReceiptReply, PluginWorkspaceIdentity } from 
 import { SubmissionError } from "../services/submission-types";
 
 type Stored = typeof table.$inferSelect;
-const freshAt = (time: Date | null) => !!time && Date.now() - time.getTime() < 180_000;
+export const freshAt = (time: Date | null) => !!time && Date.now() - time.getTime() < 180_000;
 
 function present(row: Stored, current: boolean): PluginReceiptReply {
   const fresh = current && freshAt(row.observedAt);

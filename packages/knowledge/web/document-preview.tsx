@@ -1,8 +1,8 @@
-import { currentLanguage, errorMessage, useT } from "@mothership/ui/i18n";
+import { currentLanguage, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Descriptions, Space, Spin, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { FailureText, usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeDocument, KnowledgeDocumentPreview } from "../contracts";
 import { DocumentStatus } from "./presentation";
 import { byteSize, editableText, knowledgePath } from "./view";
@@ -30,7 +30,7 @@ export function DocumentPreview({ api, resourceId, documentId, referenceId, onSh
   const document = preview.data?.document;
   const content = currentPages.map(page => page.content).join("\n");
   return <WorkDrawer open title={document ? t("knowledge.documentDetails", { title: document.title }) : t("knowledge.documentDetails2")} onClose={onClose} size={900} footer={null} submitting={edit.isPending}>
-    {preview.isPending ? <Spin/> : preview.error ? <Alert type="error" showIcon title={errorMessage(preview.error)}
+    {preview.isPending ? <Spin/> : preview.error ? <Alert type="error" showIcon title={<FailureText failure={preview.error}/>}
       description={t("knowledge.thisDocumentOrReferenceMayHave")} action={<Space wrap><Button onClick={() => void preview.refetch()}>{t("knowledge.reload")}</Button>
         {referenceId && <Button onClick={onShowCurrent}>{t("knowledge.viewCurrentDocumentStatus")}</Button>}</Space>}/>
       : document && <Space orientation="vertical" size={20} className="ms-full-width">
@@ -48,12 +48,12 @@ export function DocumentPreview({ api, resourceId, documentId, referenceId, onSh
           {document.canRetry && <Button disabled={!canWrite} onClick={() => onRetry(document)}>{t("knowledge.retryProcessing")}</Button>}
           <Button danger disabled={!canWrite || document.status === "deleting"} onClick={() => onDelete(document)}>{t("knowledge.deleteDocument")}</Button>
         </Space>}
-        {edit.error && <Alert type="error" showIcon title={t("knowledge.couldNotLoadEditableSource")} description={errorMessage(edit.error)}
+        {edit.error && <Alert type="error" showIcon title={t("knowledge.couldNotLoadEditableSource")} description={<FailureText failure={edit.error}/>}
           action={<Button onClick={() => edit.mutate()}>{t("knowledge.retryLoadingSource")}</Button>}/>}
         <div><Typography.Title level={5}>{t("knowledge.parsedText")}</Typography.Title>
           {content ? <pre className="knowledge-content">{content}</pre> : <Typography.Text type="secondary">{document.status === "ready" ? t("knowledge.noTextAvailableForDisplay") : t("knowledge.parsedTextWillAppearWhenReady")}</Typography.Text>}
         </div>
-        {more.error && <Alert type="error" title={errorMessage(more.error)} description={t("knowledge.loadedContentKeptRetryTheNext")}/>}
+        {more.error && <Alert type="error" title={<FailureText failure={more.error}/>} description={t("knowledge.loadedContentKeptRetryTheNext")}/>}
         {cursor && <Button disabled={preview.isFetching} loading={more.isPending} onClick={() => more.mutate()}>{t("knowledge.loadMoreText")}</Button>}
       </Space>}
   </WorkDrawer>;

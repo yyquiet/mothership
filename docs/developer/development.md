@@ -59,6 +59,37 @@ OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上�
 
 Better Auth、原生知识库跳转和鉴权、模型推理、MCP、SSE、WebSocket、DSH 原生代理、探针、OpenAPI 和发行引导遵循各自协议。文件成功时直接传字节，传输前的业务失败走统一错误。
 
+<a id="business-errors"></a>
+
+### 业务错误码与公开参数
+
+先查 [公共码](../../packages/api/contracts.ts) 和[业务码清单](../../app/server/__tests__/error-catalog.ts)。按[错误路径与验证清单](error-coverage.md)沿着入口、服务、异常处理、存储、读取和界面核对字段。只改展示或历史记录时也要检查。错误码标识原因，权限、是否可重试、操作是否已完成由状态和业务规则判定。
+
+**语言与诊断边界**。服务端按稳定码和白名单参数表达原因，为兼容旧客户端，保留既有接口和历史记录中可安全公开的 `message` 原文。新诊断使用安全英文。禁止服务端按请求语言、进程区域设置或用户偏好选择错误文案。面向用户的控制台、工作台和本地启动器在客户端按码翻译。拒绝请求时区分来源无效 `INVALID_ORIGIN` 与权限不足 `PERMISSION_DENIED`，两者均保持 403。
+
+**启动和运维命令**。配置校验在 [configurationDiagnostics](../../app/server/operator-errors.ts) 登记具体原因，如 `throw new ConfigurationError("CONFIG_S3_BUCKET_INVALID")`。动态字段仅允许代码中确定的配置项名称。错误码改造须保留原有失败原因、可安全公开的定位信息和恢复建议。已知业务冲突保留原码，不能用通用阶段诊断覆盖。数据库通用异常码须结合受控的操作上下文识别具体原因，不能根据异常文案推断。启动、迁移、部署、初始化、SDK 打包和启动器发布命令在标准错误输出 `[稳定码] 安全英文诊断`，保留非零退出状态和机器可读标准输出。独立命令在各自发布单元维护码表。外部异常只按可信错误码、阶段和状态归类，禁止回显参数值、凭据、SQL、堆栈或原始异常。在不同语言环境下触发同一失败，确认错误码、英文诊断和退出状态一致，并检查输出中没有敏感信息。
+
+1. 普通权限拒绝可复用 `PERMISSION_DENIED`，保留 403、归属检查和拒绝时的信息边界。同一原因的不同限制值用参数。需要不同建议时在所属包分别声明稳定码，例如同为 409 的 `INVITATION_ALREADY_ACCEPTED`、`INVITATION_REVOKED`、`INVITATION_EXPIRED`。保留已发布码的含义和历史翻译。
+2. 新码使用大写的“业务对象_失败原因”。包根公开导出码表，在 `businessReasons` 登记，包括只出现在成功响应中的失败码。规范化后必须匹配 `^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$`。同一原因跨场景共用声明。已有多义码需要细分时可用受限的 `params.reason`，如 `NO_ELIGIBLE_NODE` 的 `NODE_STORAGE`，原码继续控制分配建议。
+3. 业务层只构造可公开描述和必要参数。在[公开参数表](../../packages/api/error-params.ts)登记字段或子原因枚举，新字段同步更新 OpenAPI。路由交给统一包装器的内部值为 `{ error, code, params? }`。包装器提取允许的值写入 `error.details.params`。未知码、非法值和缺失参数不能放宽校验。保留既有安全诊断字段和 500 脱敏。不得把异常对象、凭据、请求体、内部路径、上游正文或任意翻译选项写入公开诊断。
+4. 以 Skill 数量上限为例，[检查服务](../../packages/skills/src/services/packages.ts)抛出 `new SkillLimitError("SKILL_BATCH_LIMIT", { limit: skillLimits.packages })`。由[路由](../../packages/skills/src/routes/packages.ts)保留 413 和参数，统一生成下列响应。客户端从 `ApiError.details` 读限制，不从文案提取数字。
+
+```json
+{
+  "error": {
+    "code": "SKILL_BATCH_LIMIT",
+    "message": "一次最多上传 50 个 Skill",
+    "details": { "params": { "limit": 50 } }
+  },
+  "requestId": "6180ab4f-0844-436d-936b-305ce1391251"
+}
+```
+
+5. HTTP 成功但个别项失败时，保留成功状态、原文本和重试字段，在失败项补充可选码及 `details.params`。成功数据不会经过 HTTP 错误过滤器，所属包须在写入和读取时分别投影。记录同时写入或清除原因和码，保留当时的限制值，旧记录缺码时只展示安全原文或根据可靠状态展示摘要。
+6. [界面规范](ui-guidelines.md#failure-display)要求中英文同步。运行 `bun run check:api`、`bun run check:i18n`、受影响模块测试及跨包集成测试。[关联检查](../../app/server/__tests__/error-catalog.test.ts)校验两套模板和参数，[接口清单](../../app/server/__tests__/api-inventory.test.ts)检查归属和路由。新增分支须另测真实返回的码、参数、追踪编号和拒绝场景。码表检查无法发现完全未登记的异常分支，评审时仍须核对所有出口。
+
+**独立调用方。** 设备与工作台自有 JSON 继续走版本化接口。第三方协议保留原生状态、ID、关闭码、流及错误体，按来源分别判断，严禁把上游 401 当作控制台会话失效。详见 [DSH](../../packages/dsh-integration/README.md#失败提示与兼容性)、[启动器](../../packages/local-workbench-launcher/README.md)和 [Cluster](../../packages/opensandbox-cluster/UPSTREAM.md)。各自的码表和语言资源随组件发布。
+
 ### 接口变更验收
 
 1. **核对路由和状态码。** 在 [路由分类](../../packages/api/routes.ts) 中核对路径、分页、文件和创建状态。新增协议例外须限定到必要的路径，注明协议原因，并测试普通业务接口仍走统一契约。控制层接口还须核对 `/openapi/json` 与实际响应是否一致。
@@ -86,7 +117,7 @@ HTTP 通配规则只在读取配置时匹配。不要用它匹配请求的 Host�
 - 内置业务在 [business-plugins.ts](../../app/server/business-plugins.ts) 中调用 `host.install(name, requires, create, configure)`。按构造顺序列出必需依赖，create 同步返回业务接口，configure 中用 life.mount、life.every、life.close 登记路由、任务和清理。不要在 main.ts 追加业务计时器。异步初始化前先登记清理。新增路由同步更新 API 清单测试。
 - 反向权限和引用检查用请求时回调，调用者已开启发布事务时传递同一连接。必需处理器缺失时拒绝操作，不能把未知影响当成无影响。
 - 页面从功能包的 web 入口导出。在 [business-pages.tsx](../../app/web/src/business-pages.tsx) 登记渲染，在 [business-navigation.ts](../../app/web/src/business-navigation.ts) 登记路径、描述、图标、分组和入口权限。控制台壳负责身份、范围、深链、切换保护及缓存。企业包用目录和统一动态路由，不逐包写页面分支。新增内置业务要同步内置清单的中文说明和部署条件。修改 SDK 导航时验证缺省分组、显式 null、跨包同名分组、旧地址与可见权限。版本化资源由资源包按类型校验归属，单独提供业务页面的插件自行处理数据与授权。
-- 需要新扩展点时，先写一个最小消费样例和拒绝用例。更新 SDK 清单和类型，在业务所属包增加受控接口，然后在宿主接入。同步更新版本、专题、指南、示例与 Skill。破坏性调整提升 SDK 主版本，列出需迁移的字段、接口和旧包停用表现。
+- 需要新扩展点时，先写一个最小消费样例和拒绝用例。更新主仓扩展声明和类型，在业务所属包增加受控接口，然后在宿主接入。同步更新版本、专题、指南、示例与 Skill。破坏性调整提升 SDK 主版本，列出需迁移的字段、接口和旧包停用表现。
 - 设置专用的 `MOTHERSHIP_TEST_DATABASE_URL` 后运行以下用例。另跑 `bun run typecheck`、`bun run --cwd app build:web` 和受影响的浏览器检查。
 
 ```sh
@@ -164,5 +195,25 @@ OpenSandbox Cluster 是可独立使用的基础服务，不能依赖 Mothership 
 MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP=1 MOTHERSHIP_TEST_PLUGIN_RESTORE=1 \
   bun test app/server/__tests__/plugin-lifecycle.test.ts
 ```
+
+应用导出另有一组跨包验证。沿用上述专用测试数据库及 Docker 环境，以下命令验证工作台与成员隔离、HTTP 契约、并发复用、真实 RustFS、工作台关机后的重复下载和撤销。独立部署与模拟模型探针见 [DSH 集成测试](../../packages/dsh-integration/README.md#从工作台导出应用)。
+
+```sh
+MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP=1 bun test app/server/__tests__/app-export-http.test.ts app/server/__tests__/app-export-jobs.test.ts app/server/__tests__/app-export-delivery.test.ts app/server/workbench/__tests__/export-access.test.ts
+```
+
+工作台在确认前调用 Host 的 `prepare`，然后向 `POST /api/v1/workbench/app-exports` 提交 `previewId`、`input`、`confirmedEnterprise`。重复提交同一预览复用原操作。浏览器只获得任务信息。Host 以实例凭证向 `POST /api/v1/runtime/app-exports/claims` 提交 `previewId`。未确认时返回 `waiting`，已领取且开始上传、已取消或命中缓存时返回 `closed`，可领取时返回 `claimed`、任务 `id` 和仅供当前实例上传的 `handoff`。重试仅依据历史记录中的 `description`、`pluginNames` 等恢复表单，必须重新预览和鉴权。
+
+导出错误由控制台和工作台分别按当前语言渲染。下表列出新增业务码及允许公开的参数。历史失败保留原始追踪编号，禁止在失败详情中附带工作台路径、任务凭证或对象地址。
+
+| 错误码 | 公开参数 | 恢复方式 |
+| --- | --- | --- |
+| `APP_EXPORT_SOURCE_CHANGED` | 无 | 重新预览和确认 |
+| `APP_EXPORT_BUNDLE_LIMIT` | `limit` | 减少插件数量 |
+| `APP_EXPORT_SIZE_LIMIT` | `maxBytes` | 缩减交付内容 |
+| `APP_EXPORT_QUOTA_EXCEEDED` | `maxBytes` | 复用已有包或等待过期 |
+| `APP_EXPORT_INTEGRITY_FAILED` | 无 | 核对插件与模板后重新生成 |
+| `APP_EXPORT_EXPIRED` | 无 | 重新导出 |
+| `APP_EXPORT_INTERRUPTED` | 无 | 恢复工作台后重新导出 |
 
 在 Docker Desktop 开发机可运行 `bun app/server/workbench/__tests__/plugin-center.preview.ts`。预览使用同一测试数据库环境变量，创建新库、私有对象存储、独立的原生 DSH 容器和生产工作台网关。测试用 Cluster 转发器将 HTTP/WebSocket 发往对应容器。启动后从终端给出的地址登录控制台，从仅当前用户可读的临时文件取得测试账号。成员从「我的工作台」进入 DSH，管理员在「插件中心」处理投稿。Ctrl+C 结束并清理本次资源。

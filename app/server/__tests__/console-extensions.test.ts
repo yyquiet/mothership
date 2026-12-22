@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
 import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
 import { createModelsModule } from "@mothership/models";
 import { gatewayModel } from "../../../packages/models/db/schema";
-import { pack } from "@mothership/console-sdk";
+import { artifact, extensionEvent, extensionFile, installation } from "../../../packages/console-extensions/db/schema";
+import { pack, unpack, z, defineExtension } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import type { Permissions } from "@mothership/authorization";
+import { replaceGrants } from "@mothership/authorization/acl";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { temporaryDatabase } from "./temporary-database";
@@ -18,7 +21,7 @@ const base = "/api/console-extensions";
 const examples = new URL("../../../examples/console-extensions/", import.meta.url);
 async function example(folder: string, version = "1.0.0", override?: string) {
   const file = (name: string) => Bun.file(new URL(folder + "/" + name, examples));
-  const manifest = await file("manifest.json").json();
+  const manifest = (await import(new URL(folder + "/extension.ts", examples).href)).default;
   return pack(
     { ...manifest, version },
     override ?? (await file("server.mjs").text()),
@@ -47,88 +50,660 @@ function archiveStore(objects: Map<string, Uint8Array>): ObjectStore {
   };
 }
 
+async function packageHost() {
+  const { client } = openDatabase(url!);
+
+  const isolated = await temporaryDatabase(url!, client).catch(async error => {
+    await client.end();
+    throw error;
+  });
+  async function disposeDatabase() {
+    try { await isolated[Symbol.asyncDispose](); } finally { await client.end(); }
+  }
+  const objects = new Map<string, Uint8Array>();
+  const objectStore = archiveStore(objects);
+  const permissions: Permissions = {
+    "extension.read": "all",
+    "extension.manage": "all",
+    "extension.configure": "all",
+    "knowledge.read": "all",
+  };
+  const session = { loggedIn: true, account: "owner", teamAdmin: true };
+  const team = crypto.randomUUID();
+  const identity = {
+    actor: async () =>
+      session.loggedIn ? { userId: session.account, name: "Admin", email: "user@example.test", platformAdmin: false, permissions } : null,
+    membership: async (organizationId: string) => organizationId === team && session.account === "owner" ? {
+      organizationId, id: "member", generation: "one", permissions: session.teamAdmin ? { "organizationExtension.manage": "organization" as const } : {} as Permissions,
+    } : null,
+  };
+  const deps = { db: isolated.db, secret: crypto.randomUUID(), identity, origin, objectStore };
+  async function boot(safe = false) {
+    const ext = createConsoleExtensions({ ...deps, safe });
+    try { await ext.start(); } catch (error) {
+      await ext.close();
+      throw error;
+    }
+    const app = createApp(ext.plugin);
+    const call = async (path: string, method = "GET", input?: unknown, headers: Record<string, string> = {}) => {
+      const raw = input instanceof FormData;
+      const response = await app.handle(
+        new Request(origin + path, {
+          method,
+          headers: { origin, ...(raw ? {} : { "content-type": "application/json" }), ...headers },
+          body: raw ? input : JSON.stringify(input),
+        }),
+      );
+      const text = await response.text();
+      const json = response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : {};
+      if (json.error) expect(json.requestId).toBe(response.headers.get("X-Request-Id"));
+      return { text, status: response.status, data: json.data, error: json.error };
+    };
+    return { ...ext, call, handle: app.handle };
+  }
+  // 初始化未成功时，调用方还没有拿到可释放的夹具。
+  let host = await boot().catch(async error => {
+    await disposeDatabase();
+    throw error;
+  });
+
+  async function upload(bytes: Uint8Array, revision = 0, confirm = true) {
+    const form = new FormData();
+    form.set("file", new File([Buffer.from(bytes)], "extension.zip"));
+    const preview = await host.call(base + "/packages", "POST", form);
+    if (!confirm || preview.status !== 200) return preview;
+    form.set("digest", preview.data.digest);
+    form.set("revision", String(revision));
+    return host.call(base + "/packages", "POST", form);
+  }
+  const catalog = () => host.call(base + "/catalog");
+  return { db: isolated.db, objects, objectStore, permissions, session, team, identity, boot, upload, catalog,
+    get host() { return host; }, set host(next) { host = next; },
+    async [Symbol.asyncDispose]() {
+      try { await host.close(); } finally { await disposeDatabase(); }
+    },
+  };
+}
+
+test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声明能力，重试绑定权限和代次", async () => {
+  await using fixture = await packageHost();
+  const page = { key: "home", title: "测试", access: "authenticated" as const };
+  const web = "export function register(){}";
+  const bytes = pack({ key: "worker-test", name: "进程", version: "1.0.0", host: "^2",
+    contributes: { pages: [page], operations: [
+      { key: "identity", method: "POST", access: "authenticated", input: z.strictObject({ userId: z.string() }),
+        output: z.strictObject({ userId: z.string(), pid: z.number(), exposed: z.boolean() }) },
+      { key: "forge", method: "GET", output: z.strictObject({}) },
+      { key: "exit", method: "GET", output: z.strictObject({}) },
+    ] },
+  }, `export function activate(){
+    // 模拟绕开 SDK 直发消息。收到调用标识也不得凭空增加文件能力。
+    process.on("message", msg => {
+      if (msg.type === "run" && msg.call.key === "forge")
+        process.send({type:"cap",id:msg.id,seq:1,method:"write",args:["forged","leak"],actor:{userId:"owner"}});
+      if (msg.type === "reply") process.send({type:"error",id:msg.id,failure:msg.failure});
+    });
+    return {handlers:{
+      identity({actor,models,storage}) { return {userId:actor.userId,pid:process.pid,
+        exposed:!!(models || storage || process.env.MOTHERSHIP_TEST_DATABASE_URL || process.env.DATABASE_URL)}; },
+      forge(){return new Promise(()=>{})}, exit(){process.exit(2)}
+    }};
+  }`, web);
+  expect((await fixture.upload(bytes)).status).toBe(200);
+  expect((await fixture.upload(pack({ key: "web-only", name: "页面", host: "^2", version: "1.0.0",
+    contributes: { pages: [page] } }, undefined, web))).status).toBe(200);
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const status = async () => (await fixture.host.call(base)).data.items;
+  const [webOnly, active] = await status();
+  expect(webOnly.running).toBeTruthy();
+  expect(webOnly.worker).toBeUndefined();
+  expect(active.worker).toBe("running");
+  const headers = { "X-Mothership-Generation": active.generation };
+  const op = `/api/v1/extensions/${active.id}/operations/`;
+  const identity = () => fixture.host.call(op + "identity", "POST", { userId: "owner" }, headers);
+  fixture.session.account = "reader";
+  const result = await identity();
+  expect(result.data).toMatchObject({ userId: "reader", exposed: false });
+  expect(result.data.pid).not.toBe(process.pid);
+  expect((await fixture.host.call(op + "forge", "GET", undefined, headers)).status).toBe(403);
+  expect(Array.from(fixture.objects.keys()).some(key => key.endsWith("/forged"))).toBe(false);
+  const retry = (generation = active.generation) => fixture.host.call(`${base}/${active.id}/worker-retries`, "POST", { generation });
+  expect(await retry()).toMatchObject({ status: 403, error: { code: "PERMISSION_DENIED" } });
+  fixture.permissions["extension.restart"] = "all";
+  expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  expect(await retry("bad")).toMatchObject({ status: 422, error: { code: "EXTENSION_WORKER_RETRY_INVALID" } });
+  const crash = await fixture.host.call(op + "exit", "GET", undefined, headers);
+  expect(crash.status).toBe(503);
+  expect(crash.error.code).toBe("EXTENSION_WORKER_UNAVAILABLE");
+  const select = (revision: number, digest: string | null) => fixture.host.call(`${base}/worker-test/selection`, "PUT", { revision, digest });
+  expect((await select(active.revision, null)).status).toBe(200);
+  const until = performance.now() + 3000;
+  while ((await status())[1].runtimeCleanup && performance.now() < until) await Bun.sleep(10);
+  expect((await status())[1].worker).toBeUndefined();
+  expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  expect((await select(active.revision + 1, active.running)).status).toBe(200);
+  expect((await status())[1].generation).toBeNull();
+  expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  expect(await identity()).toMatchObject({ status: 403, error: { code: "EXTENSION_DISABLED" } });
+  expect((await fixture.catalog()).data.some((v: CatalogItem) => v.id === webOnly.id)).toBe(true);
+  await fixture.host.close();
+  fixture.host = await fixture.boot(true);
+  expect((await fixture.catalog()).data).toEqual([]);
+  expect((await status()).every((row: { running: string | null; worker?: string }) => !row.running && !row.worker)).toBe(true);
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  expect((await identity()).status).toBe(409);
+}, 15000);
+
+for (const browserOnly of [false, true]) {
+  test.skipIf(!url)(`旧 Worker 持锁重启时先隔离安装，不能停用后卸载或切换${browserOnly ? "纯页面" : "服务端"}版本`, async () => {
+    await using f = await packageHost();
+    const original = await example("langfuse");
+    const { id } = (await f.upload(original)).data;
+    await f.host.close();
+    f.host = await f.boot();
+    const previous = f.host;
+    const status = async () => (await f.host.call(base)).data.items[0];
+    const active = await status();
+    expect(active.worker).toBe("running");
+    if (browserOnly) {
+      const replacement = pack({ key: active.key, name: "页面", version: "2.0.0", host: "^2",
+        contributes: { pages: [{ key: "home", title: "页面", access: "authenticated" }] } }, undefined, "export function register(){}");
+      expect((await f.upload(replacement, 1)).status).toBe(200);
+    }
+    const revision = browserOnly ? 2 : 1;
+    const desired = (await status()).desired;
+    const select = (digest: string | null) => f.host.call(`${base}/${active.key}/selection`, "PUT", { revision, digest });
+    const retry = () => f.host.call(`${base}/${id}/cleanup-retries`, "POST", { revision });
+    f.permissions["extension.restart"] = f.permissions["extension.uninstall"] = "all";
+    try {
+      // 保留真实的旧进程，模拟新宿主无法取得其内存句柄的场景。
+      f.host = await f.boot();
+      expect((await f.catalog()).data).toEqual([]);
+      expect(await status()).toMatchObject({ generation: null, running: null, desired, runtimeCleanup: { failure: "worker" } });
+      const blocked = { status: 409, error: { code: "EXTENSION_RUNTIME_CLEANUP_PENDING" } };
+      expect(await select(null)).toMatchObject(blocked);
+      expect(await select(active.running)).toMatchObject(blocked);
+      expect(await f.host.call(`${base}/${id}/uninstall`, "POST", { revision })).toMatchObject(blocked);
+      expect(f.objects.has(`console-extensions/${active.running}.zip`)).toBe(true);
+      await f.host.close();
+      f.host = await f.boot();
+      expect((await retry()).data).toMatchObject({ pending: true, code: "EXTENSION_CLEANUP_PROCESS_PENDING" });
+    } finally { await previous.close(); }
+    expect((await retry()).data.pending).toBe(false);
+    await f.host.close();
+    f.host = await f.boot();
+    expect((await status()).running).toBe(desired);
+    expect((await status()).generation).not.toBe(active.generation);
+    expect((await f.catalog()).data[0].id).toBe(id);
+  });
+}
+
+test.skipIf(!url)("停用已落库但宿主尚未对账时，保留页面、品牌和静态入口，拒绝服务端调用和资源", async () => {
+  await using f = await packageHost();
+  await f.upload(await example("langfuse"));
+  await f.upload(await example("enterprise"));
+  await f.host.close();
+  f.host = await f.boot();
+  const [item] = (await f.catalog()).data as CatalogItem[];
+  const prefix = `/api/v1/extensions/${item.id}`;
+  const headers = { "X-Mothership-Generation": item.generation };
+  const read = () => f.host.call(prefix + "/operations/status", "GET", undefined, headers);
+  const asset = () => f.host.call(prefix + "/assets/" + item.digest);
+  expect((await read()).status).toBe(200);
+  expect(await f.host.registry()).not.toHaveLength(0);
+  // 直接写入停用事务的持久化结果，保留内存里的旧作用域，稳定复现对账断线窗口。
+  await f.db.update(installation).set({ desired: null, generation: null, revision: 2, runtimeCleanup: { retries: 0 } });
+  expect((await f.catalog()).data[0].id).toBe(item.id);
+  expect((await f.host.call(base + "/appearance")).data.name).toBe("青屿协作");
+  expect((await asset()).status).toBe(200);
+  expect(await read()).toMatchObject({ status: 403, error: { code: "EXTENSION_DISABLED" } });
+  expect(await f.host.registry()).toEqual([]);
+  delete f.permissions["extension.read"];
+  expect((await asset()).status).toBe(403);
+  expect((await f.catalog()).data).toEqual([]);
+});
+
+test.skipIf(!url)("停用回滚保留流与进程，提交后丢失回执仍关闭流、释放进程并允许重启", async () => {
+  await using f = await packageHost();
+  const bytes = pack({ key: "watch", name: "观察", version: "1.0.0", host: "^2", contributes: { operations: [
+    { key: "watch", method: "POST", stream: true, access: "authenticated", output: z.strictObject({ pid: z.number() }) },
+  ] } }, `export function activate(){return {handlers:{async *watch({signal}){
+    yield {pid:process.pid};
+    if (!signal.aborted) await new Promise(resolve=>signal.addEventListener('abort',resolve));
+  }}}}`);
+  const { id } = (await f.upload(bytes)).data;
+  await f.host.close();
+  // 进程握手成功后，发布事务失败也必须释放锁，否则下一次启动不能加载该安装。
+  await f.db.execute(sql`alter table console_extension add constraint hold_publish check (generation is null)`);
+  await expect(f.boot()).rejects.toThrow();
+  await f.db.execute(sql`alter table console_extension drop constraint hold_publish`);
+  f.host = await f.boot();
+  const status = async () => (await f.host.call(base)).data.items[0];
+  const initial = await status();
+  expect(initial.worker).toBe("running");
+  const stream = async () => {
+    const response = await f.host.handle(new Request(`${origin}/api/v1/extensions/${id}/operations/watch/stream`, {
+      method: "POST", headers: { origin, "Content-Type": "application/json", "X-Mothership-Generation": initial.generation }, body: "{}",
+    }));
+    const reader = response.body!.getReader();
+    const first = new TextDecoder().decode((await reader.read()).value);
+    expect(first).toContain("event: chunk");
+    return { reader, first };
+  };
+  const disable = () => f.host.call(`${base}/watch/selection`, "PUT", { revision: 1, digest: null });
+  const a = await stream();
+  await f.db.execute(sql`alter table console_extension add constraint hold_disable check (desired is not null)`);
+  expect((await disable()).status).toBeGreaterThanOrEqual(500);
+  expect(await status()).toMatchObject({ generation: initial.generation, worker: "running" });
+  const b = await stream();
+  expect(b.first).toBe(a.first);
+  await b.reader.cancel();
+  await f.db.execute(sql`alter table console_extension drop constraint hold_disable`);
+  const transaction = f.db.transaction.bind(f.db);
+  // 只丢掉一次 COMMIT 的响应，不拦截后续对账与清理。
+  f.db.transaction = async (...args) => {
+    f.db.transaction = transaction;
+    await transaction(...args);
+    throw Error("lost acknowledgement");
+  };
+  expect(await disable()).toMatchObject({ status: 200, data: { revision: 2 } });
+  expect(new TextDecoder().decode((await a.reader.read()).value)).toContain("event: error");
+  expect((await a.reader.read()).done).toBe(true);
+  const deadline = performance.now() + 2000;
+  while ((await status()).runtimeCleanup && performance.now() < deadline) await Bun.sleep(10);
+  expect((await status()).runtimeCleanup).toBeUndefined();
+  expect((await f.host.call(`${base}/watch/selection`, "PUT", { revision: 2, digest: initial.running })).status).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await status()).worker).toBe("running");
+  expect((await status()).generation).not.toBe(initial.generation);
+});
+
+async function fileOperations(f: Awaited<ReturnType<typeof packageHost>>) {
+  const bytes = pack({ key: "late", name: "文件", version: "1.0.0", host: "^2",
+    capabilities: { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } },
+    contributes: { operations: [{ key: "file", method: "POST", storage: "default", input: z.strictObject({ action: z.string() }),
+      output: z.strictObject({ value: z.string(), exists: z.boolean(), paths: z.string() }) }] } },
+    `export function activate(){return {handlers:{async file({storage,input:{action}}){
+      if(action==='delete') await storage.delete('x');
+      else if(action!=='read') await storage.write('x',action);
+      return {value:await storage.read('x')??'missing',exists:await storage.exists('x'),paths:(await storage.list()).join(',')};
+    }}}}`);
+  const { id } = (await f.upload(bytes)).data;
+  const legacy = `console-extension-data/${id}/x`;
+  f.objects.set(legacy, Buffer.from("legacy"));
+  const status = async () => (await f.host.call(base)).data.items[0];
+  const file = async (action: string) => f.host.call(`/api/v1/extensions/${id}/operations/file`, "POST", { action },
+    { "X-Mothership-Generation": (await status()).generation });
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await file("read")).data).toEqual({ value: "legacy", exists: true, paths: "x" });
+  return { file, status };
+}
+
+test.skipIf(!url)("并发覆盖旧路径与索引对象时 GET、HEAD 跟随新指针，真实删除仍返回缺失", async () => {
+  await using f = await packageHost();
+  const { file } = await fileOperations(f);
+  const store = f.objectStore;
+  const { read, head } = store;
+  // 两个读请求分别停在 GET 和 HEAD，等另一请求发布并删除旧对象后再继续。
+  for (const action of ["first", "second", "delete"]) {
+    const getSent = Promise.withResolvers<void>(), headSent = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    store.read = async name => {
+      store.read = read;
+      getSent.resolve();
+      await release.promise;
+      return read(name);
+    };
+    const reading = file("read");
+    await getSent.promise;
+    store.head = async name => {
+      store.head = head;
+      headSent.resolve();
+      await release.promise;
+      return head(name);
+    };
+    const checking = file("read");
+    await headSent.promise;
+    try { expect((await file(action)).status).toBe(200); }
+    finally { release.resolve(); }
+    expect((await reading).data.value).toBe(action === "delete" ? "missing" : action);
+    expect((await checking).data.exists).toBe(action !== "delete");
+  }
+});
+
+test.skipIf(!url)("旧代次 PUT 取消后才落盘、DELETE 延迟到新代次完成，均不能改写已发布文件", async () => {
+  await using f = await packageHost();
+  const { file, status } = await fileOperations(f);
+  const store = f.objectStore, put = store.put, remove = store.delete;
+  let delayedDelete!: () => Promise<void>, delayedPut!: () => Promise<void>;
+  store.delete = async key => {
+    delayedDelete = () => remove(key);
+    throw Error("lost delete response");
+  };
+  expect((await file("delete")).data).toEqual({ value: "missing", exists: false, paths: "" });
+  store.delete = remove;
+  const sent = Promise.withResolvers<void>();
+  store.put = async (key, body, options) => {
+    delayedPut = async () => { await put(key, body, options); };
+    sent.resolve();
+    await new Promise(resolve => options.signal!.addEventListener("abort", resolve, { once: true }));
+    throw Error("lost put response");
+  };
+  const pending = file("old");
+  await sent.promise;
+  const initial = await status();
+  const select = (revision: number, digest: string | null) => f.host.call(`${base}/late/selection`, "PUT", { revision, digest });
+  expect((await select(1, null)).status).toBe(200);
+  expect((await pending).status).not.toBe(200);
+  store.put = put;
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await select(2, initial.running)).status).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await file("new")).data.value).toBe("new");
+  await delayedDelete();
+  await delayedPut();
+  expect((await file("read")).data).toEqual({ value: "new", exists: true, paths: "x" });
+  expect((await file("delete")).data).toEqual({ value: "missing", exists: false, paths: "" });
+});
+
+test.skipIf(!url)("停用与清理分开提交，重启保留失败并阻止重选；只接受当前修订的授权重试", async () => {
+  await using fixture = await packageHost();
+  const bytes = await example("langfuse");
+  const { id } = (await fixture.upload(bytes)).data;
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const status = async () => (await fixture.host.call(base)).data.items[0];
+  const original = await status();
+  const select = (revision: number, digest: string | null) => fixture.host.call(`${base}/${original.key}/selection`, "PUT", { revision, digest });
+  const retry = (revision: number) => fixture.host.call(`${base}/${id}/cleanup-retries`, "POST", { revision });
+  // 只阻止最后一笔清理回执，模拟停用成功但清理结果暂时无法落库。
+  await fixture.db.execute(sql`alter table console_extension add constraint hold_cleanup
+    check (desired is not null or runtime_cleanup is not null)`);
+  const disabled = await Promise.all([select(1, null), select(1, null)]);
+  expect(disabled.map(r => r.data.revision)).toEqual([2, 2]);
+  const deadline = performance.now() + 2000;
+  while (!(await status()).runtimeCleanup?.failure && performance.now() < deadline) await Bun.sleep(10);
+  expect(await status()).toMatchObject({ desired: null, generation: null, runtimeCleanup: { failure: "database", retries: 0 } });
+  const blocked = { status: 409, error: { code: "EXTENSION_RUNTIME_CLEANUP_PENDING" } };
+  expect(await select(2, original.running)).toMatchObject(blocked);
+  expect(await fixture.upload(bytes, 2, false)).toMatchObject(blocked);
+  expect(await retry(2)).toMatchObject({ status: 403, error: { code: "PERMISSION_DENIED" } });
+  fixture.permissions["extension.restart"] = "all";
+  expect(await retry(2)).toMatchObject({ status: 200, data: {
+    id, revision: 2, pending: true, code: "EXTENSION_CLEANUP_RECORD_FAILED",
+  } });
+  await fixture.host.close();
+  await fixture.db.execute(sql`alter table console_extension drop constraint hold_cleanup`);
+  fixture.host = await fixture.boot();
+  expect(await status()).toMatchObject({ running: null, runtimeCleanup: { failure: "database" } });
+  fixture.permissions["extension.uninstall"] = "all";
+  expect(await fixture.host.call(`${base}/${id}/uninstall`, "POST", { revision: 2 })).toMatchObject(blocked);
+  expect(await retry(-1)).toMatchObject({ status: 422, error: { code: "EXTENSION_CLEANUP_RETRY_INVALID" } });
+  expect(await retry(1)).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  expect((await retry(2)).data).toEqual({ id, revision: 2, pending: false });
+  expect((await status()).runtimeCleanup).toBeUndefined();
+  expect((await select(2, original.running)).status).toBe(200);
+  expect(await retry(2)).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  expect((await status()).worker).toBe("running");
+  expect((await status()).generation).not.toBe(original.generation);
+});
+
+test.skipIf(!url)("不符合当前契约的格式 2 历史包不可选，直接回退不改变运行版本和修订", async () => {
+  await using fixture = await packageHost();
+  const { manifest } = unpack(await example("langfuse", "2.0.0"));
+  const { key, version } = manifest;
+  const digest = "b".repeat(64);
+  const historical = { ...manifest, server: { runtime: "worker", contract: 1 } };
+  await fixture.upload(await example("langfuse", "2.1.0"));
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  await fixture.db.insert(artifact).values({ key, version, digest, manifest: historical });
+  const status = async () => (await fixture.host.call(base)).data.items[0];
+  const { revision, desired, running, generation } = await status();
+  expect(running).toBeTruthy();
+  const result = await fixture.host.call(`${base}/${key}/selection`, "PUT", { revision, digest });
+  expect(result).toMatchObject({ status: 422, error: { code: "EXTENSION_CONTRACT_INVALID" } });
+  expect(await status()).toMatchObject({ revision, desired, running, generation,
+    history: [{ digest, available: false }, { digest: running, available: true }] });
+});
+
+test.skipIf(!url)("稳定版格式 1 的历史包不能重选或新增模型授权", async () => {
+  await using fixture = await packageHost();
+  const key = "legacy-server", digest = "a".repeat(64);
+  const [row] = await fixture.db.insert(installation).values({ key, revision: 1 }).returning();
+  const manifest = { format: 1, key, version: "1.0.0", sdk: "^1", requires: ["models"], config: {},
+    operations: [{ key: "ask", method: "POST", requires: [], input: {}, output: {} }], pages: [], slots: [], resources: [] };
+  await fixture.db.execute(sql`insert into console_extension_artifact (key, version, digest, manifest)
+    values (${key}, ${manifest.version}, ${digest}, ${JSON.stringify(manifest)}::jsonb)`);
+  const result = await fixture.host.call(`${base}/${key}/selection`, "PUT", { revision: 1, digest });
+  expect(result).toMatchObject({ status: 422, error: { code: "EXTENSION_CONTRACT_INVALID" } });
+  expect(await modelInstallations(fixture.db, [row.id])).toMatchObject([
+    { id: row.id, key, installationRevision: 1, installed: false, active: false },
+  ]);
+  expect((await fixture.host.call(base)).data.items[0]).toMatchObject({ desired: null, history: [{ available: false }] });
+});
+
+test.skipIf(!url)("组织和个人配置在预检、确认和等待切版时均须兼容目标版本", async () => {
+  await using fixture = await packageHost();
+  const build = (version: string, max: number) => pack({
+    key: "limits", name: "限额", version, host: "^2",
+    config: {
+      personal: { title: "个人", type: "number", scope: "user", max },
+      shared: { title: "组织", type: "number", scope: "organization", max },
+      limit: { title: "平台", type: "number", max },
+    },
+    contributes: { pages: [{ key: "home", title: "限额", access: "authenticated" }],
+      operations: [{ key: "raise", method: "PUT", output: z.strictObject({}) }] },
+  }, `export function activate() { return { handlers: {
+    async raise({config}) { await config.update(0, {limit:10}); return {}; }
+  } } }`, "export function register(){}");
+  await fixture.upload(build("1.0.0", 10));
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const [item] = (await fixture.catalog()).data;
+  const url = `/api/v1/extensions/${item.id}`;
+  const headers = { "X-Mothership-Generation": item.generation };
+  const candidate = build("2.0.0", 5);
+  const preview = () => fixture.upload(candidate, 1, false);
+  const team = "organization?organizationId=" + fixture.team;
+  const save = (scope: string, revision: number, value: number) => fixture.host.call(url + "/configurations/" + scope, "PUT",
+    { revision, values: scope === team ? { shared: value } : { personal: value } }, headers);
+  const before = await preview();
+  expect(before.status).toBe(200);
+  expect((await save(team, 0, 10)).status).toBe(200);
+  expect((await preview()).status).toBe(409);
+  // 跳过第二次预检，用旧预览的摘要确认，不能绕过安装锁内的检查。
+  const form = new FormData();
+  form.set("file", new File([Buffer.from(candidate)], "limits.zip"));
+  form.set("digest", before.data.digest);
+  form.set("revision", "1");
+  expect((await fixture.host.call(base + "/packages", "POST", form)).status).toBe(409);
+  expect((await save(team, 1, 5)).status).toBe(200);
+  fixture.session.account = "another";
+  expect((await save("user", 0, 10)).status).toBe(200);
+  fixture.session.account = "owner";
+  expect((await preview()).status).toBe(409);
+  fixture.session.account = "another";
+  expect((await save("user", 1, 4)).status).toBe(200);
+  fixture.session.account = "owner";
+  expect((await fixture.upload(candidate, 1)).status).toBe(200);
+  expect((await save(team, 2, 10)).status).toBe(409);
+  expect((await save("user", 0, 10)).status).toBe(409);
+  expect((await fixture.host.call(url + "/operations/raise", "PUT", {}, headers)).status).toBe(409);
+  expect((await save(team, 2, 3)).data.revision).toBe(3);
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const [active] = (await fixture.catalog()).data;
+  expect(active.digest).toBe(before.data.digest);
+  const saved = await fixture.host.call(url + "/configurations/" + team, "GET", undefined, { "X-Mothership-Generation": active.generation });
+  expect(saved.data.values).toEqual({ shared: 3 });
+}, 15000);
+
+test.skipIf(!url)("任务和操作按调用绑定配置与密钥，同一修订写入后新调用读取新值", async () => {
+  await using fixture = await packageHost();
+  const bytes = pack({ key: "rotation", name: "轮换", version: "1.0.0", host: "^2",
+    config: { endpoint: { title: "地址", type: "string" }, token: { title: "凭据", type: "secret" } },
+    capabilities: { scheduler: { purpose: "检查配置" } },
+    contributes: { pages: [{ key: "home", title: "轮换" }],
+      schedules: [{ key: "daily", title: "轮换", cron: "0 8 * * *" }],
+      operations: [
+        { key: "rotate", method: "PUT", output: z.strictObject({ consistent: z.boolean() }) },
+        { key: "read", method: "GET", output: z.strictObject({ current: z.boolean() }) },
+      ] },
+  }, `export function activate(){
+    const started = Promise.withResolvers(), changed = Promise.withResolvers();
+    return { schedules: { async daily({config,secrets}) {
+      const {values} = await config.read();
+      started.resolve(); await changed.promise;
+      if(values.endpoint !== 'old' || await secrets.get('token') !== 'previous') throw Error('混用修订');
+    } }, handlers: {
+      async rotate({config,secrets}) {
+        await started.promise;
+        const {revision,values} = await config.read();
+        try { await config.update(revision,{endpoint:'new',token:'next'}); } finally { changed.resolve(); }
+        return {consistent:values.endpoint==='old' && await secrets.get('token')==='previous' && (await config.read()).revision===revision};
+      },
+      async read({config,secrets}) {return {current:(await config.read()).values.endpoint==='new' && await secrets.get('token')==='next'}}
+    }}
+  }`, "export function register(){}");
+  const { id } = (await fixture.upload(bytes)).data;
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const headers = { "X-Mothership-Generation": (await fixture.catalog()).data[0].generation };
+  const path = "/api/v1/extensions/" + id;
+  expect((await fixture.host.call(path + "/configurations/platform", "PUT", {
+    revision: 0, values: { endpoint: "old", token: "previous" },
+  }, headers)).status).toBe(200);
+  const [provider] = await fixture.host.schedules();
+  const [, rotation] = await Promise.all([
+    provider.tasks[0].execute({ trigger: "scheduled", runId: crypto.randomUUID(), scheduledAt: new Date().toISOString(), signal: AbortSignal.timeout(3000) }),
+    fixture.host.call(path + "/operations/rotate", "PUT", {}, headers),
+  ]);
+  expect(rotation.data).toEqual({ consistent: true });
+  expect((await fixture.host.call(path + "/operations/read", "GET", undefined, headers)).data).toEqual({ current: true });
+});
+
+test.skipIf(!url)("配置隔离、修订、密钥脱敏、混合生效和非法输出", async () => {
+  await using fixture = await packageHost();
+  const { session, team, permissions, boot, upload, catalog } = fixture;
+  const scoped = pack(defineExtension({ key: "scoped", name: "配置", version: "1.0.0", host: "^2",
+    config: {
+      region: { title: "区域", type: "select", options: ["a", "b"], default: "a", apply: "restart" },
+      token: { title: "密钥", type: "secret", required: true },
+      size: { title: "大小", type: "number", min: 1 },
+      flags: { title: "选项", type: "multiSelect", options: ["x", "y"] },
+      defaults: { title: "默认", type: "multiSelect", options: ["x", "y"], default: ["y"] },
+      data: { title: "选项", type: "json" },
+      nickname: { title: "姓名", type: "string", scope: "user" },
+      shared: { title: "共享", type: "boolean", scope: "organization" },
+    }, contributes: { pages: [{ key: "home", title: "配置", access: "authenticated" }], operations: [
+      { key: "read", method: "GET", output: z.strictObject({ region: z.string(), size: z.number() }) },
+      { key: "invalid", method: "GET", output: z.strictObject({ answer: z.string() }) },
+      { key: "change", method: "PUT", output: z.strictObject({}) },
+    ] },
+  }), `export function activate(){return {handlers:{
+    async read({config}){const {region,size}=(await config.read()).values;return {region,size}}, invalid(){return {answer:1}},
+    async change({config}) {
+      const {values, revision} = await config.read();
+      values.flags.push("x"); values.defaults.push("x"); values.data.nested.value = 0;
+      await config.update(revision, {size: 4, region: "b"}); return {};
+    }
+  }}}`, "export function register(){}");
+  const preview = await upload(scoped, 0, false);
+  expect(preview.data.contracts.operations.read.output.required).toContain("region");
+  expect((await fixture.host.call(base)).data.items).toEqual([]);
+  const scopedId = (await upload(scoped)).data.id;
+  await fixture.host.close();
+  fixture.host = await boot();
+  const configBase = "/api/v1/extensions/" + scopedId;
+  const generation = async () => ({ "X-Mothership-Generation": (await catalog()).data[0].generation });
+  const first = await generation();
+  const form = (scope: string, values?: object, revision = 0) => fixture.host.call(configBase + "/configurations/" + scope,
+    values ? "PUT" : "GET", values ? { revision, values } : undefined, first);
+  const teamScope = "organization?organizationId=" + team;
+  expect((await form(teamScope, { shared: true })).status).toBe(200);
+  expect((await form("organization?organizationId=" + crypto.randomUUID())).status).toBe(403);
+  session.teamAdmin = false;
+  expect((await form(teamScope)).status).toBe(403);
+  expect((await form("user", { nickname: "私有" })).status).toBe(200);
+  expect((await form("user?userId=another")).status).toBe(422);
+  expect((await form("user", { shared: true }, 1)).status).toBe(422);
+  session.account = "another";
+  expect((await form("user")).data).toMatchObject({ revision: 0, values: {} });
+  expect((await form("user", { nickname: "其他" })).status).toBe(200);
+  session.account = "owner";
+  expect((await form("user")).data.values).toEqual({ nickname: "私有" });
+  delete permissions["extension.configure"];
+  expect((await form("platform")).status).toBe(403);
+  permissions["extension.configure"] = "all";
+  for (const bad of [{ size: 0 }, { data: [{ token: "opaque" }] }, { flags: ["x", "x"] }, { region: "c" }]) {
+    const invalid = await form("platform", { token: "opaque", ...bad });
+    expect(invalid.error).toMatchObject({ code: "EXTENSION_CONFIG_INVALID",
+      details: { params: { location: "config." + Object.keys(bad)[0] } } });
+    expect(invalid.text).not.toContain("opaque");
+  }
+  expect((await form("platform", { size: 1 })).status).toBe(422);
+  expect((await form("platform", { size: 2, region: "b", token: "opaque", flags: ["x"], data: { nested: { value: 1 } } })).status).toBe(200);
+  expect((await form("platform", { size: 3 })).status).toBe(409);
+  expect((await fixture.host.call(configBase + "/operations/change", "PUT", {}, first)).status).toBe(200);
+  const saved = await form("platform");
+  expect(saved.data.values).toEqual({ size: 4, region: "b", flags: ["x"], defaults: ["y"], data: { nested: { value: 1 } } });
+  expect(saved.data.pending).toEqual(["region"]);
+  expect(saved.text).not.toContain("opaque");
+  const invalidOutput = (await fixture.host.call(configBase + "/operations/invalid", "GET", undefined, first)).error;
+  expect(invalidOutput).toMatchObject({ code: "EXTENSION_CONTRACT_INVALID", details: { params: { location: "output.answer" } } });
+  expect(invalidOutput.details.location).toBeUndefined();
+  expect((await fixture.host.call(configBase + "/operations/read", "GET", undefined, first)).data).toEqual({ region: "a", size: 4 });
+  await fixture.host.close();
+  fixture.host = await boot();
+  expect((await form("user")).status).toBe(409);
+  expect((await fixture.host.call(configBase + "/operations/read", "GET", undefined, await generation())).data).toEqual({ region: "b", size: 4 });
+}, 15000);
+
 test.skipIf(!url)(
   "offline package review, restart, scoped APIs, rollback, safe boot and generation revocation",
   async () => {
-    const { client } = openDatabase(url!);
-    await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
-    await using isolated = await temporaryDatabase(url!, client);
-    const objects = new Map<string, Uint8Array>();
-    const objectStore = archiveStore(objects);
-    const permissions: Permissions = {
-      "extension.read": "all",
-      "extension.manage": "all",
-      "extension.configure": "all",
-      "knowledge.read": "all",
-    };
-    let loggedIn = true;
-    const identity = {
-      actor: async () =>
-        loggedIn ? { userId: "owner", name: "Admin", email: "user@example.test", platformAdmin: false, permissions } : null,
-      membership: async () => null,
-    };
-    const deps = { db: isolated.db, secret: crypto.randomUUID(), identity, origin, objectStore };
-    async function boot(safe = false) {
-      const ext = createConsoleExtensions({ ...deps, safe });
-      await ext.start();
-      const app = createApp(ext.plugin);
-      const call = async (path: string, method = "GET", input?: unknown, headers: Record<string, string> = {}) => {
-        const raw = input instanceof FormData;
-        const response = await app.handle(
-          new Request(origin + path, {
-            method,
-            headers: { origin, ...(raw ? {} : { "content-type": "application/json" }), ...headers },
-            body: raw ? input : JSON.stringify(input),
-          }),
-        );
-        const text = await response.text();
-        const json = response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : {};
-        return { text, status: response.status, data: json.data, error: json.error };
-      };
-      return { ...ext, call };
-    }
-    let host = await boot();
-    await using finish = { [Symbol.asyncDispose]: () => host.close() };
-    async function upload(bytes: Uint8Array, revision = 0, confirm = true) {
-      const form = new FormData();
-      form.set("file", new File([Buffer.from(bytes)], "extension.zip"));
-      const preview = await host.call(base + "/packages", "POST", form);
-      if (!confirm || preview.status !== 200) return preview;
-      form.set("digest", preview.data.digest);
-      form.set("revision", String(revision));
-      return host.call(base + "/packages", "POST", form);
-    }
-    const catalog = () => host.call(base + "/catalog");
+    await using fixture = await packageHost();
+    const { session, objects, permissions, boot, upload, catalog } = fixture;
     const original = await example("langfuse");
-    loggedIn = false;
+    session.loggedIn = false;
     expect((await catalog()).status).toBe(401);
-    expect((await host.call(base + "/appearance")).data).toBeNull();
-    loggedIn = true;
+    expect((await fixture.host.call(base + "/appearance")).data).toBeNull();
+    session.loggedIn = true;
     delete permissions["extension.manage"];
     expect((await upload(original)).status).toBe(403);
-    expect((await host.call(base)).status).toBe(403);
+    expect((await fixture.host.call(base)).status).toBe(403);
     permissions["extension.manage"] = "all";
     expect((await upload(original, 0, false)).status).toBe(200);
     expect(objects.size).toBe(0);
     expect((await upload(original)).data.revision).toBe(1);
     expect((await upload(original)).data.revision).toBe(1);
     expect((await upload(await example("enterprise"))).status).toBe(200);
-    const conflict = pack({ format: 1, key: "another-brand", sdk: "^1", version: "1.0.0", appearance: { name: "Other" } });
+    const conflict = pack({ name: "品牌", key: "another-brand", host: "^2", version: "1.0.0", contributes: { appearance: { name: "Other" } } });
     expect((await upload(conflict)).status).toBe(409);
     expect((await catalog()).data).toEqual([]);
-    await host.close();
-    host = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     const [item] = (await catalog()).data;
     expect(item.key).toBe("acme-langfuse");
     expect(item.slots).toHaveLength(1);
-    expect((await host.call(base + "/appearance")).data.name).toBe("青屿协作");
-    const [type] = await host.registry();
+    expect((await fixture.host.call(base + "/appearance")).data.name).toBe("青屿协作");
+    const [type] = await fixture.host.registry();
     expect(
       await type.run({ definition: { template: "v1 {period}" }, input: { period: "2026" }, signal: new AbortController().signal }),
     ).toBe("v1 2026");
     const prefix = "/api/v1/extensions/" + item.id;
     const asset = prefix + "/assets/" + item.digest;
-    expect((await host.call(asset)).text).toContain("function register");
+    expect((await fixture.host.call(asset)).text).toContain("function register");
     delete permissions["knowledge.read"];
     const [settingsOnly] = (await catalog()).data as CatalogItem[];
     expect(settingsOnly.slots).toEqual([]);
@@ -136,115 +711,117 @@ test.skipIf(!url)(
     permissions["knowledge.read"] = "all";
     const headers = { "X-Mothership-Generation": item.generation };
     const write = (h = headers) =>
-      host.call(prefix + "/operations/settings", "PUT", { project: "demo", secretKey: "opaque", revision: 0 }, h);
+      fixture.host.call(prefix + "/operations/settings", "PUT", { project: "demo", secretKey: "opaque", revision: 0 }, h);
     const read = (generation: string) =>
-      host.call(prefix + "/operations/status", "GET", undefined, { "X-Mothership-Generation": generation });
+      fixture.host.call(prefix + "/operations/status", "GET", undefined, { "X-Mothership-Generation": generation });
     delete permissions["extension.configure"];
     expect((await write()).status).toBe(403);
     delete permissions["extension.read"];
     expect((await catalog()).data).toEqual([]);
     expect((await read(item.generation)).status).toBe(403);
-    expect((await host.call(asset)).status).toBe(403);
+    expect((await fixture.host.call(asset)).status).toBe(403);
     permissions["extension.read"] = permissions["extension.configure"] = "all";
     expect((await write({ ...headers, origin: "http://other.test" } as typeof headers)).status).toBe(403);
     expect((await write()).data.revision).toBe(1);
     expect((await write()).status).toBe(409);
     expect((await read(item.generation)).data).toEqual({ project: "demo", configured: true, revision: 1 });
-    expect((await host.call(base)).text).not.toContain("opaque");
+    expect((await fixture.host.call(base)).text).not.toContain("opaque");
     const broken = 'export function activate() { throw Error("opaque") }';
     expect((await upload(await example("langfuse", "1.0.0", broken), 1)).status).toBe(409);
     expect((await upload(await example("langfuse", "1.1.0", broken), 1)).status).toBe(200);
-    const other = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     expect((await read(item.generation)).status).toBe(404);
-    await host.close();
-    host = other;
     expect((await catalog()).data).toEqual([]);
-    const failed = (await host.call(base)).data.items.find((i: { id: string }) => i.id === item.id);
-    expect(failed.failure).toContain("激活失败");
+    const failed = (await fixture.host.call(base)).data.items.find((i: { id: string }) => i.id === item.id);
+    expect(failed.failure).toEqual({ code: "EXTENSION_ACTIVATION_FAILED" });
     expect(failed.running).toBeNull();
-    expect(failed.failure).not.toContain("opaque");
+    expect(JSON.stringify(failed.failure)).not.toContain("opaque");
     const select = (revision: number, digest: string | null) =>
-      host.call(base + "/acme-langfuse/selection", "PUT", { revision, digest });
+      fixture.host.call(base + "/acme-langfuse/selection", "PUT", { revision, digest });
     expect((await select(1, item.digest)).status).toBe(409);
     expect((await select(2, item.digest)).status).toBe(200);
-    await host.close();
-    host = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     expect((await write()).status).toBe(409);
     const [restored] = (await catalog()).data;
     expect((await read(restored.generation)).data.configured).toBe(true);
     expect((await upload(await example("langfuse", "1.2.0"), 3)).status).toBe(200);
     expect((await read(restored.generation)).status).toBe(200);
-    await host.close();
-    host = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     const [upgraded] = (await catalog()).data;
     expect(upgraded.id).toBe(item.id);
     expect(upgraded.digest).not.toBe(item.digest);
     expect((await read(upgraded.generation)).data.project).toBe("demo");
-    expect((await host.call(asset)).status).toBe(404);
+    expect((await fixture.host.call(asset)).status).toBe(404);
     expect((await select(4, null)).status).toBe(200);
-    await host.close();
-    host = await boot();
-    expect((await host.call(asset)).status).toBe(404);
+    await fixture.host.close();
+    fixture.host = await boot();
+    expect((await fixture.host.call(asset)).status).toBe(404);
     expect((await read(restored.generation)).status).toBe(404);
-    await host.close();
+    await fixture.host.close();
     const enterprise = (file: string) => Bun.file(new URL("enterprise/" + file, examples));
-    const manifest = await enterprise("manifest.json").json();
+    const manifest = (await import("../../../examples/console-extensions/enterprise/extension")).default;
     const groups = [{ key: "analytics", title: "数据分析", order: 300 }];
     const custom = pack(
       {
-        ...manifest, sdk: "^1.1.0", version: "1.1.0", groups,
+        ...manifest, version: "1.1.0", locales: { "en-US": { "groups.analytics": "Analytics", "pages.templates": "Templates" } },
+        contributes: { ...manifest.contributes, groups,
         pages: [{ key: "templates", title: "自定义模板", requires: ["extension.configure"] }],
-        resources: [{ ...manifest.resources[0], pageKey: "templates", group: "analytics" }],
+        resources: [{ ...manifest.contributes.resources[0], pageKey: "templates", group: "analytics" }] },
       },
       await enterprise("server.mjs").text(),
       "export function register(){}",
     );
-    host = await boot();
+    fixture.host = await boot();
     expect((await upload(custom, 1)).status).toBe(200);
-    await host.close();
-    host = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     expect((await catalog()).data).toEqual([]);
     permissions["extensionResource.read"] = "all";
     const [bound] = (await catalog()).data;
     expect(bound.pages[0].resourceType).toBe("acme-enterprise.report");
-    const actor = (await identity.actor())!;
-    const [registered] = await host.registry(undefined, actor);
-    expect(registered?.groups).toEqual(groups);
+    const actor = (await fixture.identity.actor())!;
+    const [registered] = await fixture.host.registry(undefined, actor);
+    expect(registered?.groups).toEqual([{ ...groups[0], locales: { "en-US": { "groups.analytics": "Analytics" } } }]);
     expect(registered?.pageKey).toBe("templates");
     delete permissions["extension.configure"];
-    expect(await host.registry(undefined, actor)).toEqual([]);
+    expect(await fixture.host.registry(undefined, actor)).toEqual([]);
     expect((await catalog()).data).toEqual([]);
-    expect((await host.call("/api/v1/extensions/" + bound.id + "/assets/" + bound.digest)).status).toBe(403);
+    expect((await fixture.host.call("/api/v1/extensions/" + bound.id + "/assets/" + bound.digest)).status).toBe(403);
 
     // 单独发布页签，确保模块下载不能依靠同包其他页面的权限通过。
-    const tabs = pack({ format: 1, key: "observer", version: "1.0.0", sdk: "^1", slots: [
+    const tabs = pack({ name: "页签", key: "observer", version: "1.0.0", host: "^2", contributes: { slots: [
       { at: "knowledge.detail.tabs", key: "status", title: "观测", access: "authenticated" },
       { at: "knowledge.detail.tabs", key: "report", title: "报表", requires: ["extension.configure"] },
-    ] }, undefined, "export function register(){return {slots:{status:()=>null,report:()=>null}}}");
+    ] } }, undefined, "export function register(){return {slots:{status:()=>null,report:()=>null}}}");
     expect((await upload(tabs)).status).toBe(200);
-    await host.close();
-    host = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     const [observer] = (await catalog()).data as CatalogItem[];
     expect(observer.slots.map(s => s.key)).toEqual(["status"]);
     const tabAsset = `/api/v1/extensions/${observer.id}/assets/${observer.digest}`;
-    expect((await host.call(tabAsset)).status).toBe(200);
+    expect((await fixture.host.call(tabAsset)).status).toBe(200);
     for (const permission of ["extension.read", "knowledge.read"]) {
       delete permissions[permission];
       expect((await catalog()).data).toEqual([]);
-      expect((await host.call(tabAsset)).status).toBe(403);
+      expect((await fixture.host.call(tabAsset)).status).toBe(403);
       permissions[permission] = "all";
     }
-    await host.close();
-    host = await boot(true);
-    expect(await host.registry()).toEqual([]);
-    expect(await host.appearance()).toBeNull();
-    expect((await host.call(base)).data.safe).toBe(true);
-    await host.close();
+    await fixture.host.close();
+    fixture.host = await boot(true);
+    expect(await fixture.host.registry()).toEqual([]);
+    expect(await fixture.host.appearance()).toBeNull();
+    expect((await fixture.host.call(base)).data.safe).toBe(true);
+    await fixture.host.close();
     for (const bytes of objects.values()) bytes[0] ^= 1;
-    host = await boot();
-    expect(await host.appearance()).toBeNull();
-    expect(await host.registry()).toEqual([]);
-    expect((await host.call(base)).text).toContain("归档摘要不符");
+    fixture.host = await boot();
+    expect(await fixture.host.appearance()).toBeNull();
+    expect(await fixture.host.registry()).toEqual([]);
+    const tampered = (await fixture.host.call(base)).data.items as { key: string; failure: { code: string } | null }[];
+    expect(tampered.find(item => item.key === manifest.key)?.failure).toEqual({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
+    expect(tampered.find(item => item.key === "observer")?.failure).toEqual({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
   },
   15000,
 );
@@ -269,13 +846,14 @@ test.skipIf(!url)("安装实例隔离文件，重复安装、升级、回退、�
     return (await (await request(app, base + "/catalog", { cookie: member })).json()).data as CatalogItem[];
   }
   function build(key: string, version = "1.0.0", requires = ["storage"]) {
-    return pack({ format: 1, key, version, sdk: "^1.1.0", requires,
+    const storage = requires.length ? "default" : undefined;
+    return pack({ name: key, key, version, host: "^2", capabilities: storage ? { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } } : undefined, contributes: {
       pages: [{ key: "home", title: "资料", access: "authenticated" }],
       operations: [
-        { key: "save", method: "PUT", input: { text: "string" }, output: {} },
-        { key: "read", method: "GET", access: "authenticated", output: { text: "string", paths: "string" } },
-        { key: "erase", method: "GET", access: "authenticated", output: {} },
-      ] }, `export function activate() {
+        { key: "save", storage, method: "PUT", input: z.strictObject({ text: z.string() }), output: z.strictObject({}) },
+        { key: "read", storage, method: "GET", access: "authenticated", output: z.strictObject({ text: z.string(), paths: z.string() }) },
+        { key: "erase", storage, method: "GET", access: "authenticated", output: z.strictObject({}) },
+      ] } }, `export function activate() {
         const file = "docs/指南.md";
         return { handlers: {
           async save({ storage, input }) { await storage.write(file, input.text); return {}; },
@@ -344,8 +922,8 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
   const installer = createConsoleExtensions(deps);
   await installer.start();
   const app = createApp(installer.plugin);
-  const manifest = {
-    format: 1, key: "portal", sdk: "^1", version: "1.0.0",
+  const manifest = defineExtension({
+    name: "入口", key: "portal", host: "^2", version: "1.0.0", contributes: {
     groups: [{ key: "team", title: "团队" }],
     pages: [{ key: "home", title: "首页", area: "work", access: "authenticated" },
       { key: "team", title: "团队", area: "work", access: "organization", group: "team" },
@@ -354,20 +932,20 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
       { key: "staff", title: "成员目录", at: "account.menu", access: "organization", requires: ["member.read"] },
       { key: "audit", title: "知识审计", at: "knowledge.detail.tabs", access: "organizationAdmin" }],
     operations: [
-      { key: "search", method: "POST", access: "authenticated", input: { query: "string" }, output: { matched: "boolean" } },
-      { key: "team", method: "GET", access: "organization", output: { organizationId: "string", memberId: "string" } },
-      { key: "publish", method: "POST", access: "organizationAdmin", output: { organizationId: "string" } },
-      { key: "settings", method: "PUT", output: {} },
-      { key: "config", method: "GET", access: "authenticated", output: {} },
-      { key: "secret", method: "GET", access: "organization", output: {} },
-      { key: "update", method: "POST", access: "authenticated", output: {} },
+      { key: "search", method: "POST", access: "authenticated", input: z.strictObject({ query: z.string() }), output: z.strictObject({ matched: z.boolean() }) },
+      { key: "team", method: "GET", access: "organization", output: z.strictObject({ organizationId: z.string(), memberId: z.string() }) },
+      { key: "publish", method: "POST", access: "organizationAdmin", output: z.strictObject({ organizationId: z.string() }) },
+      { key: "settings", method: "PUT", output: z.strictObject({}) },
+      { key: "config", method: "GET", access: "authenticated", output: z.strictObject({}) },
+      { key: "secret", method: "GET", access: "organization", output: z.strictObject({}) },
+      { key: "update", method: "POST", access: "authenticated", output: z.strictObject({}) },
     ],
-  };
+  } });
   const server = `export function activate() { return { handlers: {
     search: ({input}) => ({matched: input.query === "首页"}),
     team: ({actor}) => ({organizationId: actor.organizationId, memberId: actor.memberId}),
     publish: ({actor}) => ({organizationId: actor.organizationId}), settings: () => ({}),
-    config: ({config}) => { config.read(); return {}; }, secret: ({secrets}) => { secrets.get("token"); return {}; },
+    config: async ({config}) => { await config.read(); return {}; }, secret: async ({secrets}) => { await secrets.get("token"); return {}; },
     update: async ({config}) => { await config.update(0, {}); return {}; }
   } }; }`;
   const web = await Bun.file(new URL("navigation/web.mjs", examples)).text();
@@ -380,12 +958,12 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
   }
   try {
     for (const requires of [["model.use"], ["workspace.open"], ["unknown.read"]]) {
-      expect((await upload(pack({ ...manifest, pages: [{ ...manifest.pages[1], requires }] }, server, web))).status).toBe(422);
+      expect((await upload(pack({ ...manifest, contributes: { ...manifest.contributes, pages: [{ ...manifest.contributes.pages[1], requires }] } }, server, web))).status).toBe(422);
     }
     expect((await upload(pack(manifest, server, web))).status).toBe(200);
-    expect((await upload(pack({ format: 1, key: "team-only", version: "1.0.0", sdk: "^1", pages: [
+    expect((await upload(pack({ name: "团队", key: "team-only", version: "1.0.0", host: "^2", contributes: { pages: [
       { key: "team", title: "团队", access: "organization" },
-    ] }, undefined, web))).status).toBe(200);
+    ] } }, undefined, web))).status).toBe(200);
   } finally { await installer.close(); }
   const host = createConsoleExtensions(deps);
   await using dispose = { [Symbol.asyncDispose]: host.close };
@@ -463,6 +1041,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const spend = new Map<string, number>();
   const usageUsers: (string | null)[] = [];
   let deleted = 0, restarts = 0;
+  let beforeHeaders: { started: () => void; cancelled: () => void; released: () => void } | undefined;
   let restarted = Promise.withResolvers<void>();
   let blockedDelete: Record<"arrived" | "gate" | "done", ReturnType<typeof Promise.withResolvers<void>>> | undefined;
   const streams = new Map<number, ReadableStreamDefaultController<Uint8Array>>();
@@ -472,7 +1051,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   function settle(index: number) {
     const stream = streams.get(index)!;
     stream.enqueue(delta("好"));
-    stream.enqueue(encoder.encode('data: {"choices":[],"usage":{"total_tokens":7}}\n\ndata: [DONE]\n\n'));
+    stream.enqueue(encoder.encode('data: {"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":2}}}\n\ndata: [DONE]\n\n'));
     spend.set(String(calls[index].user), (index + 1) * 2);
     stream.close();
   }
@@ -491,12 +1070,22 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
         await blockedDelete.gate.promise;
         blockedDelete.done.resolve();
       }
+      if (beforeHeaders) {
+        beforeHeaders.released();
+        return Response.json({});
+      }
       released[deleted - 1]?.resolve();
       deleted++;
       return Response.json({});
     }
     if (pathname === "/v1/chat/completions" && req.headers.get("authorization") === "Bearer sk-temporary") {
       const body = await req.json() as Record<string, unknown>;
+      if (body.stream && beforeHeaders) {
+        beforeHeaders.started();
+        await new Promise<void>(resolve => req.signal.addEventListener("abort", () => resolve(), { once: true }));
+        beforeHeaders.cancelled();
+        return new Response(null, { status: 499 });
+      }
       // 账单时间取模型请求开始时刻，不能在用量查询窗口关闭后重新生成。
       calls.push({ ...body, startTime: new Date().toISOString() });
       if (body.stream) {
@@ -538,13 +1127,14 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   }
   const taskModelId = crypto.randomUUID();
   const streamModelId = crypto.randomUUID();
-  const bytes = pack({ format: 1, key: "chat-test", version: "1.0.0", sdk: "^1.1.0", requires: ["models", "storage", "schedules"],
-    schedules: [{ key: "daily", title: "每日摘要", cron: "0 2 * * *" }, { key: "first", title: "只读首段", cron: "0 3 * * *" }],
+  const bytes = pack({ name: "对话", key: "chat-test", version: "1.0.0", host: "^2",
+    capabilities: { models: { chat: { name: "对话", purpose: "回答问题", type: "chat", stream: true } }, storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } }, scheduler: { purpose: "摘要" } }, contributes: {
+    schedules: [{ key: "daily", storage: "default", title: "每日摘要", cron: "0 2 * * *" }, { key: "first", title: "只读首段", cron: "0 3 * * *" }],
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }], operations: [
-      { key: "ask", method: "POST", access: "authenticated", input: { id: "string", extra: "boolean" }, output: { content: "string" } },
-      { key: "live", method: "POST", stream: true, access: "authenticated", input: { id: "string" }, output: { content: "string" } },
-      { key: "info", method: "GET", access: "authenticated", output: { exposed: "boolean" } },
-    ] }, `export function activate() { return {handlers:{
+      { key: "ask", method: "POST", access: "authenticated", input: z.strictObject({ id: z.string(), extra: z.boolean() }), output: z.strictObject({ content: z.string() }) },
+      { key: "live", method: "POST", stream: true, access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) },
+      { key: "info", method: "GET", access: "authenticated", output: z.strictObject({ exposed: z.boolean() }) },
+    ] } }, `export function activate() { return {handlers:{
       ask: ({models,input}) => models.chat({modelId:input.id,messages:[{role:"user",content:"你好"}],...(input.extra ? {user:"fake"} : {})}),
       async *live({models,input}) {
         yield {content:"开始"};
@@ -657,8 +1247,19 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const resetData = (await reset.json()).data as ExtensionQuota;
   expect(resetData).toMatchObject({ remaining: 2, used: 0 });
   policyRevision = resetData.revision;
-  // 不发送尾帧，直到消费端确实拿到进度和首段。取消及撤权都不能提前回收计费用的 Key。
   await adjustOK(20);
+  // 已发请求但尚无响应头：客户端取消须中止真实上游连接，并释放临时 Key。
+  const started = Promise.withResolvers<void>(), cancelledFetch = Promise.withResolvers<void>(), removed = Promise.withResolvers<void>();
+  beforeHeaders = { started: started.resolve, cancelled: cancelledFetch.resolve, released: removed.resolve };
+  const waiting = (await live()).body!.getReader();
+  expect((await waiting.read()).done).toBe(false);
+  const pending = waiting.read();
+  await started.promise;
+  await waiting.cancel();
+  expect((await pending).done).toBe(true);
+  await Promise.all([cancelledFetch.promise, removed.promise]);
+  beforeHeaders = undefined;
+  // 响应头已到：不发送尾帧，直到消费端确实拿到进度和首段。取消及撤权都不能提前回收计费用的 Key。
   async function begin(modelId = model.id) {
     const response = await live("live/stream", headers, modelId);
     expect(response.headers.get("content-type")).toStartWith("text/event-stream");
@@ -713,12 +1314,16 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const staleGrant = () => grant(other.grantRevision, [id], [], cookie, opened, other.id);
   await daily();
   expect(calls[4]).toMatchObject({ user, messages: [{ role: "user", content: "每日摘要" }] });
-  const summary = await deps.objectStore.read(`console-extension-data/${id}/summary`);
+  const [file] = await db.select().from(extensionFile).where(sql`${extensionFile.installationId} = ${id}`);
+  expect(file.path).toBe(`console-extension-data/${id}/summary`);
+  const summary = await deps.objectStore.read(`console-extension-blobs/${id}/${file.objectId}`);
   expect(await new Response(summary.body).text()).toBe("已回答");
   const disabled = await request(app, base + "/chat-test/selection", { cookie, method: "PUT", body: { digest: null, revision: 1 } });
   expect(disabled.status).toBe(200);
   expect((await disabled.json()).data.revision).toBe(2);
-  expect((await ask()).status).toBe(503);
+  expect((await ask()).status).toBe(403);
+  expect((await live()).status).toBe(403);
+  expect((await request(app, operations + "info", { method: "GET", cookie: member, headers })).status).toBe(403);
   await expect(daily()).rejects.toThrow("扩展已停用");
   expect(calls).toHaveLength(5);
   await restart();
@@ -800,6 +1405,62 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect(restarts).toBe(2);
 }, 25000);
 
+test.skipIf(!url)("空模型声明不被视为模型扩展，不能使用或新增模型授权", async () => {
+  const { client } = openDatabase(url!);
+  await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
+  await using isolated = await temporaryDatabase(url!, client);
+  const { db } = isolated;
+  const key = "old-empty-models", digest = "b".repeat(64);
+  const [row] = await db.insert(installation).values({ key, desired: digest, running: digest, generation: crypto.randomUUID() }).returning();
+  const manifest = unpack(await example("langfuse")).manifest;
+  await db.insert(artifact).values({ key, version: manifest.version, digest, manifest: { ...manifest, key, capabilities: { models: {} } } });
+  expect(await modelInstallations(db)).toEqual([]);
+  await db.update(installation).set({ desired: null, running: null, generation: null });
+  expect(await modelInstallations(db, [row.id])).toEqual([]);
+});
+
+test.skipIf(!url)("清单不兼容的模型扩展在加载失败及停用后均不能新增授权，历史授权可撤销", async () => {
+  await using f = await packageHost();
+  const { db } = f;
+  const { identity, cookie, request } = await enterpriseFixture(db);
+  const models = createModelsModule({ db, identity, access: async () => null, gateway: null,
+    management: { secret: crypto.randomUUID(), directory: identity.directory, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
+      runtimeReference: () => null, runtimeScope: async () => null } });
+  const app = createApp(models.plugin);
+  const key = "incompatible-models", digest = "c".repeat(64);
+  const { manifest } = unpack(pack({ key, version: "1.0.0", name: "历史", host: "^2",
+    capabilities: { models: { chat: { name: "对话", purpose: "摘要", type: "chat", stream: false } } },
+    contributes: { operations: [{ key: "ask", method: "POST", output: z.strictObject({}) }] },
+  }, "export function activate(){return {handlers:{ask(){return {}}}}}"));
+  const historical = { ...manifest, server: { runtime: "worker", contract: 1 } };
+  const [{ id }] = await db.insert(installation).values({ key, desired: digest, revision: 1,
+    failure: { code: "EXTENSION_CONTRACT_INVALID" } }).returning();
+  await db.insert(artifact).values({ key, digest, version: manifest.version, manifest: historical });
+  await db.insert(extensionEvent).values({ installationId: id, action: "select", digest });
+  const [model] = await db.insert(gatewayModel).values({ name: "测试", alias: "test-grants", apiKey: "sealed",
+    config: { protocol: "openai", baseURL: "https://fixture.invalid", model: "chat", contextWindow: 4096,
+      inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false } }).returning();
+  await replaceGrants(db, "model", model.id, { organizationIds: [], userIds: [], extensionIds: [id] });
+  const path = "/api/model-gateway/models";
+  const change = (grantRevision: number, revision: number, grant: boolean) =>
+    request(app, `${path}/${model.id}/organizations`, { cookie, method: "PATCH", body: { organizationIds: [], grantRevision,
+      extensionIds: grant ? [id] : [], extensionRevisions: grant ? { [id]: revision } : {} } });
+  const listing = async () => (await (await request(app, path, { cookie })).json()).data;
+  expect((await listing()).extensions).toEqual([{ id, key, installed: false, active: false, installationRevision: 1 }]);
+  const revoked = await change(model.grantRevision, 1, false);
+  expect(revoked.status).toBe(200);
+  const { grantRevision } = (await revoked.json()).data;
+  async function expectDenied(revision: number) {
+    const denied = await change(grantRevision, revision, true);
+    expect(denied.status).toBe(422);
+    expect((await denied.json()).error.code).toBe("MODEL_EXTENSION_REQUIRED");
+    expect(await listing()).toMatchObject({ extensions: [], models: [{ grantRevision, extensionIds: [] }] });
+  }
+  await expectDenied(1);
+  expect((await f.host.call(`${base}/${key}/selection`, "PUT", { revision: 1, digest: null })).status).toBe(200);
+  await expectDenied(2);
+});
+
 test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销，但不能新增且回退后恢复可用", async () => {
   const { client } = openDatabase(url!);
   await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
@@ -822,14 +1483,14 @@ test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销�
     app = createApp(host.plugin, models.plugin);
   }
   const digest = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-  const v1 = pack({ format: 1, key: "history-test", version: "1.0.0", sdk: "^1.1.0", requires: ["models"],
+  const v1 = pack({ name: "历史", key: "history-test", version: "1.0.0", host: "^2", capabilities: { models: { chat: { name: "对话", purpose: "回答问题", type: "chat", stream: true } } }, contributes: {
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }],
-    operations: [{ key: "ask", method: "POST", access: "authenticated", input: { id: "string" }, output: { content: "string" } }] },
+    operations: [{ key: "ask", method: "POST", access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) }] } },
     "export function activate(){return {handlers:{ask:()=>({content:'ok'})}}}",
     "export function register(){return {pages:{home:()=>null}}}");
-  const v2 = pack({ format: 1, key: "history-test", version: "2.0.0", sdk: "^1.1.0",
+  const v2 = pack({ name: "历史", key: "history-test", version: "2.0.0", host: "^2", contributes: {
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }],
-    operations: [{ key: "ask", method: "POST", access: "authenticated", input: { id: "string" }, output: { content: "string" } }] },
+    operations: [{ key: "ask", method: "POST", access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) }] } },
     "export function activate(){return {handlers:{ask:()=>({content:'plain'})}}}",
     "export function register(){return {pages:{home:()=>null}}}");
   async function upload(bytes: Uint8Array, revision: number) {

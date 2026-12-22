@@ -30,22 +30,24 @@ function json(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-async function verifiesNative(token, expectsAppearance, signal) {
+async function verifiesNative(token, markers, signal) {
   try {
     const cookie = await exchangeDshSession(upstream, token, signal);
     const page = await fetch(upstream, { headers: { Cookie: cookie }, redirect: "error", signal });
     const html = page.ok && page.headers.get("content-type")?.includes("text/html");
-    if (html && expectsAppearance && page.body) {
+    if (html && markers.length && page.body) {
       // Read a bounded portion of the index, including markers split across response chunks.
-      const marker = Buffer.from("__MOTHERSHIP_APPEARANCE__");
+      const remaining = new Set(markers);
+      const width = Math.max(...markers.map(item => item.length));
       let tail = Buffer.alloc(0);
       let bytes = 0;
       for await (const chunk of page.body) {
         bytes += chunk.byteLength;
         if (bytes > 8 * 1024 * 1024) return false;
         const data = Buffer.concat([tail, chunk]);
-        if (data.includes(marker)) return true;
-        tail = data.subarray(-(marker.length - 1));
+        for (const marker of remaining) if (data.includes(marker)) remaining.delete(marker);
+        if (!remaining.size) return true;
+        tail = data.subarray(-(width - 1));
       }
       return false;
     }
@@ -55,7 +57,8 @@ async function verifiesNative(token, expectsAppearance, signal) {
 }
 
 /** Prepare the patch without binding any ports or interrupting the serving runtime. */
-export async function prepareRelay({ relayKey, bundle, manifest, environment, scratch, verify = true, restartProbe }) {
+export async function prepareRelay({ relayKey, bundle, manifest, environment, scratch, verify = true, restartProbe,
+  dsh = "/usr/local/bin/dsh" }) {
   const allowed = key => typeof key === "string" && Buffer.byteLength(key) === Buffer.byteLength(relayKey) &&
     timingSafeEqual(Buffer.from(key), Buffer.from(relayKey));
   const resourceConfig = {
@@ -89,7 +92,9 @@ export async function prepareRelay({ relayKey, bundle, manifest, environment, sc
     if (terminating || worker) throw new Error("DSH cannot start");
     token = undefined;
 
-    const child = spawn("dsh", ["web", "--patch", overlay.overlay, "--no-open", "--host", "127.0.0.1", "--port", "3081"], {
+    // Linux session locking reads glibc from a Node report. Skip synchronous reverse DNS only in the Web host.
+    const child = spawn(process.execPath, ["--report-exclude-network", dsh, "web",
+      "--patch", overlay.overlay, "--no-open", "--host", "127.0.0.1", "--port", "3081"], {
       stdio: ["ignore", "pipe", "inherit"], env: environment,
     });
     let reportExit;
@@ -127,7 +132,7 @@ export async function prepareRelay({ relayKey, bundle, manifest, environment, sc
       }
       if (verify) {
         while (worker === current && !deadline.aborted && !terminating) {
-          if (await verifiesNative(launchToken, overlay.expectsAppearance,
+          if (await verifiesNative(launchToken, overlay.markers,
             AbortSignal.any([deadline, AbortSignal.timeout(4000)]))) break;
           await sleep(100);
         }
@@ -155,7 +160,10 @@ export async function prepareRelay({ relayKey, bundle, manifest, environment, sc
       if (req.url === "/__mothership/diagnostic" && req.method === "GET") {
         let sync = resourceConfig.origin || resourceConfig.credential ? "unknown" : "disabled";
         if (managed?.status) {
-          try { sync = JSON.parse(await readFile(managed.status, "utf8")).sync; }
+          try {
+            const value = JSON.parse(await readFile(managed.status, "utf8")).sync;
+            sync = ["current", "pending"].includes(value) ? value : "unknown";
+          }
           catch { sync = "unknown"; }
         }
         json(res, 200, { dsh: token ? "ready" : "starting", sync });

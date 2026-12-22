@@ -54,9 +54,12 @@ const handoffs = [], receipts = [];
 const operationId = crypto.randomUUID();
 const localHost = `l-${originId}.${crypto.randomUUID().replaceAll("-", "")}.localhost`;
 let confirmation = "pending";
-const loopback = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+const loopback = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const url = new URL(request.url);
   if (url.pathname !== "/_handoff") return new Response(null, { status: 404 });
+  assert.equal(request.method, "POST");
+  assert.equal(request.headers.get("origin"), server.url.origin);
+  assert.equal(await request.text(), "ticket=" + "a".repeat(32));
   handoffs.push(url.hostname);
   return new Response("<h1>本机工作台夹具</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
 } });
@@ -108,8 +111,8 @@ try {
         const body = await request.json().catch(() => null);
         if (body?.expectedOriginId && body.expectedOriginId !== originId) return failure(409, "GENERATION_CHANGED", "generation changed");
         calls.push(body);
-        if (body?.mode === "local") return success({ url: "http://" + localHost + ":" + loopback.port + "/_handoff#ticket", operationId });
-        return success({ url: new URL("/native", server.url).href });
+        if (body?.mode === "local") return success({ url: "http://" + localHost + ":" + loopback.port + "/_handoff", ticket: "a".repeat(32), operationId });
+        return success({ url: new URL("/_handoff", server.url).href, ticket: "a".repeat(32) });
       }
       if (path === base + "/" + ready.id + "/local-handoffs/" + operationId) {
         receipts.push(request.method);
@@ -123,9 +126,9 @@ try {
         return success(operation, { status: 202 });
       }
       if (path === base + "/" + failing.id + "/operations/" + operation?.id)
-        return success({ ...operation, status: "failed", finishedAt: new Date().toISOString(), errorCode: "START_FAILURE" });
+        return success({ ...operation, status: "failed", finishedAt: new Date().toISOString(), errorCode: "DSH_STATE" });
     }
-    if (path === "/native") return new Response("<meta charset=utf-8><h1>原生工作台夹具</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    if (path === "/_handoff") return new Response("<meta charset=utf-8><h1>原生工作台夹具</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path.startsWith("/api/")) return success(null);
     const file = Bun.file(resolve("app/web/dist", path === "/workbench" ? "index.html" : path.slice(1)));
     return await file.exists() ? new Response(file) : new Response(null, { status: 404 });
@@ -140,7 +143,7 @@ try {
   const pairedCards = await browser("eval", `(() => {
     const cloud = document.querySelector('.workbench-card[aria-label="云端工作台"]');
     const local = document.querySelector('.workbench-card[aria-label="办公室 Mac"]');
-    if (!cloud || !local) return false;
+    if (!cloud || !local || document.querySelector(".workbench-grid").innerText.includes("最近导出")) return false;
     const first = cloud.querySelector('.workbench-card-actions button');
     const second = local.querySelector('.workbench-card-actions button');
     return cloud.querySelector('h2').textContent === '云端工作台' && local.querySelector('h2').textContent === '办公室 Mac' &&
@@ -352,7 +355,14 @@ try {
   await click("重启 DSH");
   await wait("重启会中断这台设备");
   await modalAccept();
-  await wait("DSH 重启失败");
+  await wait("本次未再次重启");
+  const failedRestart = operation.id;
+  await switchLanguage("en-US");
+  await wait("DSH changed state");
+  assert.equal((await browser("eval", "document.documentElement.scrollWidth <= innerWidth")).stdout.trim(), "true");
+  await switchLanguage("zh-CN");
+  await wait("本次未再次重启");
+  assert.equal(operation.id, failedRestart);
   const viewport = (await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim();
   assert.equal(viewport, "true");
   console.log("PASS restart is limited to its row and the mobile viewport has no horizontal overflow");

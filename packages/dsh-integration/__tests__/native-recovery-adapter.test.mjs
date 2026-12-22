@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { installWorkbenchConnection } from "../image/appearance/connection.mjs";
+import { installWorkbenchConnection } from "../image/workbench/connection.mjs";
+import { installLocale } from "../image/locale.mjs";
+import zh from "../image/locales/zh.json" with { type: "json" };
+import en from "../image/locales/en.json" with { type: "json" };
 
 /** Models only the documented Connection start/stop, state and generation contracts. */
 function nativeConnection() {
@@ -63,6 +66,42 @@ test("a stopped owner can be replaced and the old stop handle cannot stop the re
   expect(f.loops[1].stopped).toBe(false);
   second.stop();
   adapter.dispose();
+});
+
+test("direct mux failures follow live Locale on one socket and leave native frames untouched", () => {
+  const { connection } = nativeConnection();
+  const socket = new EventTarget(), sent = [], received = [];
+  let language = "en", dispose, opens = 0;
+  installLocale({ effect: fn => { dispose = fn(); }, locale: {
+    register: () => () => {}, bind: () => key => ({ zh, en })[language][key],
+  } }, "mothership.appearance");
+  socket.send = data => sent.push(data);
+  socket.readyState = 1;
+  connection.openWebSocket = () => { opens++; return socket; };
+  const adapter = installWorkbenchConnection(connection, { direct: true, check: async () => ({ status: 200 }), reconnect() {} });
+  try {
+    const client = connection.openWebSocket("/api/remote.mux");
+    const listen = event => received.push(event.data);
+    client.addEventListener("message", listen);
+    const emit = data => socket.dispatchEvent(Object.assign(new Event("message"), { data }));
+    const frame = (message, details = {}) => JSON.stringify({ type: "error", streamId: "first",
+      error: { code: "gateway/service-unavailable", details, message } });
+    client.send("original");
+    emit(frame(zh.directStreamUnavailable));
+    language = "zh";
+    emit(frame(en.directStreamUnavailable));
+    expect(received).toEqual([frame(en.directStreamUnavailable), frame(zh.directStreamUnavailable)]);
+    const untouched = [frame("native failure"), frame(en.directStreamUnavailable, { endpoint: "native" }),
+      JSON.stringify({ type: "item", value: frame(en.directStreamUnavailable) }), "gateway/service-unavailable", new Uint8Array(1)];
+    for (const data of untouched) emit(data);
+    client.removeEventListener("message", listen);
+    emit(frame(en.directStreamUnavailable));
+    expect(received.slice(2)).toEqual(untouched);
+    expect(opens).toBe(1);
+    expect(sent).toEqual(["original"]);
+    socket.readyState = 3;
+    expect(client.readyState).toBe(3);
+  } finally { adapter.dispose(); dispose(); }
 });
 
 test("a ready frame delivered after its carrier closed cannot clear the outage deadline", () => {

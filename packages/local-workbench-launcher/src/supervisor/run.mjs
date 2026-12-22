@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { acquireLock, readRecord, writePrivate } from "../instance/storage.mjs";
+import { deviceDiagnostic } from "../diagnostics.mjs";
 import { platformClient } from "../transport/platform.mjs";
 import { runControl } from "../transport/control.mjs";
 import { createCredentialRenewal } from "./credential.mjs";
@@ -14,7 +15,7 @@ const dshEntry = fileURLToPath(new URL("../../node_modules/@deepseek-ai/dsh/lib/
 const launcherPackage = fileURLToPath(new URL("../../package.json", import.meta.url));
 
 /** Runs one exclusive, detachable workbench supervisor and owns its cleanup. */
-export async function supervise(path, identity) {
+export async function supervise(path, identity, root) {
   const run = join(path, "run");
   const statusFile = join(run, "control.json");
   const credentialFile = join(run, "runtime.json");
@@ -39,13 +40,24 @@ export async function supervise(path, identity) {
     await unlink(credentialFile).catch(() => {});
     process.on("SIGTERM", shutdown);
     process.on("SIGINT", shutdown);
-    closeLocal = await startLocalControl({ path: statusFile, status: () => status, stop: shutdown });
+    closeLocal = await startLocalControl({ path: statusFile, stop: shutdown,
+      status: () => ({ ...status, runtime: dsh?.diagnostic?.(),
+        runtimeStarting: !!startup && status.dshState === "starting" && !status.stopping }),
+    });
     const call = platformClient(identity.platformOrigin, fetch, signal);
-    const revoked = () => { status = { ...status, revoked: true, connected: false }; shutdown(); };
+    const revoked = error => {
+      if (signal.aborted) return;
+      const deviceError = deviceDiagnostic(error);
+      status = { ...status, revoked: true, connected: false, deviceError };
+      if (process.connected) process.send({ revoked: true, instanceId, bindingGeneration, deviceError }, () => {});
+      shutdown();
+    };
     const metadata = await readRecord(launcherPackage);
     let notifyControl;
     let requestDirect;
     dsh = await createSupervisorRuntime({ path, identity, entry: dshEntry, signal, credentialFile,
+      logs: { root, metadata },
+      onStartupFailure(reason, file) { status.startupFailure = reason; status.startupLog = file; },
       changed: () => {
         if (dsh) status = { ...status, dshState: dsh.state() };
         direct?.changed();
@@ -59,6 +71,7 @@ export async function supervise(path, identity) {
       request: async (action, token) => requestDirect?.(action, token) ?? { status: 503 },
       target: () => signal.aborted ? undefined : dsh.target(),
     }).catch(() => undefined);
+    if (!direct) status.directUnavailable = true;
     const records = await readRecord(operationFile) ?? [];
     const restart = async (id, reply) => {
       const previous = records.find(row => row.id === id);
@@ -85,10 +98,18 @@ export async function supervise(path, identity) {
       await writePrivate(operationFile, records.map(({ id, result, diagnosticCode }) => ({ id, result, diagnosticCode })));
       reply(receipt.result, receipt.diagnosticCode);
     };
-    renewal = createCredentialRenewal({ identity, call, path: credentialFile, signal, revoked, issued: () => {
-      startup ??= dsh.start().catch(() => {});
-    } });
+    renewal = createCredentialRenewal({ identity, call, path: credentialFile, signal,
+      revoked,
+      failed(error) { status.credentialError = deviceDiagnostic(error) ?? { key: "TOKEN_RETRY" }; },
+      issued() {
+        delete status.credentialError;
+        startup ??= dsh.start().catch(() => {});
+      },
+    });
     control = runControl({ WebSocket, identity, call, dsh, launcherVersion: metadata.version,
+      failed(error) {
+        status.controlError = deviceDiagnostic(error) ?? { key: "CONTROL_RETRY" };
+      },
       dshVersion: metadata.dependencies["@deepseek-ai/dsh"], signal, restart, directPort: direct?.port,
       subscribe: (notify, request) => {
         notifyControl = notify;
@@ -99,10 +120,13 @@ export async function supervise(path, identity) {
             requestDirect = undefined;
           }
         };
-      }, changed: change => {
-        if (change.connected && !status.connected) renewal.connected();
+      }, changed: (change, error) => {
+        if (change.connected && !status.connected) {
+          delete status.controlError;
+          renewal.connected();
+        }
         status = { ...status, ...change, connected: !signal.aborted && !!change.connected };
-        if (change.revoked) revoked();
+        if (change.revoked) revoked(error);
       },
     }).then(() => { if (!signal.aborted) shutdown(); });
     await new Promise(resolve => {

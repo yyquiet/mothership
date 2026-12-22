@@ -1,3 +1,4 @@
+import { runtimeDiagnostic } from "../diagnostics.mjs";
 import { join } from "node:path";
 import { readRecord, writePrivate } from "../instance/storage.mjs";
 
@@ -105,6 +106,7 @@ export function localUpdates({ createRuntimeUpdate, path, instanceId, base, stor
 
   return {
     signed: true, state, command, idle: update.idle,
+    diagnostic: () => runtimeDiagnostic(update.status(), state()),
     target: () => closed ? undefined : update.serving()?.target(),
     cancel: id => update.serving()?.cancel(id), reset: () => update.serving()?.reset(),
     async start() { await track(update.boot()); started = true; changed(); },

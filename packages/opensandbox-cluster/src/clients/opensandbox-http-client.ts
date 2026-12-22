@@ -1,3 +1,4 @@
+import { createRejectedHeader, proxyErrorHeader } from "../../error-contract";
 import {
   isSandboxCreateRequest,
   rewriteSandboxCreateBody,
@@ -38,6 +39,8 @@ export class OpenSandboxHttpClient {
     const headers = new Headers(incoming.headers);
     for (const header of HOP_BY_HOP_HEADERS) headers.delete(header);
     headers.delete("authorization");
+    headers.delete(proxyErrorHeader);
+    headers.delete(createRejectedHeader);
     headers.delete("open-sandbox-api-key");
     if (headers.get("x-cluster-native-admin") === "true") headers.delete("if-match");
     headers.delete("x-cluster-native-admin");
@@ -89,6 +92,9 @@ export class OpenSandboxHttpClient {
       else incoming.signal.addEventListener("abort", abort, { once: true });
     }
     const responseHeaders = new Headers(response.headers);
+    // A node cannot authorize a retry or impersonate a Cluster authentication failure.
+    responseHeaders.delete(proxyErrorHeader);
+    responseHeaders.delete(createRejectedHeader);
     for (const header of HOP_BY_HOP_HEADERS) responseHeaders.delete(header);
     return new Response(response.body, {
       status: response.status,

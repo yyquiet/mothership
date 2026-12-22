@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,21 +9,17 @@ export async function buildClient(source, target, clientEntry) {
   const output = resolve(target || resolve(directory, "dist"));
   const manifest = JSON.parse(await readFile(resolve(directory, "package.json"), "utf8"));
   await mkdir(output, { recursive: true });
-  await build({
-    absWorkingDir: directory,
-    entryPoints: [resolve(directory, "host.mjs")],
-    bundle: true,
-    platform: "node",
-    external: ["@deepseek-ai/*"],
-    banner: { js: 'import { createRequire as __msRequire } from "node:module";const require=__msRequire(import.meta.url);' },
-    format: "esm",
-    outfile: resolve(output, "host.mjs"),
-  });
+  // Pin strictness for reproducible redistributable code across image and workspace builds.
+  const standalone = manifest.name === "@mothership/dsh-appearance";
+  const options = standalone ? { tsconfigRaw: { compilerOptions: { alwaysStrict: true } } } : {};
+  await buildHost(directory, resolve(directory, "host.mjs"), resolve(output, "host.mjs"), options);
+  if (manifest.dsh.bundle) await copyFile(resolve(directory, "cordis.patch.yml"), resolve(output, "cordis.patch.yml"));
   const client = await build({
     absWorkingDir: directory,
     entryPoints: [clientEntry ?? resolve(directory, "client.mjs")],
     bundle: true,
     platform: "browser",
+    ...options,
     format: "cjs",
     external: ["react"],
     write: false,
@@ -35,4 +31,19 @@ export async function buildClient(source, target, clientEntry) {
       "\nreturn module.exports;}});\n",
   );
   await writeFile(resolve(output, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
+}
+
+/** The self-check adapter uses the same ESM dependency closure as a managed Host. */
+export async function buildHost(directory, entry, outfile, options = {}) {
+  await build({
+    absWorkingDir: directory,
+    entryPoints: [entry],
+    bundle: true,
+    platform: "node",
+    external: ["@deepseek-ai/*"],
+    banner: { js: 'import { createRequire as __msRequire } from "node:module";const require=__msRequire(import.meta.url);' },
+    format: "esm",
+    outfile,
+    ...options,
+  });
 }

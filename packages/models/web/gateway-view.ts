@@ -130,3 +130,11 @@ export function usageQuery(filter: UsageFilter, personal: boolean) {
   return params.toString();
 }
 import type { BrowserApi } from "@mothership/ui";
+
+export type TestReceipt = { id: string; revision: number; testedAt: string; requestId: string };
+
+/** A catalog refresh is not the operation that ran the test. Match all three identifiers. */
+export function testRequestId(model: GatewayModel, receipt?: TestReceipt) {
+  return receipt && receipt.id === model.id && receipt.revision === model.revision &&
+    receipt.testedAt === model.testedAt && receipt.testedAt === model.testResult?.testedAt ? receipt.requestId : undefined;
+}

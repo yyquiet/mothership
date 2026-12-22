@@ -1,10 +1,11 @@
-import { MessageError, errorMessage, useT } from "@mothership/ui/i18n";
+import { MessageError, failureMessage, translatedText, useT } from "@mothership/ui/i18n";
 import { useRef, useState } from "react";
 import { Alert, App, Badge, Button, Empty, Input, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ApiOutlined,
   ApartmentOutlined,
+  FailureText,
   LineChartOutlined,
   PageHeader,
   PlusOutlined,
@@ -15,7 +16,7 @@ import {
 import { type Candidate, type Installation, type Summary } from "../contracts";
 import { BuiltinRow, builtinName } from "./builtins";
 import { ExtensionDetails, Impact, Review, type Change } from "./details";
-import { intent, manifestOf, path, slotTitle, version } from "./management";
+import { intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
 import { useRestart } from "./restart";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
@@ -44,6 +45,8 @@ function Contributions({ item }: { item: Installation }) {
   );
 }
 
+type Cleanup = { id: string; revision: number; cleanupPending: boolean; message?: string; code?: string };
+
 /** Only a verified disabled installation can be removed. Failed cleanup has its own retry action. */
 function Uninstall({
   item,
@@ -54,12 +57,12 @@ function Uninstall({
   item: Installation;
   api: BrowserApi;
   close: () => void;
-  saved: (pending: boolean) => void;
+  saved: (result: Cleanup, requestId: string) => void;
 }) {
   const t = useT();
   const remove = useMutation({
-    mutationFn: () => api<{ cleanupPending: boolean }>(path + "/" + item.id + "/uninstall", "POST", { revision: item.revision }),
-    onSuccess: (response) => saved(response.cleanupPending),
+    mutationFn: () => api.receipt<Cleanup>(path + "/" + item.id + "/uninstall", "POST", { revision: item.revision }),
+    onSuccess: ({ data, requestId }) => saved(data, requestId),
   });
   return (
     <Modal
@@ -76,13 +79,13 @@ function Uninstall({
       <Space orientation="vertical">
         <p>{t("extensions.allInstallationPackagesWillBeRemoved")}</p>
         <Impact item={item} />
-        {remove.error && <Alert type="error" showIcon title={errorMessage(remove.error)} />}
+        {remove.error && <Alert type="error" showIcon title={<FailureText failure={remove.error} />} />}
       </Space>
     </Modal>
   );
 }
 
-/** Keep the uninstalled filter in the page URL so refreshing after uninstall does not hide retained records. */
+/** Restore the selected installation status on refresh. */
 function initialArchived() {
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("status") === "removed";
 }
@@ -104,6 +107,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   const input = useRef<HTMLInputElement>(null);
   const [change, setChange] = useState<Change>();
   const [uninstall, remove] = useState<Installation>();
+  const [cleanup, setCleanup] = useState<{ userId: string; result: Cleanup; requestId: string }>();
   const [detail, view] = useState<string>();
   const [archived, setArchived] = useState(initialArchived);
   const archive = (value: boolean) => {
@@ -116,11 +120,32 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   const summary = useQuery({
     queryKey: [path],
     queryFn: ({ signal }) => api<Summary>(path, "GET", undefined, signal),
+    refetchInterval: query => {
+      const items = query.state.data?.items;
+      if (items?.some(item => item.worker === "recovering" || (item.runtimeCleanup && !item.runtimeCleanup.failure))) return 3000;
+      return items?.some(item => item.worker || item.runtimeCleanup) ? 15_000 : false;
+    },
     staleTime: 0,
     retry: false,
   });
   const data = summary.data;
+  // The response can arrive before the new revision is visible in the list. Never attach a later GET's trace.
+  const pendingCleanup = cleanup?.userId === userId && data?.items.some(item =>
+    item.id === cleanup.result.id && (item.revision < cleanup.result.revision ||
+      (item.revision === cleanup.result.revision && item.cleanupPending)));
   const restart = useRestart(api, userId, data);
+  const retryWorker = useMutation({
+    mutationFn: ({ id, generation }: Installation) => api(`${path}/${id}/worker-retries`, "POST", { generation }),
+    onSettled: async () => { await summary.refetch(); },
+  });
+  const retryCleanup = useMutation({
+    mutationFn: ({ id, revision }: Installation) => api.receipt<{ pending: boolean; code?: string }>(
+      `${path}/${id}/cleanup-retries`, "POST", { revision }),
+    onSuccess: ({ data, requestId }) => {
+      if (data.pending && data.code) void message.warning(<FailureText failure={{ code: data.code, requestId }} />);
+    },
+    onSettled: async () => { await summary.refetch(); },
+  });
   const review = useMutation({
     mutationFn: async (file: File) => {
       const form = new FormData();
@@ -179,11 +204,12 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
     chooseTab(key);
     archive(false);
   }
-  const disabled = restart.pending || save.isPending || review.isPending || !!summary.error;
+  const issue = summary.error ?? review.error ?? retryWorker.error ?? retryCleanup.error;
+  const disabled = restart.pending || save.isPending || review.isPending || retryWorker.isPending || !!summary.error;
   const built = tab === "builtin";
   const q = query.trim().toLowerCase();
   const installed = data?.items.filter((i) => !i.uninstalled) ?? [];
-  const pending = installed.filter((i) => i.desired !== i.running && !i.failure);
+  const pending = installed.filter((i) => needsRestart(i) && !i.failure);
   const rows =
     data?.items.filter(
       (i) =>
@@ -231,18 +257,26 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
         }}
       />
       {restart.panel}
+      {pendingCleanup && cleanup && <Alert type="warning" showIcon closable onClose={() => setCleanup(undefined)}
+        title={<FailureText failure={{
+          code: cleanup.result.code,
+          message: cleanup.result.message ?? t("extensions.unloadedPackageCleanupIncompleteRetryCleanup"),
+          requestId: cleanup.requestId,
+        }} />} />}
       {summary.isPending && <Spin />}
       {data?.safe && <Alert type="warning" showIcon title={t("extensions.enterpriseExtensionsAreUnloadedInSafe")} />}
       {data && !data.storage && <Alert type="warning" title={t("extensions.configureObjectStorageToInstallExtensions")} />}
-      {(summary.error || review.error) && (
+      {issue && (
         <Alert
           type="error"
           showIcon
-          title={errorMessage(summary.error ?? review.error)}
+          title={<FailureText failure={issue} />}
           action={
             <Button
               onClick={() => {
                 review.reset();
+                if (!retryWorker.isPending) retryWorker.reset();
+                if (!retryCleanup.isPending) retryCleanup.reset();
                 void summary.refetch();
               }}
             >
@@ -304,10 +338,12 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
               ? modules.map((item) => <BuiltinRow key={item.key} item={item} />)
               : rows.map((i) => {
                   const m = manifestOf(i);
-                  const waiting = i.running !== i.desired && !i.failure;
+                  const waiting = needsRestart(i) && !i.failure;
+                  const stopped = i.generation === null && !!i.running;
                   const active = i.history.find((h) => h.digest === i.running);
                   const reusable = i.history.filter((h) => h.available);
-                  const failed = !!i.failure;
+                  const failed = !!i.failure || !!i.runtimeCleanup?.failure;
+                  const tripped = i.worker === "tripped";
                   return (
                     <article className="console-ext-row" key={i.id}>
                       <div className="console-ext-icon">
@@ -320,14 +356,23 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                           {i.desired !== i.running && t("extensions.target") + version(i, i.desired)}
                         </small>
                         <Contributions item={i} />
-                        {failed && <Typography.Text type="danger">{i.failure}</Typography.Text>}
+                        {i.failure && <Typography.Text type="danger">{failureMessage({ code: i.failure.code, details: i.failure.params ? { params: i.failure.params } : undefined })}</Typography.Text>}
                       </div>
                       <div className="console-ext-ops">
                         <Badge
-                          status={failed || i.cleanupPending ? "error" : waiting ? "warning" : i.running ? "success" : "default"}
-                          text={intent(i)}
+                          status={failed || tripped || i.cleanupPending ? "error" : i.runtimeCleanup || i.worker === "recovering" ? "processing" : waiting ? "warning" : i.running ? "success" : "default"}
+                          text={tripped ? t("extensions.workerTripped") : i.worker === "recovering" ? t("extensions.workerRecovering") : intent(i)}
                         />
-                        {i.uninstalled ? (
+                        {tripped && i.desired && permissions["extension.restart"] && (
+                          <Button disabled={disabled} loading={retryWorker.isPending && retryWorker.variables?.id === i.id}
+                            onClick={() => retryWorker.mutate(i)}>{t("extensions.retryWorker")}</Button>
+                        )}
+                        {i.runtimeCleanup ? (
+                          i.runtimeCleanup.failure && permissions["extension.restart"] && (
+                            <Button disabled={disabled} loading={retryCleanup.isPending && retryCleanup.variables?.id === i.id}
+                              onClick={() => retryCleanup.mutate(i)}>{t("extensions.retryCleanup")}</Button>
+                          )
+                        ) : i.uninstalled ? (
                           i.cleanupPending ? (
                             permissions["extension.uninstall"] && (
                               <Button disabled={disabled} onClick={() => remove(i)}>
@@ -339,11 +384,11 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                               {t("extensions.reinstall")}
                             </Button>
                           )
-                        ) : waiting ? (
+                        ) : waiting && !(stopped && !i.desired) ? (
                           <Button
                             type="link"
                             disabled={disabled}
-                            onClick={() => choose({ current: i, candidate: active, undo: true })}
+                            onClick={() => choose({ current: i, candidate: stopped ? undefined : active, undo: true })}
                           >
                             {t("extensions.undo")}
                           </Button>
@@ -354,7 +399,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                         ) : (
                           <Switch
                             aria-label={t("extensions.toggle") + i.key}
-                            checked={!!i.running}
+                            checked={!!i.running && !stopped}
                             disabled={disabled || (!i.running && !reusable.length)}
                             onChange={(on) => {
                               if (on && reusable.length > 1) view(i.id);
@@ -362,7 +407,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                             }}
                           />
                         )}
-                        {!i.uninstalled && !i.running && !i.desired && !data.safe && permissions["extension.uninstall"] && (
+                        {!i.runtimeCleanup && !i.uninstalled && !i.running && !i.desired && !data.safe && permissions["extension.uninstall"] && (
                           <Button type="link" danger disabled={disabled} onClick={() => remove(i)}>
                             {t("extensions.uninstall2")}
                           </Button>
@@ -378,21 +423,22 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
               <Empty description={q ? t("extensions.noMatchingExtensions") : archived ? t("extensions.noUninstallHistory") : t("extensions.noExtensionsInstalled")} />
             )}
           </div>
-          <Typography.Text type="secondary">{t("extensions.hostSdk")} {data.sdkVersion}　{t("extensions.enterpriseExtensionZipFilesUpTo")}</Typography.Text>
+          <Typography.Text type="secondary">{t("extensions.hostContract")} {data.contractVersion}　{t("extensions.enterpriseExtensionZipFilesUpTo")}</Typography.Text>
         </>
       )}
-      {selected && <ExtensionDetails item={selected} openSchedules={openSchedules} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
+      {selected && <ExtensionDetails api={api} item={selected} openSchedules={openSchedules} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
       {uninstall && (
         <Uninstall
           item={uninstall}
           api={api}
           close={() => remove(undefined)}
-          saved={(incomplete) => {
+          saved={(result, requestId) => {
             remove(undefined);
-            archive(true);
             void summary.refetch();
-            if (incomplete) void message.warning(t("extensions.unloadedPackageCleanupIncompleteRetryCleanup"));
-            else void message.success(t("extensions.uninstalledFilesSettingsAndResourceData"));
+            setCleanup(result.cleanupPending ? { userId, result, requestId } : undefined);
+            if (!result.cleanupPending) {
+              void message.success(translatedText(uninstall.cleanupPending ? "extensions.packageCleanupComplete" : "extensions.uninstallComplete"));
+            }
           }}
         />
       )}
@@ -400,6 +446,8 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
         <Modal
           open
           title={change.undo ? t("extensions.undoPendingChanges") : change.candidate ? t("extensions.verifySourceAndChanges") : t("extensions.confirmDisabling") + change.current?.key}
+          width={680}
+          styles={{ body: { maxHeight: "min(68dvh, calc(100dvh - 180px))", overflowY: "auto" } }}
           okText={change.undo ? t("extensions.confirmUndo") : change.candidate ? t("extensions.trustAndApply") : t("common.confirmDisable")}
           confirmLoading={save.isPending}
           okButtonProps={{ disabled: restart.pending }}
@@ -409,7 +457,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
           onOk={() => save.mutate(change)}
         >
           {change.undo ? <p>{t("extensions.undoKeepsTheCurrentRuntimeState")}</p> : <Review {...change} />}
-          {save.error && <Alert type="error" showIcon title={errorMessage(save.error)} />}
+          {save.error && <Alert type="error" showIcon title={<FailureText failure={save.error} />} />}
         </Modal>
       )}
     </section>

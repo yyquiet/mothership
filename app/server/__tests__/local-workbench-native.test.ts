@@ -1,3 +1,4 @@
+import { prepareHandoff } from "../workbench/__tests__/handoff";
 import { afterAll, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer as createHttpsServer } from "node:https";
@@ -55,6 +56,9 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   await using isolated = await temporaryDatabase(url!, database!.client);
   const { identity, signInMember, scope, request } = await enterpriseFixture(isolated.db);
   const memberCookie = await signInMember();
+  // Pin the human-facing locale independently of the host and exercise both on real signed and unsigned launches.
+  const language = scheme === "https" ? "en_US.UTF-8" : "zh_CN.UTF-8";
+  const connected = language.startsWith("en") ? "Connected." : "已连接";
   const directory = await mkdtemp(join(tmpdir(), "mothership-native-wt-"));
   const root = mode === "unsigned" ? source : await signedReleases(directory, mode === "rollback");
   let launcher = join(root, "src/cli.mjs");
@@ -104,7 +108,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       if (unavailable) throw new Error("Simulated authorization outage");
       return local.catalog.authorizeRuntime(...args);
     },
-  } }, localPlatformOrigin: new URL(platform), viewer,
+  } }, platformOrigin: new URL(platform), viewer,
     plugins: { browser: plugins.browser, actorSession: identity.actorSession,
       lockMemberSession: identity.lockWorkbenchMemberSession, lockTarget: async () => null },
     domain: "localhost", secure: false, relaySecret: "isolated-integration-secret", port });
@@ -164,7 +168,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   const run = async (command: string, args: string[] = [], input?: string) => {
     const child = Bun.spawn([node!, launcher, command, "--platform", platform, "--workbench", id!, ...args], {
       cwd: project,
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: directory,
+      env: { LC_ALL: language, PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: directory,
         MOTHERSHIP_LOCAL_WORKBENCH_ROOT: data, ...(scheme === "https" ? { NODE_EXTRA_CA_CERTS: certificate } : {}) },
       stdin: input === undefined ? "ignore" : new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe",
       signal: AbortSignal.timeout(57_000),
@@ -180,13 +184,15 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     const before = channels;
     const result = await member(path + "/connect", "POST", { mode: "local", expectedGeneration: item.bindingGeneration });
     expect(result.status).toBe(200);
-    const { url, operationId } = (await result.json()).data;
+    const data = (await result.json()).data;
+    const { url, operationId } = data;
     const handoff = new URL(url);
     const receipt = path + "/local-handoffs/" + operationId;
     expect((await (await member(receipt, "GET")).json()).data.status).toBe("pending");
     const address = "http://127.0.0.1:" + handoff.port;
     const headers = { Host: handoff.host, Origin: handoff.origin };
-    const exchange = await fetch(address + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+    const { input } = await prepareHandoff(address, data, platform);
+    const exchange = await fetch(address + "/_handoff", input);
     expect(exchange.status).toBe(204);
     const browser = { ...headers, Cookie: exchange.headers.getSetCookie()[0]!.split(";", 1)[0]! };
     expect((await fetch(address, { headers: browser })).status).toBe(401);
@@ -248,9 +254,9 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     while (local.connections.current(id!)?.dshState !== "ready" && Date.now() < deadline) await Bun.sleep(100);
     const connected = await member(base + "/" + id + "/connect", "POST", {});
     if (!connected.ok) throw new Error(`Connect status ${connected.status}: ${await connected.text()}`);
-    const handoff = new URL(((await connected.json()).data as { url: string }).url);
+    const { url: handoff, input } = await prepareHandoff(transport, (await connected.json()).data, platform);
     const headers = { Host: handoff.host, Origin: handoff.origin };
-    const session = await fetch(transport + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+    const session = await fetch(transport + "/_handoff", input);
     expect(session.status).toBe(204);
     const authenticated = { ...headers, Cookie: session.headers.getSetCookie()[0]!.split(";", 1)[0]! };
     const native = await fetch(transport + "/", { headers: authenticated });
@@ -292,7 +298,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     expect(enroll.status).toBe(201);
     const first = (await enroll.json()).data as { workbench: { id: string }; pairing: { id: string }; code: string };
     id = first.workbench.id;
-    expect(await run("pair", ["--pairing", first.pairing.id, "--project", project], first.code + "\n")).toContain("已连接");
+    expect(await run("pair", ["--pairing", first.pairing.id, "--project", project], first.code + "\n")).toContain(connected);
     const original = await open();
     const localPort = await openDirect();
     let expected: string | null = null;
@@ -341,7 +347,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       await symlink(join(source, "node_modules"), join(latest, "node_modules"), "junction");
       launcher = join(latest, "src/cli.mjs");
     }
-    expect(await run("resume")).toContain("已连接");
+    expect(await run("resume")).toContain(connected);
     expect(await open()).toBe(original);
     if (releases) expect((await diagnostic()).runningSha256).toBe(expected);
     await openDirect(true);

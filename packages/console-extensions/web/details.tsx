@@ -1,7 +1,8 @@
-import { translate, useT } from "@mothership/ui/i18n";
+import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Space, Tag, Typography } from "antd";
-import { WorkDrawer } from "@mothership/ui";
-import { slotDefinitions, type Candidate, type Installation } from "../contracts";
+import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { Settings } from "./settings";
+import { declaresModels, extensionText, runtimeCleanupErrors, slotDefinitions, type Candidate, type Installation } from "../contracts";
 import { destinations, manifestOf, navigationChanges, slotTitle } from "./management";
 
 /** A reviewed upload includes the same revisions that the server inspected. */
@@ -25,7 +26,7 @@ export function Impact({ item }: { item: Installation }) {
             </Typography.Text>
           ))}
           {(i.resources === null || i.references === null) && (
-            <Alert type="warning" showIcon title={t("extensions.cannotVerifyFullImpactCheckAccess")} />
+            <Alert type="warning" showIcon title={i.failure ? <FailureText failure={i.failure} /> : t("extensions.cannotVerifyFullImpactCheckAccess")} />
           )}
         </>
       )}
@@ -49,6 +50,7 @@ export function Impact({ item }: { item: Installation }) {
 
 /** Version history is informational after removal and never offers a deleted package for rollback. */
 export function ExtensionDetails({
+  api,
   item,
   onClose,
   models,
@@ -56,6 +58,7 @@ export function ExtensionDetails({
   choose,
   disabled,
 }: {
+  api: BrowserApi;
   item: Installation;
   models?: React.ReactNode;
   openSchedules?: (installation: string) => void;
@@ -65,6 +68,7 @@ export function ExtensionDetails({
 }) {
   const t = useT();
   const manifest = manifestOf(item);
+  const cleanup = item.runtimeCleanup;
   return (
     <WorkDrawer open title={t("extensions.extensionDetails") + item.key} size={580} onClose={onClose} footer={null}>
       <Space orientation="vertical" size={16} className="ms-full-width">
@@ -76,10 +80,24 @@ export function ExtensionDetails({
             description={t("extensions.uploadATrustedPackageAndVerify")}
           />
         )}
-        {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")} description={item.failure} />}
+        {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")}
+          description={<FailureText failure={{ code: item.failure.code, details: item.failure.params ? { params: item.failure.params } : undefined }} />} />}
+        {cleanup && <Alert showIcon type={cleanup.failure ? "error" : "info"}
+          title={cleanup.failure ? t("extensions.runtimeCleanupFailed") : t("extensions.runtimeCleaning")}
+          description={cleanup.failure && <>
+            <FailureText failure={{ code: runtimeCleanupErrors[cleanup.failure] }} />
+            {cleanup.failedAt && <div>{t("extensions.cleanupLastFailure", {
+              time: new Date(cleanup.failedAt).toLocaleString(currentLanguage()), retries: cleanup.retries,
+            })}</div>}
+            {cleanup.nextRetryAt ? t("extensions.cleanupNextRetry", {
+              time: new Date(cleanup.nextRetryAt).toLocaleTimeString(currentLanguage()),
+            }) : t("extensions.cleanupManual")}
+          </>} />}
         <strong>{t("extensions.linkedResourcesAndImpact")}</strong>
         <Impact item={item} />
-        {manifest?.requires.includes("models") && models}
+        {declaresModels(manifest) && models}
+        {item.canConfigure && item.generation && manifest && Object.values(manifest.config).some(f => f.scope === "platform") &&
+          <Settings key={item.generation} api={api} target={{ id: item.id, generation: item.generation, locales: manifest.locales }} scopes={["platform"]} />}
         {manifest?.schedules && <div>
           <strong>{t("extensions.scheduledTasks")} {manifest.schedules.length}</strong>
           {openSchedules && <Button type="link" onClick={() => openSchedules(item.id)}>{t("extensions.openScheduler")}</Button>}
@@ -100,13 +118,13 @@ export function ExtensionDetails({
               {!h.available && <Tag>{t("extensions.packageUnavailable")}</Tag>}
             </Space>
             <div>
-              {t("extensions.author")}　{h.manifest.author ?? t("extensions.notProvided")}　·　SDK {h.manifest.sdk}
+              {t("extensions.author")}　{h.manifest.author ?? t("extensions.notProvided")}　·　{h.manifest.format === 2 ? t("extensions.hostContract") + " " + h.manifest.host : t("extensions.rebuildRequired")}
             </div>
             <Typography.Paragraph className="console-ext-break" copyable>
               SHA-256 {h.digest}
             </Typography.Paragraph>
             {!item.uninstalled && h.available && item.desired !== h.digest && (
-              <Button disabled={disabled} onClick={() => choose({ current: item, candidate: h })}>
+              <Button disabled={disabled || !!cleanup} onClick={() => choose({ current: item, candidate: h })}>
                 {t("extensions.selectV")}{h.manifest.version}
               </Button>
             )}
@@ -117,13 +135,26 @@ export function ExtensionDetails({
   );
 }
 
+/** 比较前分别用两个版本自己的词典，避免切换语言被误报为移动菜单。 */
+function localized(source?: Candidate["manifest"]) {
+  if (!source) return;
+  const language = currentLanguage();
+  function titles<T extends { key: string; title: string }>(kind: string, items: T[]) {
+    return items.map(v => ({ ...v, title: extensionText(source?.locales, language, kind + "." + v.key, v.title) }));
+  }
+  return { ...source, pages: titles("pages", source.pages), slots: titles("slots", source.slots),
+    groups: source.groups && titles("groups", source.groups), resources: titles("resources", source.resources),
+    schedules: source.schedules && titles("schedules", source.schedules) };
+}
+
 /** Preview menu and access changes before the server stores or selects a package. */
 export function Review({ current, candidate }: Change) {
   const t = useT();
-  const previous = current?.history.find((v) => v.digest === current.running)?.manifest;
-  const manifest = candidate?.manifest;
+  const previous = localized(current?.history.find(v => v.digest === current.running)?.manifest);
+  const manifest = localized(candidate?.manifest);
   const changes = navigationChanges(previous, manifest);
-  function details(m: NonNullable<typeof manifest>) {
+  function details(m: Candidate["manifest"]) {
+    if (m.format !== 2) return <Alert type="warning" title={t("extensions.rebuildRequired")} />;
     const audiences = { authenticated: t("common.signedInAccounts"), organization: t("extensions.membersOfThisOrganization"),
       organizationAdmin: t("extensions.extensionAdministratorsInThisOrganization"), platform: t("extensions.platform") };
     const entries = [
@@ -136,8 +167,18 @@ export function Review({ current, candidate }: Change) {
         <strong>
           {m.key} · {m.version}
         </strong>
-        　{t("extensions.authorStatement")} {m.author ?? t("extensions.notProvided")}
-        {m.requires.includes("storage") && <div>{t("extensions.fileStorageAccessIncludesBusinessFiles")}</div>}
+        <div>{t("extensions.authorStatement")} {m.author ?? t("extensions.notProvided")}</div>
+        <div>{extensionText(m.locales, currentLanguage(), "name", m.name)} · {t("extensions.hostContract")} {m.host}</div>
+        {m.description && <p>{extensionText(m.locales, currentLanguage(), "description", m.description)}</p>}
+        {m.changelog && <p>{extensionText(m.locales, currentLanguage(), "changelog", m.changelog)}</p>}
+        <div>{t("extensions.entryFiles")}{t("common.colon")}{Object.values(m.entry).join(", ") || t("common.none")}</div>
+        {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")}) · {v.purpose}</div>)}
+        {Object.entries(m.capabilities?.models ?? {}).map(([k, v]) => <div key={k}>{v.name} ({k}) · {v.purpose}</div>)}
+        {m.capabilities?.scheduler && <div>{m.capabilities.scheduler.purpose}</div>}
+        {m === manifest && candidate?.contracts && (!!m.operations.length || m.services || m.features) &&
+          <details className="console-ext-break"><summary>{t("extensions.interfaces")}</summary>
+            <pre className="console-ext-schema">{JSON.stringify({ ...candidate.contracts, dependencies: m.services, features: m.features }, null, 2)}</pre>
+          </details>}
         {m.schedules?.map(task => <div key={task.key} className="console-ext-break">
           {t("extensions.backgroundTasks")}{t("common.labeledValue", { label: task.title, value: task.key })}· {task.cron} {t("extensions.beijingTime")} {task.timeoutSeconds ?? 600} {t("extensions.sec")}
           {current?.uninstalled || task.enabled === false ? t("extensions.pausedByDefault") : t("extensions.enabledByDefault")}
@@ -154,15 +195,15 @@ export function Review({ current, candidate }: Change) {
             {entry.name}{t("common.colon")}{[audiences[access], ...permissions].join(translate("common.listSeparator"))}
           </div>;
         })}
-          {m.requires.includes("models") && <Alert type="warning" showIcon title={t("extensions.requestsModelAccess")} description={t("extensions.grantAccessAndSetABudget")}/>}
+          {declaresModels(m) && <Alert type="warning" showIcon title={t("extensions.requestsModelAccess")} description={t("extensions.grantAccessAndSetABudget")}/>}
         <div>
-          {t("extensions.configurationFields")}　
+          {t("extensions.configurationFields")}{t("common.colon")}
           {Object.entries(m.config)
-            .map(([k, v]) => k + " (" + v + ")")
+            .map(([k, v]) => extensionText(m.locales, currentLanguage(), "config." + k, v.title) + " (" + v.type + ", " + v.scope + ", " + v.apply + ")")
             .join(translate("common.listSeparator")) || t("common.none")}
         </div>
         <div>
-          {t("extensions.contributions")}　
+          {t("extensions.contributions")}{t("common.colon")}
           {[
             m.directory && t("common.enterpriseDirectories"),
             m.knowledgePolicy && t("extensions.groupPolicy"),

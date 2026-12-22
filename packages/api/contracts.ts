@@ -1,3 +1,9 @@
+import type { FailureParams } from "./error-params";
+export { projectErrorParams, parameterFields, parameterReasons, type FailureParams } from "./error-params";
+
+/** Normalized codes must also be readable by independently released clients. */
+export const wireCodePattern = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
+
 /** One-based, filtered page coordinates; total counts items across all pages. */
 export interface Pagination {
   page: number;
@@ -16,9 +22,17 @@ export interface ApiPage<T> extends ApiSuccess<T[]> {
   pagination: Pagination;
 }
 
+/** Outbound projection. Clients still validate received details as unknown. */
+export interface PublicErrorDetails {
+  params?: FailureParams;
+  binding?: unknown;
+  location?: unknown;
+  diagnostic?: unknown;
+}
+
 /** Clients branch on code and HTTP status, never on translated text. */
 export interface ApiFailure {
-  error: { code: string; message: string; details?: unknown };
+  error: { code: string; message: string; details?: PublicErrorDetails };
   requestId: string;
 }
 
@@ -41,7 +55,7 @@ export const httpErrors = {
   504: ["GATEWAY_TIMEOUT", "上游服务超时"],
 } as const;
 
-const sharedReasons = ["IDEMPOTENCY_CONFLICT", "SIGN_IN_REQUIRED", "OPERATION_BUSY", "BUSY"] as const;
+export const sharedReasons = ["INVALID_ORIGIN", "IDEMPOTENCY_CONFLICT", "SIGN_IN_REQUIRED", "OPERATION_BUSY", "BUSY"] as const;
 
 /** Shared reasons may be used by any feature without a second registration. */
 export type CommonErrorCode = (typeof httpErrors)[keyof typeof httpErrors][0] | typeof sharedReasons[number];
@@ -58,7 +72,7 @@ export function checkErrorCodes(groups: Record<string, readonly string[]>) {
   for (const [owner, reasons] of Object.entries({ ...groups, common })) {
     for (const reason of reasons) {
       const code = wireCode(reason);
-      if (!/^[A-Z][A-Z0-9_]*$/.test(code)) throw new Error(`Invalid API code: ${reason}`);
+      if (!wireCodePattern.test(code)) throw new Error(`Invalid API code: ${reason}`);
       if (owners.has(code)) throw new Error(`Duplicate API code ${code}: ${owners.get(code)}, ${owner}`);
       owners.set(code, owner);
     }

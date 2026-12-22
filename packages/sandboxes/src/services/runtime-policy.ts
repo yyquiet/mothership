@@ -33,9 +33,11 @@ export function poolPurpose(tags: readonly string[] | null): RuntimeKind | null 
 /** Replaces caller-owned labels while the service supplies the one immutable purpose tag. */
 export function poolTags(kind: RuntimeKind, input: readonly string[]): string[] {
   const tags = input.map(canonical);
-  if (tags.length > 31 || tags.some(tag => !tag || tag.length > 64 || reserved(tag) ||
-    [...tag].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127))) {
-    throw new WorkspaceError(400, "自定义标签不能为空、超过 64 个字符或使用系统保留的 usage: 前缀，最多添加 31 个。", "INVALID_CUSTOM_TAG");
+  const reason = tags.length > 31 ? "COUNT" : tags.some(tag => !tag) ? "EMPTY"
+    : tags.some(tag => tag.length > 64) ? "LENGTH" : tags.some(reserved) ? "RESERVED"
+    : tags.some(tag => [...tag].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) ? "CONTROL" : null;
+  if (reason) {
+    throw new WorkspaceError(400, "自定义标签不能为空、超过 64 个字符或使用系统保留的 usage: 前缀，最多添加 31 个。", "INVALID_CUSTOM_TAG", { reason });
   }
   return [runtimePolicies[kind].tag, ...new Set(tags)];
 }

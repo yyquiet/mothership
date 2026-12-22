@@ -1,10 +1,86 @@
 import { expect, test } from "bun:test";
+import { standaloneDescriptor } from "../image/standalone.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
+import zh from "../image/locales/zh.json" with { type: "json" };
+import en from "../image/locales/en.json" with { type: "json" };
+
+// Execute the actual ModuleLoader registration, not a text search in esbuild output.
+function checkAppearance(contents) {
+  const window = new EventTarget();
+  let client, dispose, active = 0;
+  const nodes = new Set();
+  const attributes = new Map();
+  const document = {
+    head: { append: node => nodes.add(node), querySelectorAll: () => [] },
+    title: "Session — DeepSeek Harness",
+    createElement: () => ({ dataset: {}, remove() { nodes.delete(this); } }),
+    documentElement: {
+      getAttribute: key => attributes.get(key) ?? null,
+      setAttribute: (key, value) => attributes.set(key, value),
+      removeAttribute: key => attributes.delete(key),
+    },
+  };
+  const globals = { document, window, MutationObserver: class { observe() {} disconnect() {} } };
+  window.__MOTHERSHIP_APPEARANCE__ = { brand: { name: "Local" } };
+  window.__ModuleLoader__ = { load(entry) { client = entry.factory(() => ({})); } };
+  new Function("window", "globalThis", "document", "MutationObserver", contents)(window, globals, document, globals.MutationObserver);
+  client.apply({
+    slots: { inject() {} },
+    theme: { overrideTokens() { active++; return () => { active--; }; } },
+    effect: start => { dispose = start(); },
+  });
+  expect(document.title).toBe("Session — Local");
+  window.dispatchEvent(new CustomEvent("mothership:presentation", { detail: {
+    brand: { name: "Online", title: "Dashboard" }, name: "Operator", device: "PC",
+  } }));
+  expect(document.title).toBe("Session — Dashboard(Operator@PC)");
+  window.dispatchEvent(new Event("mothership:presentation"));
+  expect(document.title).toBe("Session — Local");
+  expect(active).toBe(1);
+  dispose();
+  window.dispatchEvent(new Event("mothership:presentation"));
+  expect(document.title).toBe("Session — DeepSeek Harness");
+  expect([active, nodes.size, attributes.size]).toEqual([0, 0, 0]);
+}
+
+function checkClient(name, contents) {
+  let entry, registered, dispose;
+  const window = { __ModuleLoader__: { load(value) { entry = value; } } };
+  new Function("window", contents)(window);
+  expect(entry.id).toBe("@mothership/dsh-" + name);
+  const client = entry.factory(id => {
+    if (id !== "react") throw Error("Unexpected client dependency " + id);
+    return {};
+  });
+  if (name === "appearance") {
+    expect(contents).not.toContain("fetch(");
+    expect(contents).not.toContain("/api/");
+    expect(client.inject).toEqual(["slots", "theme"]);
+    checkAppearance(contents);
+    return;
+  }
+  client.apply({
+    locale: {
+      register(namespace, packs) {
+        expect(namespace).toBe("mothership." + name);
+        registered = packs;
+        return () => { registered = null; };
+      },
+      bind: () => key => registered.en[key],
+    },
+    // The first effect owns the locale. DOM, transport and subscriptions are outside this loader probe.
+    effect(fn) { if (!registered) dispose = fn(); },
+    slots: { inject() {} }, connection: {},
+  });
+  expect(registered).toEqual({ zh, en });
+  dispose();
+  expect(registered).toBeNull();
+}
 
 test("the cloud release carries complete modules and identical inputs give identical bytes", async () => {
   const cli = fileURLToPath(new URL("../image/build/cloud-release.mjs", import.meta.url));
@@ -45,12 +121,46 @@ test("the cloud release carries complete modules and identical inputs give ident
       files.set(name, archive.subarray(offset + 512, offset + 512 + size).toString());
       offset += 512 + Math.ceil(size / 512) * 512;
     }
+    const local = join(scratch, "local");
+    const builder = fileURLToPath(new URL("../image/build/local.mjs", import.meta.url));
+    const build = Bun.spawnSync(["node", builder, local, join(scratch, "first/node_modules")], { stderr: "pipe" });
+    expect(build.stderr.toString()).toBe("");
+    expect(build.exitCode).toBe(0);
+    for (const name of ["appearance", "workbench", "app-export", "plugins", "resources"]) {
+      checkClient(name, files.get(name + "/client.js"));
+      checkClient(name, await readFile(join(local, name, "client.js"), "utf8"));
+    }
     expect(archive.subarray(offset).equals(Buffer.alloc(1024))).toBe(true);
     expect([...files.keys()]).toEqual([...files.keys()].sort());
     expect(JSON.parse(files.get("managed.json")).entries.map(entry => entry.path)).toEqual([
-      "appearance/host.mjs", "runtime-sync.mjs", "resources/host.mjs", "plugins/host.mjs",
+      "appearance/host.mjs", "workbench/host.mjs", "runtime-sync.mjs", "resources/host.mjs", "plugins/host.mjs", "app-export/host.mjs",
     ]);
-    for (const path of ["appearance/host.mjs", "appearance/client.js", "resources/host.mjs",
+    const standalone = files.get("app-export/standalone.json");
+    expect(await readFile(join(local, "app-export/standalone.json"), "utf8")).toBe(standalone);
+    const trusted = await standaloneDescriptor({ name: "Fixture" });
+    const digest = data => createHash("sha256").update(data).digest("hex");
+    const { appearance, files: deployment } = JSON.parse(standalone);
+    expect(digest(Buffer.from(appearance, "base64"))).toBe(trusted.appearanceSha256);
+    expect(digest(JSON.stringify(deployment, null, 2) + "\n")).toBe(trusted.templateSha256);
+    const chinese = deployment["README.md"];
+    const english = deployment["README.en.md"];
+    expect(english).toBeString();
+    expect(chinese).toContain("[English](README.en.md)");
+    expect(english).toContain("[简体中文](README.md)");
+    expect(english.replace("[简体中文](README.md)", "")).not.toMatch(/\p{Script=Han}/u);
+    expect(chinese).not.toContain("Standalone Linux application");
+    for (const command of ["docker compose up -d --build", "docker compose exec app cat data/launch.url",
+      "./install.sh", "./start.sh", "cat data/launch.url", "ssh -L 3080:127.0.0.1:3080 user@host"]) {
+      expect(chinese).toContain(command);
+      expect(english).toContain(command);
+    }
+    expect(deployment[".dockerignore"]).toContain("!README.en.md");
+    // Both Linux launchers must scope this to the DSH process, not every tool in its environment.
+    for (const launcher of [deployment["deploy.mjs"], files.get("relay.mjs")]) {
+      expect(launcher).toMatch(/spawn\(process\.execPath,\s*\[\s*"--report-exclude-network",\s*\w+,\s*"web"/);
+    }
+    for (const path of ["workbench/host.mjs", "app-export/host.mjs", "app-export/standalone.json", "plugin-check.mjs",
+      "skills/mothership-plugin-development/references/submission.md", "appearance/host.mjs", "appearance/client.js", "resources/host.mjs",
       "resources/client.js", "plugins/host.mjs", "plugins/client.js", "runtime-sync.mjs",
       "resource-runtime.mjs", "pi-ai-config.mjs", "managed.mjs", "api.mjs", "relay.mjs", "web-session.mjs", "plugin-query.mjs", "managed-overlay.mjs"]) {
       expect(files.get(path)?.length).toBeGreaterThan(0);

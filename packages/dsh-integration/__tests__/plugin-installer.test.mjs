@@ -162,6 +162,30 @@ test("staged install, repeated operation and Host restart preserve native off pr
   expect(f.calls).toEqual(["install:1.0.0", "on"]);
   expect(f.reports.at(-1)).toMatchObject({ resourceId: f.resourceId, versionId: v.versionId, userEnabled: false });
 });
+for (const failure of [408, 429, 503, "network", "stream"]) {
+  test("download interruption preserves the original operation for resume: " + failure, async () => {
+    const downloads = [];
+    const f = await fixture({ download(id, version) {
+      downloads.push([id, version]);
+      if (downloads.length > 1) return;
+      if (failure === "stream") return new Response(new ReadableStream({ start(controller) { controller.error(Error("lost")); } }));
+      if (failure === "network") throw new TypeError("unreachable");
+      throw Object.assign(Error("runtime-unavailable"), { status: failure });
+    } });
+    const input = f.publish();
+    const error = await f.service.install(input).catch(error => error);
+    expect(error.code).toBe("runtime-unavailable");
+    expect(error.terminal).not.toBe(true);
+    expect(f.calls).toEqual([]);
+    const boot = f.reboot();
+    const { operationId, resourceId, versionId } = input;
+    expect((await boot.observations())[0]).toMatchObject({ operationId, resumable: true, reason: "runtime-unavailable" });
+    expect(await boot.resume({ resourceId, operationId })).toMatchObject({ operationId, phase: "done", versionId });
+    expect(downloads).toEqual([[resourceId, versionId], [resourceId, versionId]]);
+    expect(f.calls.filter(call => call.startsWith("install:"))).toHaveLength(1);
+  });
+}
+
 test.each(["short", "archive-X.0.0"])("rejects truncated or wrong bytes %s before native changes", async (bytes) => {
   const f = await fixture();
   f.download = Buffer.from(bytes);
@@ -1117,4 +1141,17 @@ test("confirmed enterprise upgrade resumes a lost removal receipt without removi
   expect((await host.observations())[0]).toMatchObject({ resumable: true, resumeAction: "update" });
   expect(await host.resume({ resourceId: f.resourceId, operationId: input.operationId })).toMatchObject({ phase: "done" });
   expect(f.calls).toEqual(["off", "remove", "install:1.2.2", "on"]);
+});
+
+test("untrusted native warnings and diagnostic text cannot enter new ledger receipts", async () => {
+  const f = await fixture(), v = f.publish();
+  await f.service.install(v);
+  f.manager.setBundleEnabled = async () => ({
+    application: "restart-required", restartReason: "private-path", warnings: ["DO_NOT_ECHO", "/opt/private"],
+    error: { code: "DO_NOT_ECHO", diagnostic: "DO_NOT_ECHO" },
+  });
+  const result = await f.service.setEnabled({ ...v, operationId: randomUUID(), enabled: false });
+  expect(result.native).toEqual({ application: "restart-required", restartReason: "native-warning",
+    warnings: ["native-warning", "native-warning"], error: "operation-error" });
+  expect(JSON.stringify(await f.ledger.get(v.resourceId))).not.toContain("DO_NOT_ECHO");
 });

@@ -1,4 +1,5 @@
-import { currentLanguage, errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
+import { invitationConflict, RevocationFailure } from "./invitation-failure";
 import { WorkDrawer, usePermissions } from "@mothership/ui";
 import { Alert, Button, Descriptions, Input, Modal, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -124,14 +125,14 @@ export function PlatformInvitationsTable({ api, records, loading, onInvite }: {
       onOk={() => {
         const currentTime = Date.now();
         setNow(currentTime);
-        if (!revoke.isPending && invitationStatus(revoking, currentTime) === "pending") revoke.mutate(revoking.id);
+        if (!revoke.isPending && !invitationConflict(revoke.error) && invitationStatus(revoking, currentTime) === "pending") revoke.mutate(revoking.id);
       }}
       confirmLoading={revoke.isPending} closable={!revoke.isPending} keyboard={!revoke.isPending} mask={{ closable: !revoke.isPending }}
-      cancelButtonProps={{ disabled: revoke.isPending }} okButtonProps={{ danger: true, disabled: invitationStatus(revoking, now) !== "pending" }}>
+      cancelButtonProps={{ disabled: revoke.isPending }} okButtonProps={{ danger: true, disabled: !!invitationConflict(revoke.error) || invitationStatus(revoking, now) !== "pending" }}>
       <Typography.Paragraph style={{ overflowWrap: "anywhere" }}>{t("identity.revokePrompt", { email: revoking.email })}</Typography.Paragraph>
       <Typography.Paragraph type="secondary">{t("identity.revokeImpact")}</Typography.Paragraph>
-      {invitationStatus(revoking, now) !== "pending" && <Alert type="warning" title={t("identity.thisInvitationIsNoLongerPending")}/>}
-      {revoke.error && <Alert type="error" role="alert" showIcon title={t("identity.revocationFailed")} description={errorMessage(revoke.error)}/>}
+      {!revoke.error && invitationStatus(revoking, now) !== "pending" && <Alert type="warning" title={t("identity.thisInvitationIsNoLongerPending")}/>}
+      {revoke.error && <Alert type="error" role="alert" showIcon title={t("identity.revocationFailed")} description={<RevocationFailure error={revoke.error}/>}/>}
     </Modal>}
   </Space>;
 }

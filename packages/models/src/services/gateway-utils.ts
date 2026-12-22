@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import type { BudgetPeriod } from "../../contracts";
+import { modelMessages } from "../errors";
 import { GatewayError } from "../gateway-types";
 
 /** Separates model secrets from the session signing key while keeping ciphertext authenticated. */
@@ -17,12 +18,12 @@ export function modelSecrets(secret: string) {
     },
     open(value: string) {
       const [version, nonce, tag, data] = value.split(".");
-      if (version !== "v1" || !nonce || !tag || !data) throw new GatewayError(503, "模型凭据无法解密，请重新配置。");
+      if (version !== "v1" || !nonce || !tag || !data) throw new GatewayError(503, "MODEL_CREDENTIAL_UNREADABLE");
       try {
         const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(nonce, "base64url"));
         decipher.setAuthTag(Buffer.from(tag, "base64url"));
         return Buffer.concat([decipher.update(Buffer.from(data, "base64url")), decipher.final()]).toString("utf8");
-      } catch { throw new GatewayError(503, "模型凭据无法解密，请重新配置。"); }
+      } catch { throw new GatewayError(503, "MODEL_CREDENTIAL_UNREADABLE"); }
     },
   };
 }
@@ -45,23 +46,23 @@ export function reportWindow(query: Record<string, string | undefined>, now = ne
     const period = budgetPeriod(now);
     return { from: period.start, to: new Date(Math.min(now.getTime(), Date.parse(period.end))).toISOString() };
   }
-  if (query.period !== "custom") throw new GatewayError(400, "请选择本周期或自定义时间段。");
+  if (query.period !== "custom") throw new GatewayError(400, "MODEL_USAGE_PERIOD_INVALID");
   const day = (value: string | undefined) => {
-    if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new GatewayError(400, "请输入有效的起止日期。");
+    if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new GatewayError(400, "MODEL_USAGE_DATES_INVALID");
     const utc = new Date(value + "T00:00:00.000Z");
-    if (!Number.isFinite(utc.getTime()) || utc.toISOString().slice(0, 10) !== value) throw new GatewayError(400, "请输入有效的起止日期。");
+    if (!Number.isFinite(utc.getTime()) || utc.toISOString().slice(0, 10) !== value) throw new GatewayError(400, "MODEL_USAGE_DATES_INVALID");
     return utc.getTime() - 8 * 3600_000;
   };
   const from = day(query.from), last = day(query.to);
-  if (from > last || last > now.getTime()) throw new GatewayError(400, "开始日期不得晚于结束日期，结束日期不得晚于今天。");
+  if (from > last || last > now.getTime()) throw new GatewayError(400, "MODEL_USAGE_RANGE_INVALID");
   return { from: new Date(from).toISOString(), to: new Date(Math.min(last + 24 * 3600_000, now.getTime())).toISOString() };
 }
 
 /** Rejects values that could turn a bounded allowance into an unlimited or non-finite budget. */
 export function validMoney(value: number) {
-  if (!Number.isFinite(value) || value < 0 || value > 1_000_000_000) throw new GatewayError(422, "金额须为 0 至 10 亿之间的有限数字。");
+  if (!Number.isFinite(value) || value < 0 || value > 1_000_000_000) throw new GatewayError(422, "MODEL_AMOUNT_INVALID");
   return value;
 }
 
 /** Keeps noisy transport errors and upstream response bodies out of client-visible messages. */
-export const syncMessage = () => "模型网关同步失败，请确认 LiteLLM 服务与数据库可用后重试。";
+export const syncMessage = () => modelMessages.MODEL_SYNC_FAILED;

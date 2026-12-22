@@ -1,14 +1,15 @@
 import type { Database } from "bun:sqlite";
 import { and, asc, eq, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
+import { failureFields } from "../../error-contract";
 import { OpenSandboxHttpClient } from "../clients/opensandbox-http-client";
 import type { ClusterDatabase } from "../db/client";
 import { type SandboxBinding, sandboxBinding } from "../db/schema";
 import { createLogger } from "../logging/logger";
-import { redactLogValue } from "../logging/redact";
 import type { ClusterConfig } from "../types";
 import { COUNT_ATTEMPT_METADATA_KEY, type CountRecoveryService } from "./count-recovery-service";
 import { uniqueNativeAttemptId } from "./native-attempt";
 import { nativeCreateError } from "./native-create-error";
+import { errorKind as safeErrorKind } from "./request-error";
 import type { Resources } from "./resource-accounting";
 import { isManaged, LifecycleError, reserve, terminalStates } from "./resource-allocation";
 import { rewriteSandboxCreateBody } from "./sandbox-volume-rewriter";
@@ -72,7 +73,9 @@ export class SandboxLifecycleService {
   }
   /** Reserve once; unknown POST results never cause an automatic second POST. */
   create(poolId: string, input: ManagedCreate) {
-    const operation = this.createOnce(poolId, input);
+    return this.track(this.createOnce(poolId, input));
+  }
+  private track<T>(operation: Promise<T>) {
     this.operations.add(operation);
     void operation.then(
       () => this.operations.delete(operation),
@@ -80,7 +83,7 @@ export class SandboxLifecycleService {
     );
     return operation;
   }
-  /** Drain accepted creates before closing the durable store. */
+  /** Drain accepted lifecycle operations before closing the durable store. */
   async drain(): Promise<void> {
     await Promise.allSettled([...this.operations]);
   }
@@ -105,7 +108,7 @@ export class SandboxLifecycleService {
         typeof item.target !== "string" ||
         !item.target.startsWith("/")
       )
-        throw new LifecycleError("INVALID_REQUEST", 400, "invalid workspace volume");
+        throw new LifecycleError("INVALID_REQUEST", 400, "invalid workspace volume", { reason: "INVALID_VOLUME" });
       return { name: item.name, host: { path: item.source }, mountPath: item.target, readOnly: item.readOnly ?? false };
     });
     // Validate traversal before reserving; the actual node root is applied by the existing HTTP client.
@@ -144,11 +147,7 @@ export class SandboxLifecycleService {
       };
       const response = await this.remote(row, "POST", "/v1/sandboxes", body);
       if (!response.ok) {
-        const failure = await nativeCreateError(response, [
-          this.servers.getCredentials(row.serverId)!.apiKey,
-          ...Object.values(input.resources.environment ?? {}),
-          this.config.clusterServiceApiKey,
-        ]);
+        const failure = await nativeCreateError(response);
         if (!failure.definitive) throw new Error("native create result unknown");
         logger.error("native sandbox creation failed", {
           sandboxId: row.sandboxId,
@@ -157,7 +156,10 @@ export class SandboxLifecycleService {
           status: response.status,
           message: failure.message,
         });
-        throw new LifecycleError("CREATE_FAILED", 502, failure.message);
+        throw new LifecycleError("CREATE_FAILED", 502, failure.message, {
+          reason: failure.reason,
+          upstreamStatus: response.status,
+        });
       } else {
         const result = (await response.json()) as { id?: string };
         if (typeof result.id !== "string" || !result.id) throw new Error("missing native sandbox id");
@@ -183,11 +185,79 @@ export class SandboxLifecycleService {
     if (!result) throw new LifecycleError("ALLOCATION_RELEASED", 410, "allocation deleted");
     return result;
   }
+  /** Power actions never reserve, recreate or extend an allocation. */
+  power(id: string, action: "start" | "restart") {
+    return this.track(this.changePower(id, action));
+  }
+  private poweredTarget(id: string) {
+    const row = this.row(id);
+    if (!row) throw new LifecycleError("NOT_FOUND", 404, "allocation not found", { reason: "ALLOCATION_MISSING" });
+    this.assertLive(row);
+    if (
+      !isManaged(row) ||
+      !row.attemptId ||
+      !row.providerSandboxId ||
+      row.state !== "active" ||
+      row.releaseReason ||
+      !row.expiresAt
+    )
+      throw new LifecycleError("ALLOCATION_INACTIVE", 409, "active managed allocation required");
+    if (row.expiresAt <= Date.now()) throw new LifecycleError("LEASE_EXPIRED", 410, "lease expired");
+    return { row, provider: row.providerSandboxId, attempt: row.attemptId };
+  }
+  private async changePower(id: string, action: "start" | "restart") {
+    const { row, provider, attempt } = this.poweredTarget(id);
+    // Draining only stops new allocations. Disabled nodes must never receive a power command.
+    const status = this.servers.findById(row.serverId)?.status;
+    if (status !== "active" && status !== "draining")
+      throw new LifecycleError("SERVER_DISCONNECTED", 503, "node unavailable");
+    if (this.inFlight.has(id)) throw new LifecycleError("ALLOCATION_CHANGED", 409, "operation in progress");
+    this.inFlight.add(id);
+    try {
+      const result = await this.remote(
+        row,
+        "POST",
+        `/v1/sandboxes/${encodeURIComponent(provider)}/${action}`,
+        undefined,
+        attempt,
+      ).catch(() => {
+        throw new LifecycleError("NODE_REQUEST_FAILED", 502, "node operation not confirmed");
+      });
+      if (!result.ok) {
+        await result.body?.cancel();
+        if (result.status === 409) throw new LifecycleError("ALLOCATION_CHANGED", 409, "sandbox state conflict");
+        if (result.status === 410) throw new LifecycleError("LEASE_EXPIRED", 410, "lease expired");
+        throw new LifecycleError("NODE_REQUEST_FAILED", 502, "node rejected operation", {
+          upstreamStatus: result.status,
+        });
+      }
+      const data = (await result.json().catch(() => null)) as Record<string, unknown> | null;
+      if (data?.id !== provider || data.state !== "running" || typeof data.changed !== "boolean")
+        throw new LifecycleError("INVALID_NODE_RESPONSE", 502, "invalid power response");
+      const current = this.poweredTarget(id);
+      if (
+        current.attempt !== attempt ||
+        current.provider !== provider ||
+        current.row.serverId !== row.serverId ||
+        current.row.poolId !== row.poolId
+      )
+        throw new LifecycleError("ALLOCATION_CHANGED", 409, "binding changed");
+      return {
+        sandbox_id: id,
+        provider_sandbox_id: provider,
+        state: "running" as const,
+        changed: data.changed,
+      };
+    } finally {
+      this.inFlight.delete(id);
+    }
+  }
   /** Persist release intent before contacting the node. */
   async release(id: string, reason = "manual") {
     const row = this.row(id);
-    if (!row) throw new LifecycleError("NOT_FOUND", 404, "allocation not found");
-    if (!isManaged(row)) throw new LifecycleError("INVALID_REQUEST", 400, "managed allocation required");
+    if (!row) throw new LifecycleError("NOT_FOUND", 404, "allocation not found", { reason: "ALLOCATION_MISSING" });
+    if (!isManaged(row))
+      throw new LifecycleError("INVALID_REQUEST", 400, "managed allocation required", { reason: "MANAGED_ONLY" });
     if (terminalStates.includes(row.state)) return this.dto(row);
     this.patch(row, { state: "releasing", releaseReason: reason, nextRetryAt: Date.now() });
     await this.reconcile(id);
@@ -205,14 +275,16 @@ export class SandboxLifecycleService {
         row.serverId !== proof.server_id ||
         row.providerSandboxId !== proof.provider_id
       )
-        throw new LifecycleError("IDEMPOTENCY_CONFLICT", 409, "released binding does not match receipt");
+        throw new LifecycleError("IDEMPOTENCY_CONFLICT", 409, "released binding does not match receipt", {
+          reason: "RECEIPT_MISMATCH",
+        });
       this.db.delete(sandboxBinding).where(eq(sandboxBinding.sandboxId, id)).run();
     });
   }
   /** Destroy an active allocation or consume its terminal record. */
   async remove(id: string) {
     const original = this.row(id);
-    if (!original) throw new LifecycleError("NOT_FOUND", 404, "allocation not found");
+    if (!original) throw new LifecycleError("NOT_FOUND", 404, "allocation not found", { reason: "ALLOCATION_MISSING" });
     const result = await this.release(id, "delete");
     if (!terminalStates.includes(result.state)) return result;
     this.deleteAttempt(original);
@@ -266,7 +338,7 @@ export class SandboxLifecycleService {
       this.patch(row, {
         retryCount: retries,
         nextRetryAt: Date.now() + Math.min(300000, 5000 * 2 ** Math.min(retries - 1, 6) * (0.8 + Math.random() * 0.4)),
-        lastError: `${/^create HTTP \d{3}(?:;|$)/.test(row.lastError ?? "") ? `${row.lastError!.split(";")[0]}; ` : ""}native lifecycle reconciliation failed (${this.errorKind(error)})`,
+        lastError: `${/^create HTTP \d{3}(?:;|$)/.test(row.lastError ?? "") ? `${row.lastError!.split(";")[0]}; ` : ""}native lifecycle reconciliation failed (${safeErrorKind(error)})`,
       });
       if (retries === 10)
         logger.error("cluster reconciliation repeatedly failed", {
@@ -322,9 +394,7 @@ export class SandboxLifecycleService {
         .run(),
     );
   }
-  private errorKind(error: unknown): string {
-    return error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name) ? error.name : "UnknownError";
-  }
+
   private logFailure(row: SandboxBinding, operation: string, error: unknown): void {
     logger.error("cluster native lifecycle failure", {
       sandboxId: row.sandboxId,
@@ -333,12 +403,7 @@ export class SandboxLifecycleService {
       state: row.state,
       retryCount: row.retryCount,
       operation,
-      errorKind: this.errorKind(error),
-      error: redactLogValue(error, [
-        this.config.clusterServiceApiKey,
-        this.config.frpToken,
-        new TextDecoder().decode(this.config.serverApiKeyEncryptionKey),
-      ]),
+      errorKind: safeErrorKind(error),
     });
   }
   private patch(original: SandboxBinding, change: Partial<SandboxBinding>) {
@@ -361,7 +426,7 @@ export class SandboxLifecycleService {
         .run();
     });
   }
-  private async remote(row: SandboxBinding, method: string, path: string, body?: unknown) {
+  private async remote(row: SandboxBinding, method: string, path: string, body?: unknown, attempt?: string) {
     const server = this.servers.getCredentials(row.serverId)!;
     const target = this.resolver.resolve(row.serverId);
     return this.client.request(
@@ -370,7 +435,7 @@ export class SandboxLifecycleService {
       new Request("http://cluster" + path, {
         method,
         redirect: "error",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...(attempt ? { "X-Cluster-Attempt": attempt } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
       path,
@@ -389,6 +454,7 @@ export class SandboxLifecycleService {
       pool_id: row.poolId,
       server_id: row.serverId,
       allocation_mode: row.allocationMode,
+      ...failureFields(row.state, !!row.lastError),
       state: row.state,
       resources: { cpu: row.cpu, memoryMb: row.memoryMb, diskGb: row.diskGb, gpuCount: row.gpuCount },
       expires_at: row.expiresAt,
@@ -411,7 +477,7 @@ export class ReconciliationWorker {
         if (!service || this.pending.has(service)) continue;
         const batch = service
           .reconcileDue()
-          .catch((error) => logger.error("sandbox reconciliation batch failed", error))
+          .catch(() => logger.error("sandbox reconciliation batch failed"))
           .finally(() => {
             this.pending.delete(service);
           });

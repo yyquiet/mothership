@@ -1,8 +1,8 @@
-import { errorMessage, requiredTextRules, translatedText, type MessageKey, useT } from "@mothership/ui/i18n";
+import { requiredTextRules, translatedText, type MessageKey, useT } from "@mothership/ui/i18n";
 import { useEffect, useState } from "react";
 import { Alert, Button, Empty, Form, Input, Modal, Space, Spin, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PageHeader, WorkDrawer, usePermissions, type BrowserApi } from "@mothership/ui";
+import { FailureText, PageHeader, WorkDrawer, usePermissions, type BrowserApi } from "@mothership/ui";
 import { DependencyImpactList, OrganizationGrantDrawer, OrganizationScope, PublicationSummary } from "@mothership/publications/web";
 import { systemResourceKeyPattern, type ResourceImpactProposal } from "@mothership/publications/contracts";
 import type { ResourceType } from "../contracts";
@@ -31,7 +31,7 @@ function EditorDrawer({ entry, type, api, onClose, onSaved }: {
   });
   return <WorkDrawer open title={t(entry ? "extensionResources.editResource" : "extensionResources.createResource", { name: type.title })} onClose={onClose}
     onSubmit={() => form.submit()} submitting={save.isPending} submitText={t("common.saveDraft")}>
-    {save.error && <Alert type="error" showIcon title={errorMessage(save.error)}/>}
+    {save.error && <Alert type="error" showIcon title={<FailureText failure={save.error}/>}/>}
     <Form<Fields> layout="vertical" form={form} disabled={save.isPending} onFinish={values => save.mutate(values)}
       initialValues={{ name: initial?.name, key: entry?.key, values: initial?.definition.values }}>
       <Form.Item name="name" label={t("common.name")} rules={requiredTextRules(120)}><Input/></Form.Item>
@@ -71,10 +71,10 @@ function ConfirmAction({ api, type, request, onClose, refresh }: {
         userIds={entry.userIds} enabled={entry.enabled} checks={type.title}/>}
       {proposal && !canRead && <Typography.Text type="secondary">{t("extensionResources.agentReadAccessRequiredToList")}</Typography.Text>}
       {impact.isFetching && <Spin/>}
-      {impact.error && <Alert type="error" showIcon title={errorMessage(impact.error)}
+      {impact.error && <Alert type="error" showIcon title={<FailureText failure={impact.error}/>}
         action={<Button onClick={() => void impact.refetch()}>{t("common.retry")}</Button>}/>}
       {impact.data && <DependencyImpactList api={api} impacts={impact.data}/>}
-      {write.error && <Alert type="error" showIcon title={errorMessage(write.error)}/>}
+      {write.error && <Alert type="error" showIcon title={<FailureText failure={write.error}/>}/>}
     </Space>
   </Modal>;
 }
@@ -114,7 +114,7 @@ function TypePage({ api, type }: { api: BrowserApi; type: ResourceType }) {
         onChange={event => setSearch(event.target.value)}/>
       <Typography.Text type="secondary">{t("extensionResources.newResourcesStartWithNoGrants")}</Typography.Text>
     </div>
-    {entries.error && <Alert type="error" showIcon title={errorMessage(entries.error)} action={<Button onClick={() => {
+    {entries.error && <Alert type="error" showIcon title={<FailureText failure={entries.error}/>} action={<Button onClick={() => {
       void client.invalidateQueries({ queryKey: [typePath] });
       void entries.refetch();
     }}>{t("common.retry")}</Button>}/>}
@@ -171,7 +171,7 @@ export function ExtensionResourcesPage({ api, type, types, onSelectType }: {
     if (!type && active && onSelectType) onSelectType(active.type);
   }, [type, active, onSelectType]);
   if (!types && catalog.isPending) return <Spin/>;
-  if (!types && catalog.error) return <Alert type="error" showIcon title={errorMessage(catalog.error)}
+  if (!types && catalog.error) return <Alert type="error" showIcon title={<FailureText failure={catalog.error}/>}
     action={<Button onClick={() => void catalog.refetch()}>{t("common.retry")}</Button>}/>;
   if (!key && entries.length > 1) return <section className="ms-page">
     <PageHeader title={t("extensionResources.selectResourceType")}/>

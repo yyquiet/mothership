@@ -122,6 +122,8 @@ const paths: Paths = {
         },
         401: { description: "认证失败", content: json("Error") },
         404: { description: "节点不存在", content: json("Error") },
+        400: { description: "隧道配置错误", content: json("Error") },
+        409: { description: "节点仍在线", content: json("Error") },
       },
     }),
   },
@@ -178,7 +180,9 @@ export function createOpenApi() {
           "沙盒代理：{proxy_url}/v1/sandboxes/{provider_sandbox_id} 查询原生运行状态，追加 /pause、/resume 可 POST 暂停和恢复。" +
           "数量模式通过 POST {proxy_url}/v1/sandboxes 创建，DELETE {proxy_url}/v1/sandboxes/{provider_sandbox_id} 销毁。" +
           "沙盒子服务通过 {proxy_url}/v1/sandboxes/{provider_sandbox_id}/proxy/{port}/{path} 访问。" +
-          "资源模式的创建与删除使用 v2 接口。",
+          "资源模式的创建与删除使用 v2 接口。\n\n" +
+          "Cluster 错误保留 error.code 和 error.message，可选 error.details.params 含 reason、租期上限 limit（秒）或节点 upstreamStatus。追踪使用 X-Request-Id。" +
+          "代理路径仅 Cluster 自有错误带 X-Cluster-Error: true，原生错误体透传。数量条件创建以 X-Cluster-Create-Rejected: true 确认绑定已清理。未收到回执请先对账，勿重复创建。",
       },
       tags: [pools, servers, allocations, tunnels, "沙盒", "资源", "健康"].map((name) => ({ name })),
       security: [{ BearerAuth: [] }],

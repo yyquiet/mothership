@@ -63,6 +63,7 @@ async function nativeReady() {
 try {
   await run("docker", ["run", "-d", "--rm", "--name", container, "-p", "127.0.0.1::3091",
     "-e", "PROBE_CONSOLE_URL=" + consoleServer.url.origin,
+    "-v", resolve(artifacts, "workbench") + ":/opt/mothership/workbench:ro",
     "-v", resolve(artifacts, "appearance") + ":/opt/mothership/appearance:ro",
     "-v", resolve("packages/dsh-integration/__tests__/native-recovery-host.mjs") + ":/probe.mjs:ro",
     "--entrypoint", "node", process.env.CLOUD_DSH_TEST_IMAGE ?? "mothership-dsh:0.1.0", "/probe.mjs"]);

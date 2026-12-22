@@ -6,7 +6,7 @@ const controlLimit = 16 * 1024;
 
 /** Opens a fresh authenticated control connection after each transient disconnect. */
 export async function runControl(options) {
-  const { identity, call, signal, changed } = options;
+  const { identity, call, signal, changed, failed } = options;
   const platform = identity.platformOrigin;
   let backoff = 1000;
   while (!signal.aborted) {
@@ -18,12 +18,14 @@ export async function runControl(options) {
         changed({ revoked: outcome.reason === "revoked", connected: false });
         return;
       }
+      if (!signal.aborted) failed?.();
       if (outcome.ready) backoff = 1000;
     } catch (error) {
       if (error instanceof PlatformError && (error.status === 403 || error.code === "GENERATION_CHANGED")) {
-        changed({ revoked: true, connected: false });
+        changed({ revoked: true, connected: false }, error);
         return;
       }
+      if (!signal.aborted) failed?.(error);
     }
     changed({ connected: false });
     if (signal.aborted) break;
@@ -90,7 +92,7 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
       lastPort = port;
       lastTick = Date.now();
       send("heartbeat", { dshState, launcherVersion, dshVersion, runtimeApi: 1, runtimeSigned: !!dsh.signed,
-        ...(directEnabled ? { directApi: 1, directPort: port, directUnavailable: !directPort } : {}) }, () => {
+        ...(directEnabled ? { directApi: 2, directPort: port, directUnavailable: !directPort } : {}) }, () => {
         if (ws.readyState === 1) changed({ connected: true, dshState });
       });
     }
@@ -126,7 +128,7 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
           connectionId = message.connectionId;
           heartbeatSeconds = message.heartbeatSeconds;
           clearTimeout(watchdog);
-          directEnabled = message.directApi === 1;
+          directEnabled = message.directApi === 2;
           unsubscribe = subscribe(heartbeat, request);
           heartbeat();
           heartbeatTimer = setInterval(heartbeat, 500);

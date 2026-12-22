@@ -1,6 +1,8 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { XIcon } from "lucide-react";
 import type * as React from "react";
+import { t } from "../i18n";
+import { LanguageSwitch } from "../language";
 
 import { cn } from "../lib/cn";
 import "./dialog.css";
@@ -76,7 +78,7 @@ function DialogContent({
         data-slot="dialog-content"
         className={cn(
           // 宽度上限引用 `dialog.css` 的变量（不是就地写死值）：见该文件头 ② 的层叠说明。
-          "dialog-content fixed top-[50%] left-[50%] z-50 grid w-full max-w-(--dialog-content-max-width) translate-x-[-50%] translate-y-[-50%] border bg-background duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
+          "dialog-content fixed top-[50%] left-[50%] z-50 grid grid-cols-1 w-full max-w-(--dialog-content-max-width) translate-x-[-50%] translate-y-[-50%] border bg-background duration-200 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
           DIALOG_CONTENT_SIZE[size],
           className,
         )}
@@ -95,7 +97,7 @@ function DialogContent({
             )}
           >
             <XIcon />
-            <span className="sr-only">Close</span>
+            <span className="sr-only">{t("关闭")}</span>
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Content>
@@ -103,13 +105,12 @@ function DialogContent({
   );
 }
 
-function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
+function DialogHeader({ className, children, ...props }: React.ComponentProps<"div">) {
   return (
-    <div
-      data-slot="dialog-header"
-      className={cn("flex flex-col gap-2 text-center sm:text-left", className)}
-      {...props}
-    />
+    <div data-slot="dialog-header" className={cn("flex flex-col gap-2 text-center sm:text-left", className)} {...props}>
+      <LanguageSwitch />
+      {children}
+    </div>
   );
 }
 

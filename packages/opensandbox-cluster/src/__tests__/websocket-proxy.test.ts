@@ -56,7 +56,11 @@ test.each([
         })
       ).status,
     ).toBe(404);
-    expect((await fetch(new URL(path, api.url), { headers: authorization })).status).toBe(426);
+    const refused = await fetch(new URL(path, api.url), { headers: authorization });
+    expect(refused.status).toBe(426);
+    expect(await refused.json()).toEqual({
+      error: { code: "WS_UPGRADE_REQUIRED", message: "WebSocket upgrade required" },
+    });
     const ws = new WebSocket(socketUrl, {
       headers: { ...authorization, "x-application-session": "application-session", Cookie: "control-session=private" },
     });

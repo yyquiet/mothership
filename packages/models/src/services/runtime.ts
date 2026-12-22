@@ -46,10 +46,10 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
     /** The existing instance credential is required to retrieve a new or rotated virtual key. */
     async issue(scope: ResourceScope, request: Request) {
       const reference = management.runtimeReference(request), member = await management.directory.member(scope);
-      if (!reference || !member) throw new GatewayError(403, "当前工作台无权获取模型凭据。");
+      if (!reference || !member) throw new GatewayError(403, "MODEL_CREDENTIAL_DENIED");
       const actual = await management.runtimeScope(reference);
       if (!actual || actual.organizationId !== scope.organizationId || actual.memberId !== scope.memberId)
-        throw new GatewayError(403, "工作台访问已失效。");
+        throw new GatewayError(403, "MODEL_WORKSPACE_EXPIRED");
       return quotas.withAccount(member.userId, async context => {
         let row = await context.repository.workspaceCredential(scope.memberId, member.generation, reference);
         if (row?.revoked) { await revoke(row); row = null; }
@@ -77,11 +77,11 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
           await quotas.withAccount(row.accountId, context => syncKey(context.repository, row, context));
         } catch { failed = true; }
       }
-      if (failed) throw new GatewayError(503, syncMessage());
+      if (failed) throw new GatewayError(503, "MODEL_SYNC_FAILED");
     },
     async rotate(actor: Actor, id: string) {
       const account = await repository.account(id);
-      if (!account) throw new GatewayError(404, "配额账号不存在。");
+      if (!account) throw new GatewayError(404, "MODEL_QUOTA_NOT_FOUND");
       const previous = await repository.locked(["account:" + account.accountId], async tx => {
         await tx.authorize(actor.userId, ["budget.rotate"]);
         const rows = await tx.credentials(account.accountId);
@@ -91,7 +91,7 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
       });
       try {
         for (const row of previous) await revoke(row);
-      } catch { await repository.updateAccount(id, { syncError: syncMessage() }); throw new GatewayError(503, syncMessage()); }
+      } catch { await repository.updateAccount(id, { syncError: syncMessage() }); throw new GatewayError(503, "MODEL_SYNC_FAILED"); }
       return { rotated: true };
     },
     async complete(request: Request, id: string, fallback: ResourceScope | null) {
@@ -108,9 +108,9 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
       const target = await resolve(scope, id);
       if (!target) throw new GatewayInferenceError(403, "此模型不可用或当前账号未获授权。", "mothership_model_unavailable");
       let body: unknown;
-      try { body = await request.json(); } catch { throw new GatewayError(400, "模型请求不是有效 JSON。"); }
+      try { body = await request.json(); } catch { throw new GatewayError(400, "MODEL_REQUEST_JSON_INVALID"); }
       if (!body || typeof body !== "object" || !("messages" in body) || !Array.isArray(body.messages) ||
-        !("model" in body) || body.model !== target.alias) throw new GatewayError(400, "模型请求与已授权模型不匹配。");
+        !("model" in body) || body.model !== target.alias) throw new GatewayError(400, "MODEL_REQUEST_MISMATCH");
       const input = Object.fromEntries(Object.entries(body).filter(([name]) => completionFields.has(name)));
       const current = credential;
       const key = await quotas.withAccount(current.accountId, async context => {

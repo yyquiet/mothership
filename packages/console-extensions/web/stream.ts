@@ -1,4 +1,4 @@
-import { translate } from "@mothership/ui/i18n";
+import { MessageError } from "@mothership/ui/i18n";
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import type { BrowserApi } from "@mothership/ui";
 
@@ -6,7 +6,7 @@ import type { BrowserApi } from "@mothership/ui";
 export async function* streamOperation(api: BrowserApi, path: string, generation: string, input: Record<string, unknown>, signal: AbortSignal) {
   const lifetime = new AbortController();
   const delivery = AbortSignal.any([signal, lifetime.signal]);
-  const failed = () => Error(translate("extensions.extensionStreamInterruptedCheckPermissionsBudget"));
+  const failed = () => new MessageError("extensions.extensionStreamInterruptedCheckPermissionsBudget");
   try {
     const response = await api.raw(path, { method: "POST", signal: delivery, body: JSON.stringify(input),
       headers: { "Content-Type": "application/json", Accept: "text/event-stream", "X-Mothership-Generation": generation } });
@@ -15,15 +15,19 @@ export async function* streamOperation(api: BrowserApi, path: string, generation
       new EventSourceParserStream({ onError: "terminate", maxBufferSize: 4 * 1024 * 1024 }));
     const reader = events.getReader();
     while (true) {
-      const result = await reader.read();
+      const result = await reader.read().catch(() => {
+        delivery.throwIfAborted();
+        throw failed();
+      });
       if (result.done) break;
       const { data, event } = result.value;
       delivery.throwIfAborted();
       if (event === "done") return;
       if (event !== "chunk") throw failed();
-      const chunk = JSON.parse(data);
+      let chunk: unknown;
+      try { chunk = JSON.parse(data); } catch { throw failed(); }
       if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) throw failed();
-      yield chunk as Record<string, string | number | boolean>;
+      yield chunk as Record<string, unknown>;
     }
     throw failed();
   } finally {

@@ -1,5 +1,6 @@
 import { translate, useT } from "@mothership/ui/i18n";
-import { WorkDrawer } from "@mothership/ui";
+import type { TestReport } from "./test-receipts";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Empty, Space, Tag, Typography } from "antd";
 import { useEffect, useState } from "react";
 import type { McpConnection, McpField, McpPublishedConfig, McpTestReport, McpTestStage } from "../contracts";
@@ -10,14 +11,17 @@ const phases: { key: McpTestStage; label: string }[] = [
 const phaseState = { pending: { color: "default", get text() { return translate("mcp.waiting"); } }, passed: { color: "success", get text() { return translate("common.passed"); } }, failed: { color: "error", get text() { return translate("common.failed"); } } };
 
 /** Displays a handshake report without offering to execute discovered tools. */
-export function TestStages({ result, running }: { result?: McpTestReport | null; running?: boolean }) {
+export function TestStages({ result, running }: { result?: TestReport | null; running?: boolean }) {
   const t = useT();
+  // While the next POST is pending, the last terminal report still belongs to the previous attempt.
+  if (running && result?.state !== "running") result = undefined;
   return <Alert type={running ? "info" : result?.state === "passed" ? "success" : result?.state === "failed" ? "error" : "info"} showIcon
     title={running || result?.state === "running" ? t("mcp.testingConfiguration") : result?.state === "passed" ? t("mcp.connectionTestPassed") : t("mcp.connectionTestFailed")}
     description={<div className="ms-mcp-stack"><Space wrap>{phases.map(({ key, label }) => {
       const state = phaseState[result?.stages[key] ?? "pending"];
       return <Tag key={key} color={state.color}>{label} · {state.text}</Tag>;
-    })}</Space>{result?.state === "failed" ? result.message : result?.state === "passed" ? t("mcp.foundTools", { count: result.tools.length }) : t("mcp.checksHandshakeAndToolDiscoveryOnly")}</div>}/>;
+    })}</Space>{result?.state === "failed" ? <div className="ms-mcp-wrap"><FailureText failure={result}/></div> : result?.state === "passed" ? t("mcp.foundTools", { count: result.tools.length }) : t("mcp.checksHandshakeAndToolDiscoveryOnly")}
+    {result?.attemptId && <Typography.Text type="secondary" className="ms-mcp-wrap">{t("mcp.attemptId")} <code>{result.attemptId}</code></Typography.Text>}</div>}/>;
 }
 
 /** Shows a fixed tool snapshot, with its schema in a read-only drawer. */
@@ -50,7 +54,7 @@ function displayFields(fields?: McpField[], legacy?: string[]) {
 /** Read-only connection summary, preserving old write-only projections. */
 export function ConnectionDetails({ config }: { config: McpConnection | McpPublishedConfig }) {
   const t = useT();
-  if (config.transport === "unconfigured") return <Alert type="warning" showIcon title={config.message}/>;
+  if (config.transport === "unconfigured") return <Alert type="warning" showIcon title={<FailureText failure={config}/>}/>;
   const rows = config.transport === "http" ? [
     { label: t("mcp.connectionType"), children: "HTTP · Streamable HTTP" },
     { label: t("mcp.mcpUrl"), children: <code className="ms-mcp-wrap">{config.url}</code> },

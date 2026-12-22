@@ -1,10 +1,10 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Modal, Space, Spin, Typography } from "antd";
 import { useQueryClient } from "@tanstack/react-query";
-import { ReloadOutlined, type BrowserApi } from "@mothership/ui";
+import { FailureText, ReloadOutlined, type BrowserApi } from "@mothership/ui";
 import type { Summary } from "../contracts";
-import { compareRestart, path, restartTicket, version } from "./management";
+import { compareRestart, needsRestart, path, restartTicket, version } from "./management";
 
 type Ticket = ReturnType<typeof restartTicket>;
 function remember(storageKey: string, ticket?: Ticket) {
@@ -42,7 +42,7 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
   const [confirm, preview] = useState<Summary>();
   const [checking, check] = useState(false);
   const [timeout, expired] = useState(false);
-  const [note, notify] = useState<{ type: "error" | "success" | "warning"; text: () => string }>();
+  const [note, notify] = useState<{ type: "error" | "success" | "warning"; text: () => React.ReactNode }>();
   const submitting = useRef(false);
   const [attempt, retry] = useState(0);
   const mode = data?.restart.mode;
@@ -63,7 +63,8 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
         const next = await api<Summary>(path, "GET", undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]));
         if (!active) return;
         const failures = compareRestart(ticket!, next);
-        if (failures || (!next.restart.pending && attempt > 0)) {
+        // 新进程已上线但扩展仍在退避。保留原目标，手动复查也不能把它当成旧进程。
+        if (failures !== "recovering" && (failures || (!next.restart.pending && attempt > 0))) {
           remember(storageKey);
           setTicket(undefined);
           expired(false);
@@ -102,9 +103,10 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
     if (!confirm || submitting.current) return;
     if (confirm.restart.mode === "manual") {
       preview(undefined);
-      remember(storageKey);
+      const target = restartTicket(confirm);
+      remember(storageKey, target);
       retry(1);
-      setTicket(restartTicket(confirm));
+      setTicket(target);
       return;
     }
     submitting.current = true;
@@ -125,7 +127,7 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
       const status = (error as { status?: number })?.status;
       if (status && status >= 400 && status < 500) {
         remember(storageKey);
-        notify({ type: "error", text: () => error instanceof Error ? errorMessage(error) : t("extensions.restartRequestDenied") });
+        notify({ type: "error", text: () => error instanceof Error ? <FailureText failure={error} /> : t("extensions.restartRequestDenied") });
         void client.invalidateQueries({ queryKey: [path] });
       } else setTicket(target);
     } finally {
@@ -135,12 +137,12 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
     }
   }
   const manual = confirm?.restart.mode === "manual";
-  const changes = confirm?.items.filter((i) => i.running !== i.desired) ?? [];
+  const changes = confirm?.items.filter(needsRestart) ?? [];
   return {
     pending,
     button: mode && mode !== "denied" && (
       <Button
-        type={data?.items.some((i) => i.running !== i.desired) ? "primary" : "default"}
+        type={data?.items.some(needsRestart) ? "primary" : "default"}
         disabled={pending || checking}
         icon={<ReloadOutlined />}
         onClick={() => {
@@ -204,7 +206,7 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
           <strong>{t("extensions.changeSummary", { count: changes.length })}</strong>
           {changes.map((i) => (
             <Typography.Paragraph key={i.id}>
-              {i.key}　{version(i, i.running)} → {version(i, i.desired)}
+              {i.key}　{version(i, i.generation === null && i.desired ? null : i.running)} → {version(i, i.desired)}
               <br />
               {t("extensions.linkedTo")} {i.bindings} {t("extensions.knowledgeBases")}
               {i.impact && t("extensions.resourcesReferences", { value: i.impact.resources ?? t("extensions.unknownNumber"), value2: i.impact.references ?? t("extensions.unknownNumber") })}

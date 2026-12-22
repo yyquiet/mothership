@@ -1,9 +1,9 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
 import { Alert, Button, Input, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { OrganizationGrantDrawer, OrganizationScope, type ResourcePageProps } from "@mothership/publications/web";
-import { usePermissions, PageHeader } from "@mothership/ui";
+import { FailureText, usePermissions, PageHeader } from "@mothership/ui";
 import type { McpTestReport } from "../contracts";
 import { McpEditor } from "./config";
 import { currentMcpVersion, type McpEntry } from "./config-fields";
@@ -51,7 +51,8 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
       extra={permissions["mcp.write"] && <Button type="primary" onClick={() => setEditor({})}>{t("mcp.addMcp")}</Button>}/>
     <Space wrap className="ms-toolbar"><Input.Search aria-label={t("mcp.searchMcp")} placeholder={t("mcp.searchNameKeyOrTool")} allowClear value={search} onChange={e => setSearch(e.target.value)}/>
       <Typography.Text type="secondary">{t("mcp.thePlatformManagesConnectionsAndCredentials")}</Typography.Text></Space>
-    {entries.error && <Alert type="error" showIcon title={errorMessage(entries.error)} action={<Button onClick={() => void entries.refetch()}>{t("common.retry")}</Button>}/>}
+    {entries.error && <Alert type="error" showIcon title={<FailureText failure={entries.error}/>} action={<Button onClick={() => void entries.refetch()}>{t("common.retry")}</Button>}/>}
+    {summaries.error && <Alert type="warning" showIcon title={<FailureText failure={summaries.error}/>}/>}
     <Table<McpEntry> rowKey="id" dataSource={visible} scroll={{ x: 880 }} loading={entries.isPending}
       locale={{ emptyText: search ? t("mcp.noMatchingMcpServices") : t("mcp.noMcpServices") }} columns={[
         { title: t("common.nameAndKey"), width: 188, render: (_, entry) => <div className="ms-mcp-name"><Button type="link"

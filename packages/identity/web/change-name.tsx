@@ -1,5 +1,5 @@
-import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
-import { WorkDrawer } from "@mothership/ui";
+import { translatedText, useT } from "@mothership/ui/i18n";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import { Alert, Form, Input } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
@@ -30,7 +30,7 @@ export function ChangeNameDrawer({ api, name, onClose }: {
       <Form.Item name="name" label={t("identity.name")} rules={[{ required: true, whitespace: true, message: translatedText("identity.enterAName") }]}>
         <Input maxLength={120} autoComplete="name" autoFocus/>
       </Form.Item>
-      {change.error && <Alert type="error" role="alert" title={t("identity.updateFailed")} description={errorMessage(change.error)}/>}
+      {change.error && <Alert type="error" role="alert" title={t("identity.updateFailed")} description={<FailureText failure={change.error}/>}/>}
     </Form>
   </WorkDrawer>;
 }

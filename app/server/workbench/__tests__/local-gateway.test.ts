@@ -1,3 +1,4 @@
+import { prepareHandoff } from "./handoff";
 import { expect, test } from "bun:test";
 import type { ActiveDevice, LocalBinding } from "@mothership/workbenches";
 import { createWorkbench } from "../gateway";
@@ -29,10 +30,11 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
   const states: string[] = [];
   let restartStatus = 202;
   let diagnosticHook = () => {};
+  let dispatchHook = () => {};
   let verifyHook = () => {};
   const controller = new AbortController();
   let allowed = true, controlTicket = true;
-  let delayBinding = false;
+  let delayBinding = false, lookupFailed = false;
   let revokeOnResponse = false;
   const cancelled = Promise.withResolvers<void>();
   const script = Buffer.alloc(12 * 1024 * 1024);
@@ -49,7 +51,7 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
       actorSession: async headers => headers.get("cookie") === "member=fixture" ? login : null },
     viewer: async (_request, context) => Response.json({ workbench: context.workbench }),
     appearance: () => ({ name: "示例", preset: "ocean" }),
-    localPlatformOrigin: platform, secure: false, domain: "localhost", port, relaySecret: "fixture",
+    platformOrigin: platform, secure: false, domain: "localhost", port, relaySecret: "fixture",
     local: {
       runtimeRelease,
       authorizeControl: async request => {
@@ -64,17 +66,24 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
           return active;
         },
         detach: () => { active = null; controller.abort(); },
-        heartbeat: async (device, state) => { device.dshState = state; controlReady.resolve(); return true; },
+        heartbeat: async (device, state, _runtime, _signed, direct) => {
+          device.dshState = state;
+          device.direct = direct;
+          controlReady.resolve();
+          return true;
+        },
       },
       catalog: {
         async bindingCurrent() {
+          if (lookupFailed) throw new Error("private-marker");
           if (delayBinding) await Bun.sleep(150);
           return allowed;
         },
         lockLocalTarget: async () => allowed,
         async authorizeRuntime(target, anchor, dispatch) {
           if (!allowed || anchor.tokenDigest !== login.anchor.tokenDigest || target.credentialEpoch !== binding.credentialEpoch) return false;
-          if (!dispatch) verifyHook();
+          if (dispatch) dispatchHook();
+          else verifyHook();
           dispatch?.();
           return true;
         } },
@@ -91,8 +100,11 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
   try {
     device.addEventListener("message", ({ data }) => {
       const input = JSON.parse(String(data));
-      if (input.type === "welcome") device.send(JSON.stringify({ v: 1, type: "heartbeat", connectionId: input.connectionId,
-        dshState: "ready", launcherVersion: "fixture", dshVersion: "fixture" }));
+      if (input.type === "welcome") {
+        expect(input.directApi).toBe(2);
+        device.send(JSON.stringify({ v: 1, type: "heartbeat", connectionId: input.connectionId,
+          directApi: 1, directPort: 41234, dshState: "ready", launcherVersion: "fixture", dshVersion: "fixture" }));
+      }
       if (input.type === "runtime") {
         expect(input.bindingGeneration).toBe(binding.bindingGeneration);
         if (input.action === "diagnostic") diagnosticHook();
@@ -147,15 +159,31 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
       });
     });
     await controlReady.promise;
+    // A legacy port cannot accept the new form. Relay must remain available on the same connection.
+    const direct = await workbench.connectLocal(browserLogin, binding, undefined, "local");
+    expect(direct.status).toBe(409);
+    expect(await direct.json()).toMatchObject({ code: "LOCAL_OPEN_UNAVAILABLE" });
     const issued = await workbench.connectLocal(browserLogin, binding, "/?session=fixture");
     expect(issued.status).toBe(200);
-    const url = new URL((await issued.json() as { url: string }).url);
+    const { url, input } = await prepareHandoff(address.origin, await issued.json(), platform.origin);
     expect(url.hostname).toBe("l-" + binding.originId + ".localhost");
-    const exchange = (input: URL) => fetch(new URL("/_handoff", address), { method: "POST",
-      headers: { Host: input.host, Origin: input.origin }, body: url.hash.slice(1) });
+    const exchange = (target: URL) => fetch(new URL("/_handoff", address), { method: "POST",
+      headers: { ...input.headers, Host: target.host, Origin: target.origin }, body: input.body });
     const wrong = new URL(url);
     wrong.hostname = "l-" + crypto.randomUUID() + ".localhost";
     expect((await exchange(wrong)).status).toBe(401);
+    const current = (): ActiveDevice => active!;
+    current().dshState = "unknown";
+    const preparing = await exchange(url);
+    expect(preparing.status).toBe(503);
+    expect(preparing.headers.get("X-Mothership-Error-Code")).toBe("NOT_READY");
+    current().dshState = "ready";
+    lookupFailed = true;
+    const unavailable = await exchange(url);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get("X-Mothership-Error-Code")).toBe("WORKBENCH_LOOKUP_FAILED");
+    expect(await unavailable.text()).not.toContain("private-marker");
+    lookupFailed = false;
     const session = await exchange(url);
     expect(session.status).toBe(204);
     expect((await exchange(url)).status).toBe(401);
@@ -179,7 +207,6 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     expect((await restart()).status).toBe(409);
     expect((await (await update()).json()).data).toBeNull();
     expect((await update(confirm)).status).toBe(404);
-    const current = (): ActiveDevice => active!;
     current().runtimeApi = 1;
     expect((await (await update()).json()).data).toMatchObject({ workspaceId: binding.workspaceId, instanceId: binding.originId, compatible: true });
     expect((await update(confirm, { Origin: platform.origin })).status).toBe(403);
@@ -208,7 +235,15 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     const previous = current();
     diagnosticHook = () => {};
     verifyHook = () => { active = { ...previous, connectionId: crypto.randomUUID() }; };
-    expect((await update(confirm)).status).toBeGreaterThanOrEqual(400);
+    dispatchHook = verifyHook;
+    const offline = await update();
+    expect(offline.status).toBe(503);
+    expect(await offline.json()).toMatchObject({ error: { code: "RELAY_UNREACHABLE" } });
+    active = previous;
+    dispatchHook = () => {};
+    const changed = await update(confirm);
+    expect(changed.status).toBe(503);
+    expect(await changed.json()).toMatchObject({ error: { code: "RELAY_UNREACHABLE" } });
     active = previous;
     verifyHook = () => {};
     expect(commands).toEqual([]);
@@ -221,6 +256,14 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     restartStatus = 409;
     expect((await restart()).status).toBe(409);
     restartStatus = 202;
+    verifyHook = () => { active = { ...previous, connectionId: crypto.randomUUID() }; };
+    const before = commands.length;
+    const lost = await restart();
+    expect(lost.status).toBe(503);
+    expect(await lost.json()).toMatchObject({ error: { code: "RESULT_UNKNOWN" } });
+    expect(commands.slice(before)).toEqual(["restart"]);
+    active = previous;
+    verifyHook = () => {};
     states.push("failed", "starting", "ready");
     expect((await restart()).status).toBe(503);
     expect((await restart()).ok).toBe(true);

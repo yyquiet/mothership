@@ -4,21 +4,21 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
-import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, isWorkbenchApiPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
+import { dshAppExportMethod, dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, isWorkbenchApiPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
 import type { DshViewerContext } from "@mothership/dsh-integration";
 import { IdentityError, type Actor, type createIdentityModule, type WorkbenchLoginAnchor } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
 import { pluginBinding, readPluginEnvelope } from "./plugin-author";
-import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
+import { appExportBrowserPath, pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createDirectAccess } from "./direct";
 import { createWorkbenchSessions } from "./sessions";
 import { serveLocalRuntime } from "./local-update";
 import type { LocalBinding, LocalRuntimeRelease, createWorkbenchesModule } from "@mothership/workbenches";
 import { createLocalTransport, RelayError, sameLocalBinding, type DeviceSocketState, type LocalDeviceTransportOptions } from "./local-transport";
 import { dshWorkbenchAppearancePath, dshWorkbenchUpdatePath, type DshReleaseDescriptor } from "@mothership/dsh-integration/contracts";
-import { dshUpdateError, readDshUpdateRequest, serveDshUpdate } from "./cloud-update";
+import { dshUpdateError, readDshUpdateRequest, restartUnknown, serveDshUpdate } from "./cloud-update";
 
 type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor"> & Partial<Pick<ReturnType<typeof createIdentityModule>, "actorSession" | "lockWorkbenchMemberSession">>;
 type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "ownedTarget" | "adminTarget"> &
@@ -53,28 +53,37 @@ function viewerResponse(response: Response) {
   return new Response(response.body, { status: response.status, headers });
 }
 
-const viewerError = (status: number, error: string) => viewerResponse(Response.json({ error }, { status }));
+const viewerCodes = {
+  401: "ACCESS_REVOKED", 403: "INVALID_ORIGIN", 404: "WORKBENCH_MISSING", 405: "METHOD_NOT_ALLOWED",
+  409: "BUSY", 504: "GATEWAY_TIMEOUT",
+};
+function viewerError(...[status, error, reason]: [keyof typeof viewerCodes, string] |
+  [503, string, "WORKBENCH_RESTART_REJECTED" | "NOT_READY" | "WORKBENCH_LOOKUP_FAILED"]) {
+  const code = status === 503 ? reason : viewerCodes[status];
+  return viewerResponse(Response.json({ error, code }, { status }));
+}
 
 /** Creates the authenticated browser handoff and a separately hosted DSH gateway. */
 export function createWorkbench(options: {
   identity: Identity; workspaces?: Workspaces; cluster?: { url: URL; key: string };
   local?: Omit<LocalDeviceTransportOptions, "verifyControl"> & { runtimeRelease?: LocalRuntimeRelease;
     catalog: Pick<ReturnType<typeof createWorkbenchesModule>["catalog"], "bindingCurrent" | "lockLocalTarget" | "authorizeRuntime"> };
-  localPlatformOrigin?: URL;
+  platformOrigin: URL;
   domain: string; port: number; secure: boolean; relaySecret: string;
   cloudRelease?: { descriptor: DshReleaseDescriptor; consoleOrigin: string };
   viewer?: WorkbenchResourceViewer;
   appearance?: () => Brand | null | Promise<Brand | null>;
   plugins?: {
     browser: PluginBrowserHandler;
+    exports?: PluginBrowserHandler;
+    canExport?(identity: PluginWorkspaceIdentity): Promise<boolean>;
     actorSession: ReturnType<typeof createIdentityModule>["actorSession"];
     lockMemberSession: ReturnType<typeof createIdentityModule>["lockWorkbenchMemberSession"];
     lockTarget: ReturnType<typeof createSandboxesModule>["service"]["lockWorkbenchTarget"];
   };
 }) {
-  const { identity, workspaces, cluster, domain, port, secure, local, localPlatformOrigin } = options;
+  const { identity, workspaces, cluster, domain, port, secure, local, platformOrigin } = options;
   if (!!workspaces !== !!cluster) throw new Error("Cloud workbench transport requires both workspaces and cluster");
-  if (!!local !== !!localPlatformOrigin) throw new Error("Local workbench transport requires a platform origin");
   const sessions = createWorkbenchSessions();
   const opened = new Set<BrowserSocket>();
   const restarting = new Set<string>();
@@ -88,15 +97,15 @@ export function createWorkbench(options: {
     current: activeDevice, authorize: local.catalog.authorizeRuntime,
     origin: host => external(host).origin,
   }) : undefined;
-  const transport = local && localPlatformOrigin ? createLocalTransport({
+  const transport = local ? createLocalTransport({
     ...local, direct: direct?.request, verifyControl: binding => local.catalog.bindingCurrent(binding),
-  }, localPlatformOrigin) : undefined;
+  }, platformOrigin) : undefined;
 
   function localHandoff(binding: LocalBinding, login: WorkbenchLoginAnchor, id: string, cancel: boolean) {
     const status = direct?.operation(binding, login, id, cancel);
     const headers = { "Cache-Control": "no-store" };
     return status ? Response.json({ status }, { headers })
-      : Response.json({ code: "NOT_FOUND", error: "本机打开请求已失效" }, { status: 404, headers });
+      : Response.json({ code: "WORKBENCH_HANDOFF_EXPIRED", error: "本机打开请求已失效" }, { status: 404, headers });
   }
 
   const getLogin = (request: Request) => (identity.actorSession ?? options.plugins?.actorSession)?.(request.headers);
@@ -119,29 +128,27 @@ export function createWorkbench(options: {
         if (!direct || !device.direct?.port)
           return fail(409, "LOCAL_OPEN_UNAVAILABLE", "本机入口暂不可用，请使用普通「打开」");
         const issued = direct.issue(binding, login.anchor, cookie, device);
-        if (!issued) return fail(503, "BUSY", "打开请求过多，请稍后重试");
+        if (!issued) return fail(503, "WORKBENCH_PENDING_LIMIT", "打开请求过多，请稍后重试");
         const url = new URL(`http://l-${binding.originId}.${issued.loginRef}.localhost:${device.direct.port}/_handoff`);
-        url.hash = issued.ticket;
         if (returnTo) url.searchParams.set("returnTo", workbenchReturnPath(returnTo));
-        return Response.json({ url: url.href, operationId: issued.operationId }, { headers: { "Cache-Control": "no-store" } });
+        return Response.json({ url: url.href, ticket: issued.ticket, operationId: issued.operationId }, { headers: { "Cache-Control": "no-store" } });
       }
       const handoff = sessions.issue({ workspaceId: binding.workspaceId, organizationId: binding.organizationId,
         userId: login.actor.userId, identityCookie: cookie, login: login.anchor, localBinding: binding });
-      if (!handoff) return fail(503, "BUSY", "Too many pending connections");
+      if (!handoff) return fail(503, "WORKBENCH_PENDING_LIMIT", "Too many pending connections");
       const url = external("l-" + binding.originId);
       url.pathname = "/_handoff";
-      url.hash = handoff;
       if (returnTo) url.searchParams.set("returnTo", workbenchReturnPath(returnTo));
-      return Response.json({ url: url.href }, { headers: { "Cache-Control": "no-store" } });
-    } catch { return fail(503, "UNAVAILABLE", "Workbench lookup is temporarily unavailable"); }
+      return Response.json({ url: url.href, ticket: handoff }, { headers: { "Cache-Control": "no-store" } });
+    } catch { return fail(503, "WORKBENCH_LOOKUP_FAILED", "Workbench lookup is temporarily unavailable"); }
   }
 
   function updateLocal(request: Request, binding: LocalBinding, anchor: WorkbenchLoginAnchor, restart = false, live = () => true) {
     if (!local || !transport) return Promise.resolve(dshUpdateError(404, "WORKSPACE_UNAVAILABLE"));
     const device = activeDevice(binding);
     return serveLocalRuntime({
-      request, binding, anchor, device, restart, release: local.runtimeRelease, authorize: local.catalog.authorizeRuntime,
-      runtime: transport.runtime, current: () => !request.signal.aborted && live() && activeDevice(binding) === device,
+      request, binding, anchor, device, restart, live, release: local.runtimeRelease, authorize: local.catalog.authorizeRuntime,
+      runtime: transport.runtime, current: () => !request.signal.aborted && activeDevice(binding) === device,
     });
   }
 
@@ -149,7 +156,7 @@ export function createWorkbench(options: {
   const params = t.Object({ organizationId: id, id });
   const requireActor = async (request: Request) => {
     const actor = await identity.actor(request.headers);
-    if (!actor) throw new WorkspaceError(401, "Sign in required");
+    if (!actor) throw new WorkspaceError(401, "Sign in required", "SIGN_IN_REQUIRED");
     return actor;
   };
   const sendRelay = (target: Target, path: string, method: string, timeout: number, body?: unknown) => {
@@ -207,7 +214,11 @@ export function createWorkbench(options: {
     try {
       const response = await sendRelay(target, "/__mothership/restart", "POST", 15_000);
       if (response.status === 409) return busy();
-      if (response.status !== 202) return viewerError(503, "无法重启 DSH，请检查工作台连接。");
+      if (response.status >= 500 || response.status === 408 || response.status === 499) {
+        clearDshCookies(target.instanceId);
+        return restartUnknown();
+      }
+      if (response.status !== 202) return viewerError(503, "DSH restart rejected. Check the workspace connection.", "WORKBENCH_RESTART_REJECTED");
       // The sandbox id survives a process restart, but the old native Web login may no longer work.
       clearDshCookies(target.instanceId);
       do {
@@ -217,14 +228,16 @@ export function createWorkbench(options: {
       } while (Date.now() < deadline);
       return viewerError(504, "已发起重启，DSH 尚未就绪。请稍后重新连接工作台。");
     } catch {
-      return viewerError(503, "未能确认 DSH 重启结果，请重新连接工作台查看。");
+      clearDshCookies(target.instanceId);
+      return restartUnknown();
     } finally {
       restarting.delete(target.instanceId);
     }
   }
   const plugin = workspaces ? new Elysia({ name: "mothership.workbench" })
     .onError(({ error, status }) => {
-      if (error instanceof WorkspaceError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
+      if (error instanceof WorkspaceError || error instanceof IdentityError)
+        return status(error.status, { error: error.message, code: error.code, params: error.params });
     })
     .get(workspacePath + "/dsh-update", ({ request, params }) => consoleUpdate(request, params.organizationId, params.id),
       { params, detail: { summary: "Read this member's cloud DSH update status" } })
@@ -246,31 +259,40 @@ export function createWorkbench(options: {
       return { workspace, dsh: "unavailable" };
     }, { params })
     .post(workspacePath + "/connect",
-    async ({ request, params, status, body }) => {
+    async ({ request, params, status, body, set }) => {
+      set.headers["Cache-Control"] = "no-store";
       const actorSession = identity.actorSession ?? options.plugins?.actorSession;
       const login = actorSession ? await actorSession(request.headers) : null;
       const actor = actorSession ? login?.actor : await identity.actor(request.headers);
       const cookie = request.headers.get("cookie");
-      if (!actor || !cookie) return status(401, { error: "Sign in required" });
+      if (!actor || !cookie) return status(401, { code: "SIGN_IN_REQUIRED", error: "Sign in required" });
       let target;
       try { target = await workspaces.ownedTarget(actor, params.organizationId, params.id); }
       catch (error) {
         if (!((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status)))
-          return status(503, { error: "Workspace lookup is temporarily unavailable" });
+          return status(503, { code: "WORKBENCH_LOOKUP_FAILED", error: "Workspace lookup is temporarily unavailable" });
       }
-      if (!target) return status(404, { error: "Workspace is not available" });
+      if (!target) return status(404, { code: "WORKBENCH_MISSING", error: "Workspace is not available" });
       try {
-        if (!(await sendRelay(target, "/__mothership/ready", "GET", 4000)).ok)
-          return status(425, { error: "DSH is starting" });
-      } catch { return status(425, { error: "DSH is not ready" }); }
+        const ready = await sendRelay(target, "/__mothership/ready", "GET", 4000);
+        void ready.body?.cancel().catch(() => {});
+        // The relay uses 503 while starting. Cluster also uses 503 for unreachable nodes.
+        // Only a readiness signal may trigger the console's 425 polling loop.
+        if (ready.status === 401 || ready.status === 403)
+          return status(502, { code: "WORKBENCH_UPSTREAM_AUTH_FAILED", error: "Workspace service authentication failed" });
+        if (!ready.ok) {
+          if (ready.headers.get("X-Cluster-Error") !== "true" && [425, 503].includes(ready.status))
+            return status(425, { code: "DSH_STARTING", error: "DSH is starting" });
+          return status(503, { code: "RELAY_UNREACHABLE", error: "Workspace connection unavailable" });
+        }
+      } catch { return status(503, { code: "RELAY_UNREACHABLE", error: "Workspace connection unavailable" }); }
       const handoff = sessions.issue({ workspaceId: params.id, organizationId: params.organizationId,
         userId: actor.userId, identityCookie: cookie, login: login?.anchor });
-      if (!handoff) return status(503, { error: "Too many pending connections" });
+      if (!handoff) return status(503, { code: "WORKBENCH_PENDING_LIMIT", error: "Too many pending connections" });
       const url = external(params.id);
       url.pathname = "/_handoff";
-      url.hash = handoff;
       if (body?.returnTo) url.searchParams.set("returnTo", workbenchReturnPath(body.returnTo));
-      return { url: url.href };
+      return { url: url.href, ticket: handoff };
     }, { params, body: t.Optional(t.Object({ returnTo: t.Optional(t.String({ maxLength: 4096 })) })) },
   ) : new Elysia({ name: "mothership.workbench" });
 
@@ -363,10 +385,14 @@ export function createWorkbench(options: {
         if (transport?.matches(url.pathname)) return transport.upgrade(request, server);
         const browserApi = isWorkbenchApiPath(url.pathname);
         const started = performance.now();
-        const reply = (response: Response) => wrapApiResponse(request, response, "/api/v1/workbench/*", started);
-        const reject = (status: number, message: string) => browserApi
-          ? reply(viewerError(status, message))
-          : new Response(message, { status });
+        const exportDownload = url.pathname.startsWith(appExportBrowserPath + "/") && url.pathname.endsWith("/download");
+        const reply = (response: Response) => wrapApiResponse(request, response,
+          exportDownload ? appExportBrowserPath + "/:id/download" : "/api/v1/workbench/*", started);
+        const reject = (status: 401 | 403 | 404, message: string) => {
+          if (browserApi) return reply(viewerError(status, message));
+          if (url.pathname === "/_handoff") return handoffError(status, viewerCodes[status], message);
+          return new Response(message, { status });
+        };
         const authority = request.headers.get("host") ?? "";
         const hostLabel = authority.split(".")[0] ?? "";
         const isLocal = hostLabel.startsWith("l-");
@@ -375,41 +401,65 @@ export function createWorkbench(options: {
             (isLocal ? !local : !workspaces))
           return reject(404, "Unknown workspace host");
         const origin = request.headers.get("origin");
-        if ((origin && origin !== external(hostLabel).origin) || request.headers.get("sec-fetch-site") === "cross-site" && url.pathname !== "/_handoff")
+        const isHandoff = url.pathname === "/_handoff";
+        const form = isHandoff && request.method === "POST" && origin === platformOrigin.origin;
+        if (!form && ((origin && origin !== external(hostLabel).origin) || request.headers.get("sec-fetch-site") === "cross-site" && !isHandoff))
           return reject(403, "Invalid origin");
-        if (url.pathname === "/_handoff") {
-          if (request.method === "GET") return handoffPage(url.searchParams.get("returnTo"), url.searchParams.get("lang") === "en");
-          if (request.method !== "POST" || origin !== external(hostLabel).origin)
-            return new Response("Invalid request", { status: 403 });
-          const contentLength = Number(request.headers.get("content-length"));
-          if (contentLength !== 32) return new Response("Invalid ticket", { status: 400 });
-          const ticket = await request.text();
-          if (!/^[A-Za-z0-9_-]{32}$/.test(ticket)) return new Response("Invalid ticket", { status: 400 });
-          if (isLocal) {
-            const pending = sessions.pending(ticket, hostLabel);
-            if (!pending?.localBinding) return new Response("Handoff expired", { status: 401 });
-            try {
-              const actor = await identity.actor(new Headers({ cookie: pending.identityCookie }));
-              if (!actor || actor.userId !== pending.userId || !await local!.catalog.bindingCurrent(pending.localBinding))
-                return new Response("Handoff expired", { status: 401 });
-              if (activeDevice(pending.localBinding)?.dshState !== "ready")
-                return new Response("Local device is not ready", { status: 503 });
-            } catch { return new Response("Workbench lookup is temporarily unavailable", { status: 503 }); }
+        if (isHandoff) {
+          const returnTo = url.searchParams.get("returnTo");
+          if (request.method === "GET") return handoffPage(returnTo, "WORKBENCH_HANDOFF_REQUIRED", secure);
+          const length = Number(request.headers.get("content-length"));
+          if (form) {
+            if (length !== "ticket=".length + 32 || request.headers.get("content-type")?.split(";")[0] !== "application/x-www-form-urlencoded")
+              return handoffError(400, "INVALID_REQUEST", "Invalid form");
+            const token = /^ticket=([A-Za-z0-9_-]{32})$/.exec(await request.text())?.[1];
+            const binding = token ? sessions.bind(token, hostLabel) : null;
+            return handoffPage(returnTo, binding ?? "WORKBENCH_HANDOFF_EXPIRED", secure);
           }
-          const session = sessions.redeem(ticket, hostLabel);
-          if (!session) return sessions.pending(ticket, hostLabel)
-            ? new Response("Workbench session capacity reached", { status: 503 })
-            : new Response("Handoff expired", { status: 401 });
+          if (request.method !== "POST" || origin !== external(hostLabel).origin)
+            return handoffError(403, request.method === "POST" ? "INVALID_ORIGIN" : "METHOD_NOT_ALLOWED", "Invalid request");
+          if (length !== 32) return handoffError(400, "INVALID_REQUEST", "Invalid ticket");
+          const selector = await request.text();
+          if (!/^[A-Za-z0-9_-]{32}$/.test(selector)) return handoffError(400, "INVALID_REQUEST", "Invalid ticket");
+          const name = handoffCookie(selector);
+          const cookies = request.headers.get("cookie")?.split(/;\s*/).filter(pair => pair.startsWith(name + "="));
+          const proof = cookies?.length === 1 ? cookies[0]!.slice(name.length + 1) : "";
+          const pending = sessions.pending(selector, hostLabel, proof);
+          if (!pending) return handoffError(401, "WORKBENCH_HANDOFF_EXPIRED", "Handoff expired");
+          try {
+            const actor = await identity.actor(new Headers({ cookie: pending.identityCookie }));
+            if (!actor || actor.userId !== pending.userId)
+              return handoffError(401, "WORKBENCH_HANDOFF_EXPIRED", "Handoff expired");
+            if (isLocal) {
+              if (!pending.localBinding || !await local!.catalog.bindingCurrent(pending.localBinding))
+                return handoffError(401, "WORKBENCH_HANDOFF_EXPIRED", "Handoff expired");
+              if (activeDevice(pending.localBinding)?.dshState !== "ready")
+                return handoffError(503, "NOT_READY", "Local device is not ready");
+            } else if (!await workspaces!.ownedTarget(actor, pending.organizationId, pending.workspaceId)) {
+              return handoffError(401, "WORKBENCH_HANDOFF_EXPIRED", "Handoff expired");
+            }
+          } catch (error) {
+            if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))
+              return handoffError(401, "WORKBENCH_HANDOFF_EXPIRED", "Handoff expired");
+            return handoffError(503, "WORKBENCH_LOOKUP_FAILED", "Workbench lookup is temporarily unavailable");
+          }
+          const session = sessions.redeem(selector, hostLabel, proof);
+          if (!session) return sessions.pending(selector, hostLabel, proof)
+            ? handoffError(503, "WORKBENCH_PENDING_LIMIT", "Workbench session capacity reached")
+            : handoffError(401, "WORKBENCH_HANDOFF_EXPIRED", "Handoff expired");
           const entry = sessions.read(session, hostLabel)!;
-          return new Response(null, { status: 204, headers: {
+          const headers = new Headers({
             "Set-Cookie": `${sessionCookie}=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${secure ? "; Secure" : ""}`,
             "Cache-Control": "no-store",
             "X-Mothership-Workbench-Context": JSON.stringify({ workspaceId: entry.workspaceId, organizationId: entry.organizationId, userId: entry.userId, ...(originId ? { originId } : {}) }),
-          } });
+          });
+          headers.append("Set-Cookie", handoffCookieHeader(selector, "", secure));
+          return new Response(null, { status: 204, headers });
         }
         if (url.pathname.startsWith("/__mothership/"))
           return new Response("Not found", { status: 404 });
-        const pluginRpc = url.pathname === "/api/" + dshPluginAuthorMethod || url.pathname === "/api/" + dshPluginInstallMethod;
+        const exportRpc = url.pathname === "/api/" + dshAppExportMethod;
+        const pluginRpc = exportRpc || url.pathname === "/api/" + dshPluginAuthorMethod || url.pathname === "/api/" + dshPluginInstallMethod;
         const authorization = request.headers.get("authorization") ?? "";
         const viaDirect = authorization.startsWith("Bearer direct.");
         const key = viaDirect ? direct?.consume(authorization.slice("Bearer direct.".length), hostLabel)
@@ -441,26 +491,28 @@ export function createWorkbench(options: {
               const { workspaceId, localBinding } = session;
               if (localBinding) {
                 if (!await local!.catalog.bindingCurrent(localBinding)) return viewerError(401, "工作台访问已失效。");
-                if (activeDevice(localBinding)?.dshState !== "ready") return viewerError(503, "工作台正在准备连接。");
+                if (activeDevice(localBinding)?.dshState !== "ready") return viewerError(503, "工作台正在准备连接。", "NOT_READY");
                 return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId, originId, ...(viaDirect ? { mode: "local" } : {}) }));
               }
               const access = workspaces!.ownedConnection ? await workspaces!.ownedConnection(actor, session.organizationId, workspaceId)
                 : await workspaces!.ownedTarget(actor, session.organizationId, workspaceId).then(target => target ? { target } : null);
               if (!access) return viewerError(401, "工作台访问已失效。");
-              if (!access.target) return viewerError(503, "工作台正在准备连接。");
+              if (!access.target) return viewerError(503, "工作台正在准备连接。", "NOT_READY");
               return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId }));
             } catch (error) {
               if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))
                 return viewerError(401, "工作台访问已失效。");
-              return viewerError(503, "连接检查暂时不可用。");
+              return viewerError(503, "连接检查暂时不可用。", "WORKBENCH_LOOKUP_FAILED");
             }
           }
-          const isPlugin = url.pathname.startsWith(pluginBrowserPath + "/") && !!options.plugins;
+          const isExport = url.pathname === appExportBrowserPath || url.pathname.startsWith(appExportBrowserPath + "/");
+          const pluginHandler = isExport ? options.plugins?.exports :
+            url.pathname.startsWith(pluginBrowserPath + "/") ? options.plugins?.browser : undefined;
           const isViewer = url.pathname.startsWith(dshResourceViewerPath + "/") && !!options.viewer;
           const isRestart = url.pathname === dshWorkbenchRestartPath;
           const isUpdate = url.pathname === dshWorkbenchUpdatePath;
           const isAppearance = url.pathname === dshWorkbenchAppearancePath;
-          if (!isPlugin && !isViewer && !isRestart && !isUpdate && !isAppearance) return viewerError(404, "找不到工作台接口。");
+          if (!pluginHandler && !isViewer && !isRestart && !isUpdate && !isAppearance) return viewerError(404, "找不到工作台接口。");
           if (isAppearance && request.method !== "GET") return viewerError(405, "外观请求方法无效。");
           if (isRestart && request.method !== "POST") return viewerError(405, "重启 DSH 需要 POST 请求。");
           if (isUpdate && request.method !== "GET" && request.method !== "POST")
@@ -480,9 +532,10 @@ export function createWorkbench(options: {
             const binding = { userId: context.actor.userId, workspaceId: context.workspaceId, ...context.scope, instanceId: context.target.instanceId };
             // A second handoff can replace the cookie under an already open tab. Reject its old view before dispatch.
             const scopeTag = pluginBinding(binding);
-            const bindingHeader = isPlugin ? pluginBrowserBindingHeader : dshResourceBindingHeader;
-            const expected = request.headers.get(bindingHeader);
-            if ((expected !== null || isRestart || isUpdate || isViewer && request.method !== "GET") && expected !== scopeTag)
+            const bindingHeader = pluginHandler ? pluginBrowserBindingHeader : dshResourceBindingHeader;
+            // Native browser downloads cannot attach a custom header. The digest only pins the session, it never grants access.
+            const expected = request.headers.get(bindingHeader) ?? (exportDownload ? url.searchParams.get("binding") : null);
+            if ((expected !== null || isExport && (exportDownload || request.method !== "GET") || isRestart || isUpdate || isViewer && request.method !== "GET") && expected !== scopeTag)
               return viewerError(401, "工作台身份已变化，请重新打开页面。");
             if (isUpdate || isRestart) {
               if (isRestart) server.timeout(request, 60);
@@ -504,8 +557,9 @@ export function createWorkbench(options: {
               return response;
             }
             const response = isAppearance ? Response.json(parseBrand(await options.appearance?.())) :
-              isPlugin ? await options.plugins!.browser(request, {
+              pluginHandler ? await pluginHandler(request, {
               identity: binding,
+              workspaceKind: "localBinding" in context.target ? "local" : "cloud",
               verify: connection => verifyBinding(binding, () => pool.read(key, hostLabel), connection),
               issueProof: uploadId => pool.issueProof(key, hostLabel, uploadId),
               releaseProof: proofId => pool.releaseProof(key, proofId),
@@ -525,7 +579,7 @@ export function createWorkbench(options: {
           } catch (error) {
             if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))
               return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
-            return viewerError(503, isRestart ? "暂时无法核实工作台状态，请稍后重新进入工作台。" : "资源查询暂时不可用，请稍后重试。");
+            return viewerError(503, isRestart ? "暂时无法核实工作台状态，请稍后重新进入工作台。" : "资源查询暂时不可用，请稍后重试。", "WORKBENCH_LOOKUP_FAILED");
           }
         }
         if (url.searchParams.has("token") || isLocal && !localPathAllowed(url.pathname))
@@ -540,11 +594,14 @@ export function createWorkbench(options: {
           if (request.method === "POST" && pluginRpc) {
             if (!options.plugins || origin !== external(hostLabel).origin)
               return viewerError(403, "无效的工作台来源。");
-            const envelope = await readPluginEnvelope(request);
+            const envelope = await readPluginEnvelope(request, exportRpc ? 64 * 1024 : undefined);
             if (envelope instanceof Response) return envelope;
             pluginRpcBinding = { userId: context.actor.userId, workspaceId: context.workspaceId, ...context.scope, instanceId: target.instanceId };
             if (envelope.binding !== pluginBinding(pluginRpcBinding))
               return viewerError(401, "工作台身份已变化，请重新打开插件页。");
+            if (exportRpc && !await options.plugins.canExport?.(pluginRpcBinding))
+              return new Response(null, { status: 403 });
+            if (exportRpc) server.timeout(request, 180);
             pluginRpcBody = envelope.body;
           }
           const upgrading = request.headers.get("upgrade")?.toLowerCase() === "websocket";
@@ -760,14 +817,72 @@ function waitForOpen(socket: WebSocket) {
   });
 }
 
-function handoffPage(returnTo: string | null, english: boolean) {
+// Keep the plain-text exchange protocol. Only the browser selects the displayed message.
+function handoffError(status: number, code: string, message: string) {
+  return new Response(message, { status, headers: { "X-Mothership-Error-Code": code, "Cache-Control": "no-store" } });
+}
+
+// A separate name per launch avoids races between concurrent tabs on the same workspace.
+const handoffCookie = (selector: string) => "mothership-handoff-" + selector;
+function handoffCookieHeader(selector: string, proof: string, secure: boolean) {
+  return `${handoffCookie(selector)}=${proof}; HttpOnly; SameSite=Strict; Path=/_handoff; Max-Age=${proof ? 60 : 0}${secure ? "; Secure" : ""}`;
+}
+
+function handoffPage(returnTo: string | null,
+  result: { selector: string; proof: string } | "WORKBENCH_HANDOFF_REQUIRED" | "WORKBENCH_HANDOFF_EXPIRED", secure: boolean) {
+  const errorCode = typeof result === "string" ? result : null;
   const destination = JSON.stringify(workbenchReturnPath(returnTo)).replace(/</g, "\\u003c");
-  return new Response(`<!doctype html><html lang="${english ? "en" : "zh-CN"}"><meta charset="utf-8"><title>${english ? "Open workspace" : "进入工作台"}</title><p id="state">${english ? "Connecting to workspace…" : "正在连接工作台…"}</p>
-<script>const ticket=location.hash.slice(1);const destination=${destination}; history.replaceState(null,"",location.pathname);
-(async()=>{const response=await fetch("/_handoff",{method:"POST",body:ticket});
-if(response.ok){try{sessionStorage.setItem("mothership:handoff-language","${english ? "en" : "zh"}");sessionStorage.setItem(${JSON.stringify(dshWorkbenchContextKey)},response.headers.get("X-Mothership-Workbench-Context")||"null")}catch{}location.replace(destination)} else state.textContent="${english ? "Sign-in link expired. Try again from Mothership." : "登录链接已过期，请返回 Mothership 重试。"}"})()
-.catch(()=>{state.textContent="${english ? "Connection failed. Try again from Mothership." : "无法连接工作台，请返回 Mothership 重试。"}"});</script>`, {
-    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+  return new Response(`<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title></title><p id="state" role="status"></p>
+<script>
+const selector = ${JSON.stringify(typeof result === "string" ? "" : result.selector)};
+const lang = new URLSearchParams(location.search).get("lang") === "en" ? "en" : "zh";
+history.replaceState(null, "", location.pathname);
+const messages = {
+  en: {
+    title: "Open workspace", connecting: "Connecting to workspace…",
+    WORKBENCH_HANDOFF_REQUIRED: "You can’t sign in with this link. Open DSH from My workspace in Mothership.",
+    WORKBENCH_HANDOFF_EXPIRED: "This request is no longer valid. Reopen DSH from My workspace in Mothership.",
+    NOT_READY: "Workspace is not ready. Try again from Mothership shortly.",
+    WORKBENCH_LOOKUP_FAILED: "Could not check workspace status. Try again from Mothership shortly.",
+    WORKBENCH_PENDING_LIMIT: "Too many workspace connections. Try again from Mothership later.",
+    failed: "Connection failed. Try again from Mothership."
+  },
+  zh: {
+    title: "进入工作台", connecting: "正在连接工作台…",
+    WORKBENCH_HANDOFF_REQUIRED: "无法通过此链接登录。请在 Mothership 的「我的工作台」中打开 DSH。",
+    WORKBENCH_HANDOFF_EXPIRED: "本次打开请求已失效。请在 Mothership 的「我的工作台」中重新打开 DSH。",
+    NOT_READY: "工作台尚未就绪，请稍后返回 Mothership 重试。",
+    WORKBENCH_LOOKUP_FAILED: "暂时无法查询工作台状态，请稍后返回 Mothership 重试。",
+    WORKBENCH_PENDING_LIMIT: "工作台连接数已达上限，请稍后返回 Mothership 重试。",
+    failed: "无法连接工作台，请返回 Mothership 重试。"
+  }
+}[lang];
+document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+document.title = messages.title;
+const state = document.getElementById("state");
+state.textContent = messages.connecting;
+(async () => {
+  const errorCode = ${JSON.stringify(errorCode)};
+  if (errorCode) { state.textContent = messages[errorCode]; return; }
+  const response = await fetch("/_handoff", { method: "POST", body: selector, redirect: "error" });
+  if (!response.ok) {
+    const code = response.headers.get("X-Mothership-Error-Code");
+    state.textContent = code === "INVALID_REQUEST" ? messages.WORKBENCH_HANDOFF_EXPIRED :
+      Object.hasOwn(messages, code) ? messages[code] : messages.failed;
+    return;
+  }
+  try {
+    sessionStorage.setItem("mothership:handoff-language", lang);
+    sessionStorage.setItem(${JSON.stringify(dshWorkbenchContextKey)}, response.headers.get("X-Mothership-Workbench-Context") || "null");
+  } catch {}
+  location.replace(${destination});
+})().catch(() => { state.textContent = messages.failed; });
+</script>`, {
+    status: errorCode ? 401 : 200,
+    headers: { ...(typeof result === "string" ? { "X-Mothership-Error-Code": result }
+      : { "Set-Cookie": handoffCookieHeader(result.selector, result.proof, secure) }),
+      "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
       "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" },
   });
 }

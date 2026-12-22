@@ -21,3 +21,23 @@ export function apiError(body, response) {
     return null;
   return error;
 }
+
+/** Only platform-generated UUIDs are safe to show. Operation IDs never double as HTTP traces. */
+export function requestTrace(value) {
+  return typeof value === "string" && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value) ? value : undefined;
+}
+
+/** Project the gateway failure before retaining it in a view. Status remains authoritative for access and retries. */
+export async function gatewayFailure(response) {
+  const { status } = response;
+  // Never let a stalled error body turn a known denial into a transport timeout.
+  if (status === 401 || status === 403) {
+    void response.body?.cancel().catch(() => {});
+    return { status };
+  }
+  const body = await response.json().catch(() => null);
+  const error = apiError(body, response);
+  if (!error) return { status };
+  const requestId = requestTrace(body.requestId);
+  return { status, ...(status !== 500 && { code: error.code }), ...(requestId && { requestId }) };
+}

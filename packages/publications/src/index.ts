@@ -26,3 +26,4 @@ export function systemPublicationRoutes<Schema extends TSchema, Definition = Sta
   const store = createSystemPublications<Static<Schema>, Definition>(options);
   return { plugin: createSystemPublicationRoutes<Schema, Definition>({ ...options, store }), store };
 }
+export { publicationErrorCodes } from "./types";

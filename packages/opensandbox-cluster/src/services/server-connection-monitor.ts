@@ -1,7 +1,6 @@
 import type { ClusterDatabase } from "../db/client";
 import { opensandboxServer } from "../db/schema";
 import { createLogger } from "../logging/logger";
-import { redactLogValue } from "../logging/redact";
 import { TunnelConnectionRepository } from "../repositories/tunnel-connection-repository";
 import type { SecretBox } from "../security/secret-box";
 import type { ClusterConfig } from "../types";
@@ -27,8 +26,8 @@ export class ServerConnectionMonitor {
     this.staleTimer = setInterval(() => this.sweepStale(), Math.min(this.config.frpConnectionStaleMs, 10000));
     this.healthTimer = setInterval(
       () =>
-        void this.checkConnected().catch((error: unknown) => {
-          logger.error("connected node health checks failed", error);
+        void this.checkConnected().catch(() => {
+          logger.error("connected node health checks failed");
         }),
       this.config.frpHealthIntervalMs,
     );
@@ -92,12 +91,11 @@ export class ServerConnectionMonitor {
         response.ok ? undefined : `HTTP ${response.status}`,
       );
       return health;
-    } catch (error) {
+    } catch {
       logger.error("tunnel node health check failed", {
         serverId,
-        error: redactLogValue(error, [this.config.frpToken, this.config.clusterServiceApiKey]),
       });
-      const message = error instanceof Error ? error.message.slice(0, 256) : "health check failed";
+      const message = "health check failed";
       this.connections.updateHealth(serverId, connection.frpRunId, "unhealthy", now, message);
       return "unhealthy";
     }

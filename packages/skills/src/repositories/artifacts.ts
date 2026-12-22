@@ -12,7 +12,7 @@ type Preview = SkillInspection & { actorId: string; expiresAt: number };
 const absent = (error: unknown) => !!error && typeof error === "object" && "code" in error && error.code === "ENOENT";
 
 function checkedKey(value: string, pattern: RegExp) {
-  if (!pattern.test(value)) throw new PublicationError(422, "制品引用无效");
+  if (!pattern.test(value)) throw new PublicationError(422, "制品引用无效", "SKILL_ARTIFACT_INVALID");
   return value;
 }
 
@@ -72,7 +72,7 @@ export function createSkillArtifacts(directory: string) {
       await writeFile(join(preview(inspection.uploadId), "inspection.json"), JSON.stringify(record), { mode: 0o600, flag: "wx" });
     },
     async loadPreview(id: string, actorId: string) {
-      const missing = new PublicationError(404, "上传检查不存在或已过期，请重新上传");
+      const missing = new PublicationError(404, "上传检查不存在或已过期，请重新上传", "SKILL_PREVIEW_EXPIRED");
       let record: Preview;
       try { record = JSON.parse(await readFile(join(preview(id), "inspection.json"), "utf8")) as Preview; }
       catch (error) { if (absent(error)) throw missing; throw error; }
@@ -92,7 +92,7 @@ export function createSkillArtifacts(directory: string) {
     },
     /** Reads a regular file and verifies its size and digest before returning any bytes. */
     async read(manifest: SkillManifest, entry: SkillFile) {
-      const unavailable = () => new PublicationError(503, "Skill 制品不可用或校验失败：" + entry.path);
+      const unavailable = () => new PublicationError(503, "Skill 制品不可用或校验失败", "SKILL_ARTIFACT_UNAVAILABLE");
       try {
         const dir = artifact(manifest.digest);
         if (!(await lstat(dir)).isDirectory()) throw unavailable();

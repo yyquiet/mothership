@@ -53,7 +53,7 @@ test("HTTP authentication rejection records a reachable endpoint and hides the u
   try {
     await expect(connectMcp({ transport: "http", url: server.url.href, headers: {} },
       {} as ReturnType<typeof createMcpSandboxLeases>, new AbortController().signal, stage => phases.push(stage)))
-      .rejects.toMatchObject({ stage: "initialize", message: "上游拒绝认证，请核对服务凭据与访问权限。" });
+      .rejects.toMatchObject({ stage: "initialize", code: "MCP_TEST_AUTH_FAILED", params: { upstreamStatus: 401 }, message: "上游拒绝认证，请核对服务凭据与访问权限。" });
     expect(phases).toEqual(["connection"]);
   } finally { await server.stop(true); }
 });

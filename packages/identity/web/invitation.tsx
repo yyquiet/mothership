@@ -1,9 +1,10 @@
+import { invitationAcceptanceAdvice, invitationUnavailable } from "./invitation-failure";
 import { roleDisplayName } from "./user-management-types";
-import { MessageError, errorMessage, translatedText, useT } from "@mothership/ui/i18n";
+import { MessageError, translatedText, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Form, Input, Spin, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Brand, useBrand, type BrowserApi } from "@mothership/ui";
+import { Brand, FailureText, LanguageSwitcher, useBrand, type BrowserApi } from "@mothership/ui";
 
 type Api = BrowserApi;
 type Actor = { userId: string; email: string };
@@ -32,6 +33,9 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
   }, retry: false });
   const preview = useQuery({
     queryKey: ["invitation-preview", token], enabled: !!token && !accepted, retry: false,
+    // Keep terminal failures and legacy denials stable until an explicit refresh.
+    refetchOnWindowFocus: (query): boolean => !invitationUnavailable(query.state.error) && !invitationUnavailable(join.error) &&
+      !(join.error && invitationAcceptanceAdvice(join.error)),
     queryFn: () => api<InvitationPreview>("/api/invitations/preview", "POST", { token }),
   });
   const info = preview.data;
@@ -65,18 +69,22 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
     ? `/api/account-sessions/${invitedAccount.id}/activate` : "/api/account-sessions/deactivate"),
     onSettled: async () => { await Promise.all([client.invalidateQueries({ queryKey: ["me"] }), client.invalidateQueries({ queryKey: ["account-sessions"] })]); },
   });
-  const issue = join.error && "status" in join.error && join.error.status === 401
-    ? t("identity.incorrectPasswordTryAgain") : errorMessage(join.error);
+  const unavailable = invitationUnavailable(join.error) ? join.error : preview.error;
+  const advice = join.error && invitationAcceptanceAdvice(join.error);
+  const issue = join.error && ("status" in join.error && join.error.status === 401 && !("code" in join.error && join.error.code === "UNAUTHENTICATED")
+    ? t("identity.incorrectPasswordTryAgain") : <FailureText failure={join.error} summary={advice ? t(advice) : undefined}/>);
 
   let content;
   if (accepted) content = <Alert type="success" title={accepted === "created"
     ? organization ? t("identity.accountCreatedAndOrganizationJoined") : t("identity.accountCreated") : organization ? t("identity.organizationJoined") : t("identity.accountRegistered")}
     description={accepted === "created" ? t(organization ? "identity.signInAfterRegistration" : "identity.signInWithoutOrganization") : undefined}
     action={<Button href="/">{accepted === "created" ? t("identity.goToSignIn") : t("identity.enterPlatform")}</Button>}/>;
-  else if (!token || preview.error) content = <Alert type="warning" title={t("identity.invitationUnavailable")}
-    description={errorMessage(preview.error) ?? t("identity.invalidInvitationLinkContactYourOrganization")} action={<Button href="/">{t("identity.goToSignIn")}</Button>}/>;
+  else if (!token || unavailable) content = <Alert type="warning" role="alert" title={t("identity.invitationUnavailable")}
+    description={<>{unavailable ? <FailureText failure={unavailable}/> : t("identity.invalidInvitationLinkContactYourOrganization")}
+      <Button block style={{ marginTop: 16 }} href="/">{actor.data ? t("identity.goToPlatform") : t("identity.goToSignIn")}</Button>
+    </>}/>;
   else if (preview.isPending || actor.isPending) content = <Spin aria-label={t("identity.loadingInvitation")}/>;
-  else if (actor.error) content = <Alert type="error" title={t("identity.couldNotVerifySignInStatus")} description={errorMessage(actor.error)}
+  else if (actor.error) content = <Alert type="error" title={t("identity.couldNotVerifySignInStatus")} description={<FailureText failure={actor.error}/>}
     action={<Button onClick={() => void actor.refetch()}>{t("common.retry")}</Button>}/>;
   else if (info) content = <>
     <Typography.Title level={4} style={{ overflowWrap: "anywhere" }}>{organization ? t("identity.join", { name: organization.name }) : t("identity.createAAccount", { name: brand.name })}</Typography.Title>
@@ -86,8 +94,8 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
     {!matchingAccount && (actor.data || invitedAccount) ? <>
       <Alert type="info" title={actor.data ? t("identity.signedInAccountDiffersFromThe") : t("identity.invitedAccountAlreadySignedIn")}
         description={t("identity.yourExistingAccountStaysSignedIn", { value: actor.data ? t("identity.currentAccount", { email: actor.data.email }) : "" })}/>
-      {chooseAccount.error && <Alert type="error" role="alert" title={errorMessage(chooseAccount.error)}/>}
-      {accounts.error && <Alert type="error" title={errorMessage(accounts.error)} action={<Button onClick={() => void accounts.refetch()}>{t("common.retry")}</Button>}/>}
+      {chooseAccount.error && <Alert type="error" role="alert" title={<FailureText failure={chooseAccount.error}/>}/>}
+      {accounts.error && <Alert type="error" title={<FailureText failure={accounts.error}/>} action={<Button onClick={() => void accounts.refetch()}>{t("common.retry")}</Button>}/>}
       <Button block onClick={() => chooseAccount.mutate()} loading={chooseAccount.isPending} disabled={accounts.isPending || accounts.isError}>
         {invitedAccount ? t("identity.switchToInvitedAccount") : t("identity.continueWithInvitedEmail")}
       </Button>
@@ -120,7 +128,8 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
     </Form>}
   </>;
   return <main className="auth-page"><header className="auth-brand"><Brand/></header>
-    <Card className="auth" title={info ? organization ? t("identity.acceptOrganizationInvitation") : t("identity.acceptRegistrationInvitation") : t("identity.acceptInvitation")}>{content}</Card>
+    <div style={{ marginTop: 16 }}><LanguageSwitcher/></div>
+    <Card className="auth" title={info && !unavailable ? organization ? t("identity.acceptOrganizationInvitation") : t("identity.acceptRegistrationInvitation") : t("identity.acceptInvitation")}>{content}</Card>
   </main>;
 }
 

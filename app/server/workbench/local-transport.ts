@@ -248,7 +248,7 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
         state.active = active;
         peer.send(JSON.stringify({ v: 1, type: "welcome", connectionId: active.connectionId,
           workbenchId: active.workspaceId, bindingGeneration: active.bindingGeneration, heartbeatSeconds: 15,
-          ...(options.direct ? { directApi: 1 } : {}) }));
+          ...(options.direct ? { directApi: 2 } : {}) }));
       }).catch(() => { if (stillOpen()) socket.close(1011); });
     },
     message(socket: DeviceSocket & { data: DeviceSocketState }, frame: Frame) {
@@ -276,7 +276,7 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
             socket.close(1008);
             return;
           }
-          const direct = options.direct && input.directApi === 1 ? { port, unavailable: input.directUnavailable === true } : undefined;
+          const direct = options.direct && input.directApi === 2 ? { port, unavailable: input.directUnavailable === true } : undefined;
           task = () => options.connections.heartbeat!(active, dshState, input.runtimeApi === 1 ? 1 : undefined,
             input.runtimeSigned === undefined ? undefined : input.runtimeSigned === true, direct);
         } else if (input.type === "direct" && options.direct && typeof input.nonce === "string" && uuid.test(input.nonce) &&

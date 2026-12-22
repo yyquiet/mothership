@@ -25,7 +25,7 @@ test("cloud updates are pinned to the current release and can recover without a 
     return new Response(null, { status: 503 });
   } });
   try {
-    const workbench = createWorkbench({
+    const workbench = createWorkbench({ platformOrigin: new URL("https://console.example.test"),
       identity: { actor: async headers => headers.get("cookie") === "session=owner" ?
         { userId: "owner", name: "Owner", email: "owner@example.test", platformAdmin: true } : null },
       workspaces: {

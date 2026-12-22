@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { resolve } from "node:path";
+import { unpack } from "@mothership/console-sdk";
+import { buildExtension } from "@mothership/console-sdk/build";
 import { success, failure } from "./api-fixture.ts";
 
 const run = promisify(execFile);
@@ -11,27 +13,37 @@ const evaluate = async code => JSON.parse((await browser("--json", "eval", code)
 const wait = code => browser("wait", "--fn", code);
 const waitText = text => browser("wait", "--text", text);
 const viewport = width => browser("set", "viewport", String(width), "844");
+const switchLanguage = language => browser("eval", `localStorage.setItem("mothership:language", "${language}");
+  window.dispatchEvent(new StorageEvent("storage", { key: "mothership:language", newValue: "${language}" }))`);
 const fits = async () => assert(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "page overflows viewport");
 // 入场准备帧已有完整尺寸但动画尚未开始，不能只看文字或 getAnimations()。
 async function clickAction(title) {
   const selector = `.ant-dropdown:not(.ant-dropdown-hidden):not(.ant-slide-up):not(.ant-slide-down) .extension-action-label[title="${title}"]`;
-  await browser("wait", selector);
+  await browser("tab", "t1");
+  await wait(`(() => {
+    const target = document.querySelector(${JSON.stringify(selector)});
+    if (!target) return false;
+    const { x, y, width, height } = target.getBoundingClientRect();
+    return target.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })()`);
   await browser("click", selector);
 }
 const actor = { userId: crypto.randomUUID(), email: "admin@sample.test", name: "测试账号", platformRoles: [],
   permissions: { "extension.read": "all", "extension.manage": "all", "extensionResource.read": "all" } };
-const navigation = await Bun.file("examples/console-extensions/navigation/manifest.json").json();
+const example = async key => unpack(await buildExtension("examples/console-extensions/" + key)).manifest;
+const navigation = await example("navigation");
 const shortcuts = { ...navigation, id: "tools", generation: "two", digest: "tools", operations: [],
   pages: navigation.pages.filter(page => page.access === "authenticated") };
 const library = { id: "library", name: "测试知识库", upstreamStatus: "ready", enabled: true,
   organizationIds: [], userIds: [], versions: [], source: null };
-const langfuse = { ...await Bun.file("examples/console-extensions/langfuse/manifest.json").json(),
+const langfuse = { ...await example("langfuse"),
   id: "langfuse", generation: "one", digest: "legacy" };
 // 故意与旧包同键，验证跨包排序、同名页面隔离和挂载上下文。
 const inspector = { id: "inspector", key: "inspector", generation: "one", digest: "new", operations: [],
   pages: [{ key: "observability", title: "独立页面" }],
   slots: [{ at: "knowledge.detail.tabs", key: "observability", title: "诊断", icon: "ReadOutlined", order: 0 }] };
-const item = { id: "install", generation: "one", key: "acme", digest: "sha", slots: [], operations: [{ key: "progress", method: "POST", stream: true }],
+const item = { id: "install", generation: "one", key: "acme", digest: "sha", slots: [], configScopes: ["platform"],
+  operations: [{ key: "progress", method: "POST", stream: true }, { key: "status", method: "GET" }, { key: "reset", method: "PUT" }],
   groups: [{ key: "observability", title: "可观测性", order: 300, icon: "LineChartOutlined" }],
   pages: [{ key: "settings", title: "日志查询", group: "observability" },
     { key: "audit", title: "审计日志", group: null }, { key: "custom", title: "替换页", resourceType: "acme.report" }] };
@@ -40,7 +52,14 @@ const report = { key: "report", title: "报表模板", installationId: item.id, 
 const draft = { ...report, key: "draft", type: "acme.draft", title: "工作模板", pageKey: undefined };
 let catalog = [item], types = [report, draft], fail = false, catalogDelay = 0;
 const requests = [];
+const saves = [];
+const note = "a".repeat(8180);
 let restarts = 0, unavailableUntil = 0, interruptedReads = 0;
+let restartMode = "automatic", recoveryReads = 0;
+let worker = "running";
+let runtimeCleanup, stopped = false, cleanupAttempts = 0;
+let removable;
+let retries = 0;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
   requests.push(path);
@@ -67,13 +86,42 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   }`, { headers: { "Content-Type": "text/javascript" } });
   if (path === "/api/console-extensions/restart") {
     restarts++;
+    recoveryReads = 2;
     unavailableUntil = Date.now() + 1500;
     return success({});
   }
-  if (path === "/api/console-extensions") return success({
-    items: [], builtins: [], storage: true, safe: false, sdkVersion: "1.1.0",
-    restart: { pending: false, mode: "automatic", bootId: String(restarts), snapshot: "test" },
-  });
+  if (path === "/api/console-extensions/install/worker-retries" && request.method === "POST") {
+    const { generation } = await request.json();
+    if (generation !== item.generation) return failure(409, "CONFLICT", "运行代次已变化");
+    if (++retries === 1) return failure(503, "EXTENSION_WORKER_UNAVAILABLE", "扩展进程不可用");
+    worker = "running";
+    return success({ id: item.id, generation });
+  }
+  if (path === "/api/console-extensions/install/cleanup-retries" && request.method === "POST") {
+    assert.equal((await request.json()).revision, 1);
+    if (++cleanupAttempts === 1) return failure(409, "EXTENSION_STATE_CHANGED", "Cleanup state changed. Refresh and retry.");
+    runtimeCleanup = undefined;
+    return success({ id: item.id, revision: 1, pending: false });
+  }
+  if (path === "/api/console-extensions/demo/uninstall" && request.method === "POST") {
+    assert.equal((await request.json()).revision, removable.revision);
+    const cleanupPending = removable.key === "demo-pending" && !removable.uninstalled;
+    Object.assign(removable, { revision: removable.revision + 1, uninstalled: true, cleanupPending });
+    return success({ id: removable.id, revision: removable.revision, cleanupPending,
+      code: cleanupPending ? "EXTENSION_CLEANUP_FAILED" : undefined });
+  }
+  if (path === "/api/console-extensions") {
+    const health = recoveryReads > 0 ? "recovering" : worker;
+    if (recoveryReads > 0) recoveryReads--;
+    return success({
+      items: removable ? [removable] : [{ id: item.id, key: item.key, generation: stopped ? null : item.generation, runtimeCleanup,
+        worker: stopped ? undefined : health, desired: stopped ? null : item.digest, running: item.digest,
+        revision: 1, configRevision: 0, failure: null, uninstalled: false, cleanupPending: false, bindings: 0,
+        history: [{ manifest: navigation, digest: item.digest, available: true }] }],
+      builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
+      restart: { pending: false, mode: restartMode, bootId: String(restarts), snapshot: "test" },
+    });
+  }
   if (path === "/api/console-extensions/appearance") return success(null);
   if (path === "/api/console-extensions/catalog") {
     const result = success(catalog);
@@ -88,6 +136,19 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     { headers: { "Content-Type": "text/javascript" } });
   if (path === "/api/v1/extensions/install/assets/next") return new Response('export function register() { return { pages: { custom: () => "升级后的报表" } } }',
     { headers: { "Content-Type": "text/javascript" } });
+  if (path === "/api/v1/extensions/install/configurations/platform") {
+    if (request.method === "PUT") {
+      saves.push(await request.json());
+      if (saves.length === 1)
+        return failure(422, "EXTENSION_CONFIG_INVALID", "Invalid settings", { params: { location: "config.data" } });
+      return success({ revision: 8 });
+    }
+    return success({ fields: { data: { type: "json", title: "参数", apply: "immediate", scope: "platform" } },
+      values: { data: { note } }, revision: 7, configured: ["data"], pending: [] });
+  }
+  if (path === "/api/v1/extensions/install/operations/status" && request.method === "GET" && !request.body) return success({ ready: true });
+  if (path === "/api/v1/extensions/install/operations/reset" && request.method === "PUT" && (await request.text()) === "{}")
+    return success({ reset: true });
   if (path === "/api/v1/extensions/install/operations/progress/stream") {
     if (request.method !== "POST" || request.headers.get("X-Mothership-Generation") !== "one" || (await request.json()).query !== "日志")
       return failure(409, "CONFLICT", "流式操作上下文不匹配");
@@ -98,6 +159,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     function Settings() {
       const [result, set] = React.useState("日志内容");
       return React.createElement("button", { onClick: async () => {
+        if (!(await api.call("status", {})).ready || !(await api.call("reset")).reset) return;
         for await (const part of api.stream("progress", {query:"日志"})) set(old => old + part.text);
         set(old => old + "，已完成");
       } }, result);
@@ -113,11 +175,90 @@ const selected = title => wait(`document.querySelector(".shell-sidebar .ant-menu
 const clickPage = (title, scope = ".shell-sidebar") => browser("click", `${scope} .sidebar-navigation [title="${title}"]`);
 try {
   await browser("set", "media", "light", "reduced-motion");
+  actor.permissions["extension.uninstall"] = "all";
+  for (const [width, key] of [[1440, "demo-ok"], [390, "demo-ok"], [390, "demo-pending"]]) {
+    removable = { id: "demo", key, revision: 1, configRevision: 0, generation: null, running: null, desired: null,
+      uninstalled: false, cleanupPending: false, bindings: 0, history: [{ manifest: navigation, digest: "demo", available: true }] };
+    await viewport(width);
+    await open("/console-extensions");
+    await waitText(key);
+    await browser("fill", ".console-ext-search input", "demo");
+    const before = await evaluate("location.href");
+    await browser("click", ".console-ext-ops .ant-btn-dangerous");
+    await waitText("卸载并保留数据");
+    await switchLanguage("en-US");
+    await waitText("Uninstall and keep data");
+    await fits();
+    await switchLanguage("zh-CN");
+    await waitText("卸载并保留数据");
+    await wait("!document.getAnimations().some(a => a.playState === 'running')");
+    await browser("click", ".ant-modal-footer .ant-btn-primary");
+    await wait("!document.querySelector('.ant-modal-mask')");
+    assert.equal(removable.revision, 2);
+    await waitText("没有匹配的扩展");
+    assert.equal(await evaluate("location.href"), before);
+    assert.equal(await evaluate("document.querySelector('.console-ext-search input').value"), "demo");
+    const pending = key === "demo-pending";
+    await waitText(pending ? "请在「已卸载」中重试清理" : "可在「已卸载」中查看详情");
+    await switchLanguage("en-US");
+    await waitText(pending ? "Retry cleanup under “Uninstalled”" : "See “Uninstalled” for details");
+    await fits();
+    await switchLanguage("zh-CN");
+    await waitText("没有匹配的扩展");
+    assert.equal(removable.revision, 2);
+    if (pending) {
+      await browser("click", ".console-ext-toolbar .ant-select");
+      await browser("click", '.ant-select-item-option[title="已卸载"]');
+      await browser("find", "text", "重试清理", "click", "--exact");
+      await waitText("重试清理 demo-pending");
+      await browser("click", ".ant-modal-footer .ant-btn-primary");
+      await waitText("重新安装");
+      await waitText("安装包已清理");
+      assert.equal(await evaluate("location.search"), "?status=removed");
+    }
+    await fits();
+  }
+  removable = undefined;
+  delete actor.permissions["extension.uninstall"];
   await open("/extensions/install/settings");
   await viewport(1440);
   await waitText("日志内容");
   await browser("find", "text", "日志内容", "click", "--exact");
   await waitText("日志内容查询成功，已完成");
+  const openSettings = async () => {
+    await browser("find", "text", "平台设置", "click", "--exact");
+    await browser("wait", ".ant-drawer textarea");
+    await wait(`document.querySelector('.ant-drawer .ant-btn-primary')?.getBoundingClientRect().right <= innerWidth &&
+      !document.querySelector('.ant-drawer-content-wrapper[class*=motion]')`);
+  };
+  const saveSettings = () => browser("click", ".ant-drawer .ant-btn-primary");
+  await openSettings();
+  await saveSettings();
+  await wait("!document.querySelector('.ant-drawer-mask')");
+  assert.equal(saves.length, 0, "未修改的表单不能推进修订");
+  await openSettings();
+  await browser("fill", ".ant-drawer textarea", JSON.stringify({ note: note + "xx" }, null, 2));
+  await saveSettings();
+  await waitText("去除格式化空白后的 JSON 不能超过 8192 个字符。");
+  assert.equal(saves.length, 0);
+  await browser("fill", ".ant-drawer textarea", JSON.stringify({ note: note + "x" }, null, 2));
+  await saveSettings();
+  await waitText("配置字段无效");
+  await waitText("config.data");
+  await viewport(375);
+  for (const [language, text] of [["en-US", "Invalid configuration field"], ["zh-CN", "配置字段无效"]]) {
+    await switchLanguage(language);
+    await waitText(text);
+    await waitText("config.data");
+    await fits();
+    assert.equal(await evaluate("location.pathname"), "/extensions/install/settings");
+    assert.equal(await evaluate("JSON.parse(document.querySelector('.ant-drawer textarea').value).note"), note + "x");
+    assert.equal(saves.length, 1, "切换语言不应重复提交配置");
+  }
+  await viewport(1440);
+  await saveSettings();
+  await wait("!document.querySelector('.ant-drawer-mask')");
+  assert.deepEqual(saves, Array(2).fill({ revision: 7, values: { data: { note: note + "x" } } }));
   await selected("日志查询");
   assert(!(await evaluate("document.querySelector('.sidebar-navigation').innerText")).match(/扩展资源|替换页/));
   await fits();
@@ -148,6 +289,8 @@ try {
   await browser("wait", "#console-sidebar-expand");
   await browser("click", "#console-sidebar-expand");
   await browser("wait", ".mobile-navigation .sidebar-navigation");
+  await browser("tab", "t1");
+  await browser("scrollintoview", '.mobile-navigation .sidebar-navigation [title="审计日志"]');
   await wait(`document.querySelector('.mobile-navigation .sidebar-navigation [title="审计日志"]')?.getBoundingClientRect().left >= 0`);
   await clickPage("审计日志", ".mobile-navigation");
   await waitText("审计内容");
@@ -217,8 +360,32 @@ try {
   await browser("find", "text", "放弃修改并离开", "click", "--exact");
   await wait('location.pathname === "/workbench"');
   actor.permissions["extension.manage"] = "all";
-  actor.permissions["extension.restart"] = "all";
   await open("/console-extensions");
+  await waitText("运行中");
+  // 已打开的管理页要主动发现后台熔断，不能依靠重新导航或手动刷新。
+  worker = "tripped";
+  await waitText("进程异常，已停止重试");
+  assert(!await evaluate("document.body.innerText.includes('重试扩展进程')"));
+  actor.permissions["extension.restart"] = "all";
+  await browser("reload");
+  await waitText("重试扩展进程");
+  await viewport(390);
+  await fits();
+  await browser("find", "text", "重试扩展进程", "click", "--exact");
+  for (const [language, text] of [["zh-CN", "扩展进程不可用"], ["en-US", "Extension process unavailable"], ["zh-CN", "扩展进程不可用"]]) {
+    await switchLanguage(language);
+    await waitText(text);
+    await fits();
+    assert.equal(retries, 1);
+  }
+  await browser("eval", `Array.from(document.querySelectorAll("button")).find(button => button.innerText.replaceAll(" ", "") === "刷新").click()`);
+  await wait("!document.body.innerText.includes('扩展进程不可用')");
+  assert.equal(retries, 1);
+  await browser("find", "text", "重试扩展进程", "click", "--exact");
+  await waitText("运行中");
+  assert.equal(worker, "running");
+  assert.equal(restarts, 0);
+  await viewport(1440);
   await waitText("重启控制台");
   await waitText("企业扩展安装包为 ZIP，最大 64 MiB");
   await browser("find", "text", "重启控制台", "click", "--exact");
@@ -229,6 +396,45 @@ try {
   await waitText("控制台已恢复，已核对全部扩展的运行状态。");
   assert.equal(restarts, 1);
   assert(interruptedReads > 0);
+  restartMode = "manual";
+  await browser("reload");
+  await waitText("查看重启指引");
+  await browser("find", "text", "查看重启指引", "click", "--exact");
+  await waitText("已操作，检查状态");
+  restarts++;
+  recoveryReads = 1;
+  await browser("find", "text", "已操作，检查状态", "click", "--exact");
+  await waitText("正在等待控制台恢复");
+  await waitText("控制台已恢复，已核对全部扩展的运行状态。");
+  assert.equal(restarts, 2);
+  stopped = true;
+  runtimeCleanup = { retries: 3, failure: "schedule", failedAt: Date.now() };
+  delete actor.permissions["extension.restart"];
+  await browser("reload");
+  await waitText("运行资源清理失败");
+  assert(!await evaluate("document.body.innerText.includes('重试清理')"));
+  await browser("find", "text", "查看诊断", "click", "--exact");
+  await waitText("定时任务尚未确认退出");
+  for (const [language, text] of [["en-US", "Task termination is unconfirmed"], ["zh-CN", "定时任务尚未确认退出"]]) {
+    await switchLanguage(language);
+    await waitText(text);
+    assert.equal(cleanupAttempts, 0);
+  }
+  await fits();
+  await browser("press", "Escape");
+  await wait("!document.querySelector('.ant-drawer-mask')");
+  actor.permissions["extension.restart"] = "all";
+  await viewport(390);
+  await browser("reload");
+  await waitText("重试清理");
+  await fits();
+  await browser("find", "text", "重试清理", "click", "--exact");
+  await waitText("扩展状态已变化，请刷新后重试");
+  await fits();
+  await browser("find", "text", "重试清理", "click", "--exact");
+  await waitText("后台已停用，入口待重启移除");
+  assert.equal(cleanupAttempts, 2);
+  assert.equal(restarts, 2);
   actor.permissions = {};
   catalog = [shortcuts];
   await open("/extensions/tools/shortcuts");

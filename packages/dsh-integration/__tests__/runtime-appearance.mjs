@@ -33,6 +33,7 @@ try {
   assert.equal(response.status, 200);
   const html = await response.text();
   assert.equal(html.includes("@mothership/dsh-appearance"), appearance, "the native boot graph follows appearance enablement");
+  assert.equal(html.includes("@mothership/dsh-workbench"), appearance);
   assert.equal(html.includes("--ms-paper"), appearance, "first paint follows appearance enablement");
   assert(!html.includes(key), "relay credentials stay outside browser boot data");
   const boot = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(match => match[1])

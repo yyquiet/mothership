@@ -46,17 +46,26 @@ test("legacy distributions remain unsigned, signing requires a positive safe seq
   const f = await fixture();
   try {
     expect((await f.build("legacy")).manifest.runtime).toBeUndefined();
-    for (const bad of [null, 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) await expect(f.build("bad", bad)).rejects.toThrow();
+    for (const bad of [null, 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(f.build("bad", bad)).rejects.toMatchObject({
+        stderr: "[LAUNCHER_RELEASE_SIGNING_CONFIG_INVALID] Signed runtime releases require an Ed25519 private key file and positive sequence.\n",
+      });
+    }
     for (const name of ["COM1.mjs", "nul", "trailing.", "node_modules"]) {
       await writeFile(join(f.managed, name), "");
-      await expect(f.build("bad", 1)).rejects.toThrow();
+      await expect(f.build("bad", 1)).rejects.toMatchObject({
+        stderr: "[LAUNCHER_RELEASE_MANAGED_TREE_INVALID] Invalid managed runtime tree.\n",
+      });
       await rm(join(f.managed, name));
     }
+    const unsafeEntry = {
+      stderr: "[LAUNCHER_RELEASE_UNSAFE_ENTRY] Signing keys and links cannot be included in a signed release.\n",
+    };
     await link(join(f.root, "signing.pem"), join(f.managed, "private.pem"));
-    await expect(f.build("bad", 1)).rejects.toThrow();
+    await expect(f.build("bad", 1)).rejects.toMatchObject(unsafeEntry);
     await rm(join(f.managed, "private.pem"));
     await symlink(join(f.root, "signing.pem"), join(f.managed, "link"));
-    await expect(f.build("bad", 1)).rejects.toThrow();
+    await expect(f.build("bad", 1)).rejects.toMatchObject(unsafeEntry);
   } finally { await f.close(); }
 }, 20_000);
 

@@ -90,7 +90,9 @@ test("redacts credentials in URL, headers, JSON and error diagnostics", async ()
     expect(text).not.toContain(secret);
   expect(text).toContain("[REDACTED]");
   expect(entries[1].level).toBe("error");
-  expect(entries[1].fields.error).toMatchObject({ type: "Error", stack: expect.any(String) });
+  expect(entries[1].fields.error).toEqual({ type: "request failed" });
+  expect(entries[1].fields.requestId).toBe(response.headers.get("x-request-id"));
+  expect(text).not.toContain("stack");
 });
 // 有界正文与未知长度正文都要限制读取，流式、文件和不支持的媒体类型不能被日志消费。
 test("omits large and streaming responses while preserving the client stream", async () => {

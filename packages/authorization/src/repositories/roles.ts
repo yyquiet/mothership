@@ -1,3 +1,4 @@
+import { AuthorizationError } from "../errors";
 import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { memberRole, permission, role, rolePermission, userRole } from "../../db/schema";
@@ -70,7 +71,7 @@ export function resolveRoles(catalog: readonly RoleDefinition[], keys: readonly 
 
 async function roleId(db: Database, scope: RoleScope, key: string) {
   const [found] = await db.select({ id: role.id }).from(role).where(and(eq(role.key, key), eq(role.scope, scope))).for("share");
-  if (!found) throw new Error("Unknown " + scope + " role: " + key);
+  if (!found) throw new AuthorizationError("AUTHORIZATION_ROLE_UNKNOWN", "Unknown " + scope + " role: " + key);
   return found.id;
 }
 

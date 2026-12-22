@@ -1,8 +1,9 @@
 import { useState } from "react";
 import type { ClusterClient } from "./api/client";
+import { type Failure, failure } from "./api/errors";
 import type { NativeSandbox, Server } from "./api/types";
 import { Button, Details, Feedback } from "./components";
-import { t } from "./i18n";
+import { language, stateLabel, t } from "./i18n";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { useData } from "./use-data";
 
@@ -26,7 +27,7 @@ export function NodeReconciliation({
   const [page, setPage] = useState(1);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Failure>();
   const [message, setMessage] = useState("");
   const [details, setDetails] = useState<NativeSandbox>();
   const path = `/api/v1/servers/${encodeURIComponent(server.id)}/unbound-sandboxes`;
@@ -34,14 +35,14 @@ export function NodeReconciliation({
   const remove = async (item: NativeSandbox) => {
     if (busy || !confirm(t("销毁未绑定沙盒 {{id}}？此操作不可恢复。", { id: item.provider_sandbox_id }))) return;
     setBusy(true);
-    setError("");
+    setError(undefined);
     setMessage("");
     try {
       await client.request(`${path}/${encodeURIComponent(item.provider_sandbox_id)}`, { method: "DELETE" });
-      setMessage(t("沙盒已销毁"));
+      setMessage("沙盒已销毁");
       setVersion((value) => value + 1);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("销毁失败"));
+      setError(failure(cause));
     } finally {
       setBusy(false);
     }
@@ -74,7 +75,7 @@ export function NodeReconciliation({
         <Feedback error={error} />
         {message && (
           <p role="status" className="text-sm text-emerald-700">
-            {message}
+            {t(message)}
           </p>
         )}
         <div className="overflow-x-auto rounded-lg border">
@@ -96,8 +97,8 @@ export function NodeReconciliation({
                     <div className="mt-1 break-all text-xs">{item.image ?? t("未返回镜像")}</div>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
-                    <div>{item.created_at ? new Date(item.created_at).toLocaleString() : "—"}</div>
-                    <div className="mt-1">{item.state ?? "—"}</div>
+                    <div>{item.created_at ? new Date(item.created_at).toLocaleString(language()) : "—"}</div>
+                    <div className="mt-1">{item.state ? stateLabel(item.state) : "—"}</div>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
                     {item.resources ? (

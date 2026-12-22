@@ -2,8 +2,38 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 # Exercise the real bootstrap up to runtime installation, without downloading or starting DSH.
-$source = Get-Content -LiteralPath "$PSScriptRoot\..\..\bootstrap\bootstrap.ps1" -Raw
+$source = Get-Content -LiteralPath "$PSScriptRoot\..\..\bootstrap\bootstrap.ps1" -Encoding UTF8 -Raw
 $bootstrap = [ScriptBlock]::Create($source.Substring(0, $source.IndexOf('$version = ')))
+# Keep the interactive ScriptBlock path used by the console. No native call is needed for invalid input.
+$previousLocale = $env:LC_ALL
+try {
+  foreach ($language in @("zh-CN", "en-US", "fr-FR")) {
+    $env:LC_ALL = $language
+    $message = $null
+    try {
+      & $bootstrap -Action pair -Platform "http://localhost:5173" -Workbench "1d45cc50-4252-4f84-8b89-bdf9c7411ddb" -Code "PRIVATE_SENTINEL"
+    } catch { $message = $_.Exception.Message }
+    $expected = if ($language -eq "en-US") { "Invalid pairing parameters" } else { [string][char]0x914d + [char]0x5bf9 }
+    if (!$message -or !$message.Contains($expected) -or $message.Contains("PRIVATE_SENTINEL")) { throw "Unsafe or untranslated pairing error." }
+  }
+} finally { $env:LC_ALL = $previousLocale }
+
+# Exercise the interactive failure path with a native program that has already reported its error.
+# A second throw would dump the ScriptBlock location and stack into the user's terminal.
+$launch = $source.Substring($source.IndexOf('$previousPath = '))
+$launch = $launch -replace '(?m)^  \$Code \| & \$runtimePath .*$', '  & $env:ComSpec /d /c "exit 1"'
+$interactive = [ScriptBlock]::Create($launch)
+& {
+  $language = "zh-CN"
+  $runtimePath = $env:ComSpec
+  $Action = "resume"
+  $global:LASTEXITCODE = 0
+  & $interactive
+  if ($LASTEXITCODE -ne 1) { throw "Interactive launcher lost its nonzero exit code." }
+  # GitHub Actions propagates the last native exit code after the test script returns.
+  $global:LASTEXITCODE = 0
+}
+
 $previousRoot = $env:MOTHERSHIP_LOCAL_WORKBENCH_ROOT
 $root = Join-Path ([IO.Path]::GetTempPath()) ("launcher acl " + [Guid]::NewGuid())
 $env:MOTHERSHIP_LOCAL_WORKBENCH_ROOT = $root

@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import type { ClusterClient } from "./api/client";
+import { type Failure, failure } from "./api/errors";
+import { nativeDetails } from "./api/native-details";
 import type { Allocation, Page, Pool, Server } from "./api/types";
-import { Button, Details, Feedback, Field, Select, Status } from "./components";
-import { t } from "./i18n";
+import { Button, Details, ErrorText, Feedback, Field, Select, Status } from "./components";
+import { bindingMessage } from "./errors";
+import { language, t } from "./i18n";
 import { SandboxEditor } from "./sandbox-editor";
 import { SandboxManual } from "./sandbox-manual";
 import { useData } from "./use-data";
@@ -20,10 +23,10 @@ export function Sandboxes({ client, pools, servers }: { client: ClusterClient; p
     setStatusVersion((v) => v + 1);
   };
   const [creating, setCreating] = useState(false);
-  const [details, setDetails] = useState<unknown>();
+  const [details, setDetails] = useState<{ value: unknown; error?: Failure }>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Failure>();
   const query = new URLSearchParams({
     page: String(page),
     pageSize: "20",
@@ -42,23 +45,23 @@ export function Sandboxes({ client, pools, servers }: { client: ClusterClient; p
     }, delay);
     return () => clearInterval(timer);
   }, [data.data]);
-  const action = async (operation: () => Promise<unknown>, success = t("操作完成")) => {
+  const action = async (operation: () => Promise<unknown>, success = "操作完成") => {
     if (busy) return;
     setBusy(true);
-    setError("");
+    setError(undefined);
     setMessage("");
     try {
       await operation();
       setMessage(success);
       refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("操作失败"));
+      setError(failure(cause));
     } finally {
       setBusy(false);
     }
   };
   return (
-    <section className="grid gap-5">
+    <section className="grid grid-cols-1 gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xl font-semibold">{t("沙盒")}</h2>
         <div className="flex gap-2">
@@ -109,10 +112,11 @@ export function Sandboxes({ client, pools, servers }: { client: ClusterClient; p
           </Select>
         </Field>
       </div>
-      <Feedback loading={data.loading} error={data.error || error} retry={data.retry} />
+      <Feedback loading={data.loading} error={data.error} retry={data.retry} />
+      <Feedback error={error} />
       {message && (
         <p role="status" className="text-sm text-emerald-700">
-          {message}
+          {t(message)}
         </p>
       )}
       <div className="overflow-x-auto rounded-xl border bg-background">
@@ -137,17 +141,20 @@ export function Sandboxes({ client, pools, servers }: { client: ClusterClient; p
                   <div className="text-xs text-muted-foreground">{item.server_id}</div>
                 </td>
                 <td className="px-4 py-4">
-                  <div className="mb-1 text-xs">{item.allocation_mode}</div>
+                  <div className="mb-1 text-xs">{item.allocation_mode === "count" ? t("数量模式") : t("资源模式")}</div>
                   <Status value={item.state} />
+                  {bindingMessage(item) && (
+                    <div className="mt-1 min-w-40 max-w-56 text-xs text-red-700">{bindingMessage(item)}</div>
+                  )}
                 </td>
                 <td className="px-4 py-4">
                   <Status
                     value={nativeStatus(item).state ?? (nativeStatus(item).error ? t("查询失败") : t("查询中…"))}
                   />
                   {nativeStatus(item).error && (
-                    <p role="status" className="mt-1 max-w-48 break-words text-xs text-red-700">
-                      {t("状态查询失败：{{error}}", { error: nativeStatus(item).error! })}
-                    </p>
+                    <div role="status" className="mt-1 min-w-36 max-w-48 break-words text-xs text-red-700">
+                      <ErrorText error={nativeStatus(item).error!} />
+                    </div>
                   )}
                 </td>
                 <td className="px-4 py-4">
@@ -166,7 +173,7 @@ export function Sandboxes({ client, pools, servers }: { client: ClusterClient; p
                   <div className="font-mono">{item.provider_sandbox_id ?? t("未关联")}</div>
                   {item.expires_at && (
                     <time className="mt-1 block text-muted-foreground">
-                      {new Date(item.expires_at).toLocaleString()}
+                      {new Date(item.expires_at).toLocaleString(language())}
                     </time>
                   )}
                 </td>
@@ -184,20 +191,23 @@ export function Sandboxes({ client, pools, servers }: { client: ClusterClient; p
                               : `/api/v1/sandboxes/${encodeURIComponent(item.sandbox_id)}/allocation`,
                           );
                           let native: unknown;
+                          let nativeError: Failure | undefined;
                           if (
                             item.provider_sandbox_id &&
                             item.state === "active" &&
                             (!item.expires_at || item.expires_at > Date.now())
                           ) {
                             try {
-                              native = await client.request(
-                                `${item.proxy_url}/v1/sandboxes/${encodeURIComponent(item.provider_sandbox_id)}`,
+                              native = nativeDetails(
+                                await client.request(
+                                  `${item.proxy_url}/v1/sandboxes/${encodeURIComponent(item.provider_sandbox_id)}`,
+                                ),
                               );
                             } catch (cause) {
-                              native = { error: cause instanceof Error ? cause.message : t("请求失败") };
+                              nativeError = failure(cause);
                             }
                           }
-                          setDetails({ allocation, ...(native ? { native } : {}) });
+                          setDetails({ value: { allocation, ...(native ? { native } : {}) }, error: nativeError });
                         }, "")
                       }
                     >
@@ -254,7 +264,7 @@ export function Sandboxes({ client, pools, servers }: { client: ClusterClient; p
                         disabled={busy}
                         onClick={() => {
                           if (confirm(t("销毁沙盒 {{id}}？", { id: item.sandbox_id })))
-                            void action(() => client.deleteSandbox(item), t("已提交销毁，可刷新查看回收状态"));
+                            void action(() => client.deleteSandbox(item), "已提交销毁，可刷新查看回收状态");
                         }}
                       >
                         {t("删除")}
@@ -297,7 +307,14 @@ export function Sandboxes({ client, pools, servers }: { client: ClusterClient; p
       </div>
       <SandboxManual />
       {creating && <SandboxEditor pools={pools} client={client} close={() => setCreating(false)} saved={refresh} />}
-      {details !== undefined && <Details title={t("沙盒详情")} value={details} close={() => setDetails(undefined)} />}
+      {details !== undefined && (
+        <Details
+          title={t("沙盒详情")}
+          value={details.value}
+          error={details.error}
+          close={() => setDetails(undefined)}
+        />
+      )}
     </section>
   );
 }

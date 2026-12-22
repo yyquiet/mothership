@@ -1,3 +1,4 @@
+import { installReasons, reasonKey } from "./failures.mjs";
 import { runtimeClient } from "./runtime.mjs";
 import { startPolicySync } from "../plugin-policy.mjs";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
@@ -9,24 +10,6 @@ import { createLedger } from "../plugin-ledger.mjs";
 
 /** Native Typert service name shared by the Host registration and implementation. */
 export const installService = "mothershipPluginInstall";
-const errors = new Set([
-  "invalid-request",
-  "stale-operation",
-  "personal-conflict",
-  "local-changed",
-  "operation-conflict",
-  "native-failed",
-  "outcome-unknown",
-  "receipt-pending",
-  "runtime-unavailable",
-  "busy",
-  "archive-integrity",
-  "reconcile-required",
-  "restore-failed",
-  "restored",
-  "restart-required",
-  "version-unavailable",
-]);
 
 /** A package's native source and its installation link distinguish local reinstallation from the managed instance. */
 export class InstallHost extends TypertRemoteService {
@@ -90,9 +73,9 @@ export class InstallHost extends TypertRemoteService {
       return { ok: value };
     } catch (error) {
       return {
-        error: errors.has(error.code) ? error.code : "operation-failed",
-        ...(error.terminal === true && { terminal: true }),
-        status: [401, 403, 404, 503].includes(error.status) ? error.status : undefined,
+        error: reasonKey(installReasons, error?.code) ? error.code : "operation-failed",
+        ...(error?.terminal === true && { terminal: true }),
+        status: [401, 403, 404, 503].includes(error?.status) ? error.status : undefined,
       };
     }
   }

@@ -1,5 +1,5 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
-import { usePermissions, WorkDrawer } from "@mothership/ui";
+import { useT } from "@mothership/ui/i18n";
+import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Empty, Input, Space, Table, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -107,7 +107,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
         value={search} onChange={(event) => setSearch(event.target.value)} className="agent-search"/>
       <Typography.Text type="secondary">{t("agents.modelSelectionIsManagedInDsh")}</Typography.Text>
     </Space>
-    {fail && <Alert type="error" showIcon title={errorMessage(fail)} className="ms-section-error"
+    {fail && <Alert type="error" showIcon title={<FailureText failure={fail}/>} className="ms-section-error"
       action={<Button size="small" onClick={() => void Promise.all([entries.refetch(), reloadCatalog()])}>{t("common.retry")}</Button>}/>}
     <Table<AgentEntry> rowKey="id" scroll={{ x: 970 }} dataSource={matches} loading={entries.isPending}
       locale={{ emptyText: <Empty description={term ? t("agents.noMatchingAgents") : t("agents.noCustomAgentsYet")}/> }} columns={[

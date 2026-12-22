@@ -1,3 +1,7 @@
+import { callPluginHost } from "./rpc.mjs";
+import { pluginReason } from "./failures.mjs";
+import { requestTrace } from "../api.mjs";
+import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
 import { installLocale, msg } from "../locale.mjs";
 import { createElement as h } from "react";
 import { newRequestId } from "@mothership/api/client";
@@ -76,7 +80,7 @@ export function apply(ctx) {
     signal?.throwIfAborted();
     const requestId = newRequestId();
     const invoke = (input, signal) =>
-      ctx.connection.rpc.call("/api", dshPluginAuthorMethod, { args: { input: { ...input, binding } } }, signal);
+      callPluginHost(ctx.connection, api, dshPluginAuthorMethod, { ...input, binding }, signal);
     const cancel = () => {
       void invoke({ method: "cancel", requestId }, AbortSignal.timeout(5000)).catch(() => {});
     };
@@ -84,14 +88,12 @@ export function apply(ctx) {
     try {
       const reply = await invoke({ ...args, method, requestId }, signal);
       signal?.throwIfAborted();
-      if (!reply.ok) throw new Error("Host unavailable");
-      if (reply.value.error)
-        throw { issues: publicCompositionIssues(reply.value.issues), code: reply.value.error, status: reply.value.status, location: reply.value.location, diagnostic: publicPluginDiagnostic(reply.value.diagnostic) };
-      return reply.value.ok;
-    } catch (error) {
-      const status = /: HTTP (401|403)$/.exec(error?.message)?.[1];
-      if (status) throw { status: Number(status) };
-      throw error;
+      if (reply.error) throw {
+        issues: publicCompositionIssues(reply.issues), code: pluginReason(reply.error),
+        status: reply.status, requestId: requestTrace(reply.requestId),
+        location: publicPluginLocation(reply.location), diagnostic: publicPluginDiagnostic(reply.diagnostic),
+      };
+      return reply.ok;
     } finally {
       signal?.removeEventListener("abort", cancel);
     }

@@ -1,3 +1,4 @@
+import { modelMessages } from "../errors";
 import type { ModelTestResult } from "../../contracts";
 
 type Json = Record<string, unknown>;
@@ -62,10 +63,10 @@ async function readProbe(response: Response) {
 
 /** Runs one ordinary probe or a two-request local tool roundtrip under the caller's shared timeout. */
 export async function probeModel(toolsEnabled: boolean, request: (body: Json) => Promise<Response>, checks: ModelTestResult["checks"]) {
-  const update = (id: ModelTestResult["checks"][number]["id"], passed: boolean, message: string) => {
+  const update = (id: ModelTestResult["checks"][number]["id"], passed: boolean, code?: keyof typeof modelMessages) => {
     const check = checks.find(item => item.id === id)!;
     check.status = passed ? "passed" : "failed";
-    if (!passed) check.message = message;
+    if (!passed && code) Object.assign(check, { code, message: modelMessages[code] });
   };
   const nonce = crypto.randomUUID(), name = "mothership_connection_probe";
   const tools = [{ type: "function", function: { name, description: "Verify model connectivity. Call this tool with the provided nonce.",
@@ -73,16 +74,16 @@ export async function probeModel(toolsEnabled: boolean, request: (body: Json) =>
   const messages: Json[] = [{ role: "user", content: toolsEnabled ? `Call ${name} with nonce ${nonce}. After receiving the tool result, reply with exactly its receipt and nothing else.` : "Reply with the single word OK." }];
   const body = { messages, max_tokens: toolsEnabled ? 1024 : 32, stream: true, stream_options: { include_usage: true }, ...(toolsEnabled ? { tools, tool_choice: "auto" } : {}) };
   const first = await readProbe(await request(body));
-  update("connection", true, "");
-  update("stream", first.streamed, "模型未正常结束流式响应。");
-  update("usage", first.usage, "模型未返回输入和输出 Token 用量。");
-  update("completion", !!(first.content || first.reasoning || first.calls.size), "模型未返回有效响应。");
+  update("connection", true);
+  update("stream", first.streamed, "MODEL_TEST_STREAM_FAILED");
+  update("usage", first.usage, "MODEL_TEST_USAGE_MISSING");
+  update("completion", !!(first.content || first.reasoning || first.calls.size), "MODEL_TEST_COMPLETION_INVALID");
   if (!toolsEnabled) return;
   const call = first.calls.size === 1 ? first.calls.get(0) : undefined;
   let args: Json | undefined;
   try { args = call ? object(JSON.parse(call.function.arguments)) : undefined; } catch { /* Invalid arguments are a failed capability check. */ }
   const valid = !!call?.id && call.function.name === name && args?.nonce === nonce && Object.keys(args).length === 1;
-  update("tools", valid, "模型未返回预期工具调用或参数无效。");
+  update("tools", valid, "MODEL_TEST_TOOL_CALL_INVALID");
   if (!valid || !call || !first.streamed) return;
   // The receipt is generated after the call so an answer cannot pass without reading the tool result.
   const receipt = crypto.randomUUID();
@@ -90,7 +91,7 @@ export async function probeModel(toolsEnabled: boolean, request: (body: Json) =>
     ...(first.reasoning ? { reasoning_content: first.reasoning } : {}), ...(first.thinking.length ? { thinking_blocks: first.thinking } : {}) },
   { role: "tool", tool_call_id: call.id, content: JSON.stringify({ receipt }) });
   const second = await readProbe(await request(body));
-  update("stream", first.streamed && second.streamed, "模型未正常结束流式响应。");
-  update("usage", first.usage && second.usage, "模型未返回输入和输出 Token 用量。");
-  update("toolResult", second.streamed && second.calls.size === 0 && second.content.trim() === receipt, "模型未正确读取并返回工具执行结果。");
+  update("stream", first.streamed && second.streamed, "MODEL_TEST_STREAM_FAILED");
+  update("usage", first.usage && second.usage, "MODEL_TEST_USAGE_MISSING");
+  update("toolResult", second.streamed && second.calls.size === 0 && second.content.trim() === receipt, "MODEL_TEST_TOOL_RESULT_INVALID");
 }

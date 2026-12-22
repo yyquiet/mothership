@@ -4,7 +4,7 @@ import { useExtensionNavigation } from "./extension-navigation";
 import { extensionSlots } from "@mothership/console-extensions/web";
 import type { KnowledgeServiceStatus } from "@mothership/knowledge/contracts";
 import { Alert, App, Button, Drawer, Dropdown, Layout, Space, Spin } from "antd";
-import { PermissionContext, Brand, ApartmentOutlined, AppearanceSwitcher, LanguageSwitcher, MenuOutlined, UserOutlined,
+import { FailureText, PermissionContext, Brand, ApartmentOutlined, AppearanceSwitcher, LanguageSwitcher, MenuOutlined, UserOutlined,
   AppstoreOutlined, MenuUnfoldOutlined, WorkDrawer, useBrand, usePageLeaveGuard } from "@mothership/ui";
 import { useBlocker, useNavigate, useRouterState } from "@tanstack/react-router";
 import { readWorkbenchReconnect, type WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
@@ -37,7 +37,7 @@ function Login({ onChanged }: { onChanged: () => Promise<void> }) {
     <span>{t("console.chooseASignedInAccount")}</span>
     {sessions.data.map(session => <Button key={session.id} block icon={<UserOutlined/>} title={session.email}
       disabled={activate.isPending} onClick={() => activate.mutate(session.id)}>{t("console.continueAs", { account: session.name || session.email })}</Button>)}
-    {activate.error && <Alert type="error" title={errorMessage(activate.error)} action={<Button onClick={() => void sessions.refetch()}>{t("common.retry")}</Button>}/>}
+    {activate.error && <Alert type="error" title={<FailureText failure={activate.error}/>} action={<Button onClick={() => void sessions.refetch()}>{t("common.retry")}</Button>}/>}
   </Space> : undefined}/>;
 }
 
@@ -244,17 +244,17 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
       <Layout.Content className="content" key={JSON.stringify([scope, scope === "organization" && [org?.id, org?.memberId, org?.permissions, org?.inviteRoles, org?.assignableRoles], contentEpoch])}>
         {extensions.schedulerWarning && <Alert type="warning" showIcon title={t("console.couldNotRefreshSchedulerStatusShowing")}
           action={<Button onClick={extensions.retry}>{t("common.retry")}</Button>}/>}
-        {scope === "organization" && current !== "/organizations" && organizations.error && <Alert type="error" title={errorMessage(organizations.error)}
+        {scope === "organization" && current !== "/organizations" && organizations.error && <Alert type="error" title={<FailureText failure={organizations.error}/>}
           action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>{t("common.retry")}</Button>}/>}
         {reconnect && actor.userId !== reconnect.userId ? <Alert type="warning" title={t("console.switchBackToTheOriginalAccount")}
           description={t("console.thisAccountDoesNotMatchThe")} action={<Button href="/workbench">{t("console.backToWorkspace")}</Button>}/> :
-          extensions.error ? <Alert type="error" title={current === "/scheduler" ? t("console.couldNotLoadScheduler") : t("console.couldNotLoadExtensionNavigation")} description={errorMessage(extensions.error)}
+          extensions.error ? <Alert type="error" title={current === "/scheduler" ? t("console.couldNotLoadScheduler") : t("console.couldNotLoadExtensionNavigation")} description={<FailureText failure={extensions.error}/>}
             action={<Space wrap><Button onClick={extensions.retry}>{t("common.retry")}</Button><Button onClick={() => goTo("/workbench")}>{t("console.backToWorkspace")}</Button></Space>}/> :
           render ? render({ api:accountApi, actor, organizations:organizations.data ?? [], path:current, catalog:extensions.catalog,
             schedulerOwner: current === "/scheduler" ? new URLSearchParams(search).get("installation") ?? undefined : undefined,
             openSchedules: access.schedulerEnabled ? installation => void navigate({ to: "/scheduler", search: { installation } }) : undefined,
             dynamic:extensions.access.dynamic, onPage:goTo }) :
-          current === "/organizations" ? organizations.isPending ? <Spin/> : organizations.error ? <Alert type="error" title={errorMessage(organizations.error)}
+          current === "/organizations" ? organizations.isPending ? <Spin/> : organizations.error ? <Alert type="error" title={<FailureText failure={organizations.error}/>}
             action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>{t("common.retry")}</Button>}/>
             : <OrganizationsPage api={accountApi} organizations={scope === "platform" ? organizations.data ?? [] : org ? [org] : []}/> :
           reconnect && !org && !organizations.isPending && !organizations.error ? <Alert type="warning" title={t("console.workspaceOrganizationIsNoLongerAccessible")}

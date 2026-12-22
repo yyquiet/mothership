@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { ClusterClient } from "./api/client";
-import { t } from "./i18n";
+import { type Failure, failure } from "./api/errors";
 
 /** Cancel obsolete sources while allowing slow reads to finish across polling ticks. */
 export function useData<T>(client: ClusterClient, path: string, version = 0) {
-  const [state, setState] = useState<{ data?: T; loading: boolean; error: string }>({ loading: true, error: "" });
+  const [state, setState] = useState<{ data?: T; loading: boolean; error?: Failure }>({
+    loading: true,
+    error: undefined,
+  });
   const [retry, setRetry] = useState(0);
   const source = useRef({ client, path });
   const pending = useRef<AbortController | null>(null);
@@ -24,14 +27,14 @@ export function useData<T>(client: ClusterClient, path: string, version = 0) {
     source.current = { client, path };
     setState((current) =>
       sameSource && current.data !== undefined
-        ? { ...current, loading: false, error: "" }
-        : { loading: true, error: "" },
+        ? { ...current, loading: false, error: undefined }
+        : { loading: true, error: undefined },
     );
     client.request<T>(path, { signal: abort.signal }).then(
       (data) => {
         if (!abort.signal.aborted) {
           pending.current = null;
-          setState({ data, loading: false, error: "" });
+          setState({ data, loading: false, error: undefined });
         }
       },
       (error) => {
@@ -40,7 +43,7 @@ export function useData<T>(client: ClusterClient, path: string, version = 0) {
           setState((current) => ({
             ...current,
             loading: false,
-            error: error instanceof Error ? error.message : t("请求失败"),
+            error: failure(error),
           }));
         }
       },

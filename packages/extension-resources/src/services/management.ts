@@ -32,7 +32,7 @@ export function formValues(value: unknown, fields: Record<string, string>, maxLe
   const entries = value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : null;
   if (!entries || entries.length !== Object.keys(fields).length || entries.some(([key, item]) =>
     !Object.hasOwn(fields, key) || typeof item !== "string" || !item.trim() || item.length > maxLength || item.includes("\0"))) {
-    throw new PublicationError(422, "请按当前资源表单填写全部字段");
+    throw new PublicationError(422, "请按当前资源表单填写全部字段", "EXTENSION_RESOURCE_FIELDS_INVALID");
   }
   return Object.fromEntries(entries) as Record<string, string>;
 }
@@ -48,9 +48,9 @@ export function managementStore({ registry, db, identity }: ExtensionResourceDep
     if (!selection) return types;
     const active = types.find(item => item.packageKey + "." + item.key === selection.type);
     if (!active || selection.installationId && active.installationId !== selection.installationId)
-      throw new PublicationError(404, "资源类型不可用");
+      throw new PublicationError(404, "资源类型不可用", "EXTENSION_RESOURCE_TYPE_MISSING");
     if (selection.generation && active.generation !== selection.generation)
-      throw new PublicationError(409, "扩展已更新，请刷新后重试");
+      throw new PublicationError(409, "扩展已更新，请刷新后重试", "EXTENSION_RESOURCE_STALE");
     return [active];
   }
 
@@ -64,28 +64,28 @@ export function managementStore({ registry, db, identity }: ExtensionResourceDep
       const binding = owner(entry);
       const types = await registrations(actor, connection);
       if (!binding || !matching(types, binding)) {
-        if (selection) throw new PublicationError(404, "找不到该类型的资源");
-        throw new PublicationError(409, "资源类型不可用或所属扩展已改变");
+        if (selection) throw new PublicationError(404, "找不到该类型的资源", "EXTENSION_RESOURCE_MISSING");
+        throw new PublicationError(409, "资源类型不可用或所属扩展已改变", "EXTENSION_RESOURCE_OWNER_CHANGED");
       }
     },
     async prepareDraft(input, { actor, entry, connection }) {
       const binding = entry && owner(entry);
       if (binding && (binding.type !== input.type || binding.installationId !== input.installationId))
-        throw new PublicationError(409, "资源类型和所属扩展不可更改");
+        throw new PublicationError(409, "资源类型和所属扩展不可更改", "EXTENSION_RESOURCE_OWNER_FIXED");
       const type = matching(await registrations(actor, connection), input);
-      if (!type) throw new PublicationError(422, "资源类型不可用");
-      if (input.generation !== type.generation) throw new PublicationError(409, "扩展已更新，请刷新后重试");
+      if (!type) throw new PublicationError(422, "资源类型不可用", "EXTENSION_RESOURCE_TYPE_MISSING");
+      if (input.generation !== type.generation) throw new PublicationError(409, "扩展已更新，请刷新后重试", "EXTENSION_RESOURCE_STALE");
       return { ...snapshot(type), values: formValues(input.values, type.fields, 8192) };
     },
     async preparePublish(input, { actor, connection }) {
       // The shared draft schema accepts the form only. prepareDraft added the trusted snapshot at save time.
       const frozen = input as ResourceDefinition;
-      if (!resolve(await registrations(actor, connection), frozen)) throw new PublicationError(409, "扩展不可用或协议已改变，请重新编辑草稿");
+      if (!resolve(await registrations(actor, connection), frozen)) throw new PublicationError(409, "扩展不可用或协议已改变，请重新编辑草稿", "EXTENSION_RESOURCE_EDIT_REQUIRED");
       return frozen;
     },
     async copyVersionToDraft({ actor, connection }, source) {
       const type = resolve(await registrations(actor, connection), source.definition);
-      if (!type) throw new PublicationError(409, "该版本的扩展不可用或不兼容");
+      if (!type) throw new PublicationError(409, "该版本的扩展不可用或不兼容", "EXTENSION_RESOURCE_INCOMPATIBLE");
       return { ...source.definition, generation: type.generation };
     },
     async validateOrganizations({ actor, operation, entry, connection, versions, versionId, organizationIds, userIds }) {
@@ -96,7 +96,7 @@ export function managementStore({ registry, db, identity }: ExtensionResourceDep
         userIds?.every(id => entry.userIds?.includes(id))) return;
       const selected = versions.find(row => row.id === (versionId ?? entry.currentVersionId));
       if (selected && !resolve(await registrations(actor, connection), selected.definition))
-        throw new PublicationError(409, "扩展不可用或协议不兼容");
+        throw new PublicationError(409, "扩展不可用或协议不兼容", "EXTENSION_RESOURCE_INCOMPATIBLE");
     },
   });
 
@@ -112,7 +112,7 @@ export function managementStore({ registry, db, identity }: ExtensionResourceDep
   async function get(actor: Actor, id: string, connection?: Connection) {
     const entry = await store.get(actor, id, connection);
     const selected = entry && visible(entry, await registrations(actor, connection));
-    if (!selected) throw new PublicationError(404, "找不到该类型的资源");
+    if (!selected) throw new PublicationError(404, "找不到该类型的资源", "EXTENSION_RESOURCE_MISSING");
     return selected;
   }
 

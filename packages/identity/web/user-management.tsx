@@ -1,10 +1,10 @@
-import { currentLanguage, errorMessage, useT } from "@mothership/ui/i18n";
+import { currentLanguage, useT } from "@mothership/ui/i18n";
 import { Avatar, Alert, Button, Input, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { UserRoleDrawer } from "./user-role";
 import { roleDisplayName, type RoleOption } from "./user-management-types";
-import { PageHeader, usePermissions } from "@mothership/ui";
+import { FailureText, PageHeader, usePermissions } from "@mothership/ui";
 import { InviteUserDrawer } from "./invite-user";
 import { UserDetailsDrawer } from "./user-details";
 import { UserStatusModal } from "./user-status";
@@ -42,7 +42,7 @@ export function UserManagementPage({ api, organizations, platformRoles }: { api:
   return <section className="ms-page">
     <PageHeader title={t("common.users")} description={t("identity.viewPlatformUsersSystemRolesAnd")}
       extra={permissions["invitation.create"] === "all" && <Button type="primary" disabled={users.isPending} onClick={() => invite({})}>{t("identity.inviteToRegister")}</Button>}/>
-    {issue && <Alert type="error" title={errorMessage(issue)} action={<Button onClick={() => { void users.refetch(); if (canReadInvitations) void invitations.refetch(); }}>{t("common.retry")}</Button>}/>}
+    {issue && <Alert type="error" title={<FailureText failure={issue}/>} action={<Button onClick={() => { void users.refetch(); if (canReadInvitations) void invitations.refetch(); }}>{t("common.retry")}</Button>}/>}
     <Tabs activeKey={tab} onChange={setTab} items={[
       { key: "users", label: t("identity.allUsers", { value: users.data?.length ?? 0 }), children: <Space orientation="vertical" size={20} className="identity-user-list">
         <div className="ms-toolbar">

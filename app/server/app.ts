@@ -29,14 +29,14 @@ export function createApp(...plugins: AnyElysia[]) {
           request.method === "HEAD" || typeof set.status !== "number" || set.status >= 300) return;
       const protocol = classify(route, request.method);
       if (protocol !== "json" && protocol !== "page") return;
-      const result = apiResult(request.method, route, responseValue, set.status);
+      const result = apiResult(request, route, responseValue, set.status);
       routes.set(request, { route, preparedId: result.body.requestId });
       set.headers["X-Request-Id"] = result.body.requestId;
       set.status = result.status;
       return result.body;
     })
     .onError(({ error, status, code }) => {
-      if (error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
+      if (error instanceof IdentityError) return status(error.status, error.publicBody());
       if (code === "VALIDATION") return status(422, { error: "请求参数无效" });
       if (code === "PARSE") return status(400, { error: "请求格式错误" });
     })

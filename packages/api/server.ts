@@ -1,15 +1,20 @@
-import { httpErrors, wireCode, type ApiFailure, type ApiSuccess, type ApiPage } from "./contracts";
+import { httpErrors, wireCode, wireCodePattern, projectErrorParams, type ApiFailure, type ApiSuccess, type ApiPage } from "./contracts";
 import { classify, isCreation, isDocumentWrite } from "./routes";
 
 function failure(status: number, value: unknown): ApiFailure["error"] {
   const [fallback, description] = httpErrors[status as keyof typeof httpErrors] ?? httpErrors[500];
   if (status === 500 || !value || typeof value !== "object") return { code: fallback, message: description };
   const body = value as Record<string, unknown>;
-  const code = typeof body.code === "string" && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(body.code)
+  const candidate = typeof body.code === "string" && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(body.code)
     ? wireCode(body.code) : fallback;
-  const message = typeof body.error === "string" && body.error ? body.error : description;
+  const code = wireCodePattern.test(candidate) ? candidate : fallback;
+  const message = typeof body.error === "string" && body.error.trim() ? body.error : description;
   // Only these domain projections are safe to return. Never spread validation diagnostics.
-  const details = Object.fromEntries(["binding", "location", "diagnostic"].filter(key => key in body).map(key => [key, body[key]]));
+  const details = Object.fromEntries(["binding", "location", "diagnostic"].filter(key => Object.hasOwn(body, key)).map(key => [key, body[key]]));
+  const params = projectErrorParams(code, body.params);
+  if (params) details.params = params;
+  // Extension contract/config errors expose location only via details.params.location.
+  if (code === "EXTENSION_CONFIG_INVALID" || code === "EXTENSION_CONTRACT_INVALID") delete details.location;
   return Object.keys(details).length ? { code, message, details } : { code, message };
 }
 
@@ -21,9 +26,28 @@ function success(value: unknown, requestId: string, page: boolean): ApiSuccess<u
   return { data: value, requestId };
 }
 
+// 仅跨进程追踪需要提前分配。请求 ID 不采信客户端传入的请求头，也不作为授权凭据。
+const traces = new WeakMap<Request, string>();
+export function requestIdFor(request: Request) {
+  let id = traces.get(request);
+  if (!id) {
+    id = crypto.randomUUID();
+    traces.set(request, id);
+  }
+  return id;
+}
+
+function finishTrace(request: Request) {
+  const id = traces.get(request);
+  if (!id) return crypto.randomUUID();
+  traces.delete(request);
+  return id;
+}
+
 /** Build the envelope before serialization on routes that return domain values. */
-export function apiResult(method: string, route: string, value: unknown, status: number) {
-  const requestId = crypto.randomUUID();
+export function apiResult(request: Request, route: string, value: unknown, status: number) {
+  const { method } = request;
+  const requestId = finishTrace(request);
   if (status === 204) status = 200;
   if (status === 200 && isDocumentWrite(method, route) && value && typeof value === "object" &&
       "status" in value && (value.status === "processing" || value.status === "deleting")) status = 202;
@@ -52,7 +76,7 @@ export async function wrapApiResponse(request: Request, response: Response, rout
   const headers = new Headers(response.headers);
   const json = headers.get("content-type")?.toLowerCase().includes("application/json");
   if (response.ok && (protocol === "stream" || protocol === "binary" || protocol === "mixed" && !json)) {
-    const id = crypto.randomUUID();
+    const id = finishTrace(request);
     headers.set("X-Request-Id", id);
     trace(request, route, started, response.status, id);
     return new Response(response.body, { headers, status: response.status });
@@ -63,7 +87,7 @@ export async function wrapApiResponse(request: Request, response: Response, rout
     try { value = await response.json(); }
     catch { resultStatus = 500; }
   }
-  const { body, status } = apiResult(request.method, path, value, resultStatus);
+  const { body, status } = apiResult(request, path, value, resultStatus);
   headers.set("X-Request-Id", body.requestId);
   headers.delete("content-length");
   headers.set("content-type", "application/json; charset=utf-8");
