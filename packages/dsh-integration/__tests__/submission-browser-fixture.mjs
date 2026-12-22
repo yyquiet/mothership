@@ -66,7 +66,7 @@ export function submissionBrowserFixture() {
         {
           name: "mothership_submission_open",
           args: {
-            projectId: "workspace/check-probe",
+            path: "check-probe",
             notes: "测试投稿说明",
             changes: "首个可用版本",
           },

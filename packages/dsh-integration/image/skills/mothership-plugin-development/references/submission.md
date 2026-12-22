@@ -1,6 +1,6 @@
 在创造模式使用右侧「插件投稿」三步向导。只检查时用 mothership_plugin_check 检查实际制品，需要核实投稿条件时用 mothership_submission_get(packageName)。此时不要打开草稿。身份、版本或检查未核实时明确说明。
 
-用户要求投稿时，先核对当前项目、历史和用户意图。信息有歧义时询问。用 mothership_submission_open 传入已有 Bundle 的 projectId，或组合包的 sources（明确选择的 projectId 和 entryIds）、packageName 与用户指定的 packageVersion。结合实际变更填写 changes 和 notes，避免复制旧说明。无需逐步请求确认。
+用户要求投稿时，先核对当前项目、历史和用户意图。信息有歧义时询问。用 mothership_submission_open 传入自检时使用的 path（如 ./demo 或已授权的绝对路径），或组合包的 sources（每项传 path 和 entryIds）、packageName 与用户指定的 packageVersion。结合实际变更填写 changes 和 notes，避免复制旧说明。无需逐步请求确认。
 
 同一会话只保留一份草稿。先用 mothership_submission_get 读取当前 id、revision、手动选择和检查结果。继续时用 mothership_submission_update 补缺。用户明确要求重写单个字段时只传该字段和 replaceField。尊重清空和取消的选择。过期或忙时停止并重新读取，不能覆盖人工修改或替换草稿。需换插件时请作者先放弃原稿。mothership_submission_check 用最新 id、revision 重新检查。
 

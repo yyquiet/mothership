@@ -183,7 +183,9 @@ Author Remote 提供 `projects/limits/preview/upload/reconcile`、`source/compos
 
 仅原生创造模式 `cordis` 注册 [开发 Skill](image/skills/mothership-plugin-development/SKILL.md) 和 `mothership_plugin_check`，保留原生 `dsh-doc`。预设替换时随原作用域一起释放。开发或修改 Bundle 后先完成用户授权的构建，再检查实际发布文件。普通安装、使用和阅读不会触发自检。准备投稿时另读[投稿说明](image/skills/mothership-plugin-development/references/submission.md)。
 
-工具的 `projectId` 相对于原生会话创建时选中的目录解析，支持工作台工作区或用户目录下的项目。自检和投稿使用相同的解析规则，投稿时由 Host 绑定目录引用，复检和上传继续使用同一项目。可传当前工作区 `workspace`、其下项目 `workspace/相对目录` 或原生已安装包 `installed/包名`。只检查已获准访问的项目，不接受任意绝对路径。可选 `target` 为 `submission` 或 `standalone`，仅补充分发提示。Host 通过工作台身份读取 `/api/v1/runtime/app-exports/limits`，复用投稿检查器，不需投稿或导出权限。自检结果区分通过、阻断和未验证，包含可安全公开的诊断。自检不写入源项目，也不执行安装、投稿或导出。功能验证和正式分发检查仍需单独完成。
+自检和投稿都用 `path` 指定源码目录，组合投稿在每项 `sources` 中传入 `path` 和 `entryIds`。相对路径（如 `.`、`demo`、`./demo`）以原生会话创建时选中的目录为准，也可传工作台工作区或用户目录内已授权的绝对路径。Host 拒绝越界、上级目录和符号链接，绑定目录引用供复检和上传使用。原生已安装包用 `projectId: "installed/包名"`，与 `path` 二选一。旧会话的 `projectId` 仍支持 `workspace`、`workspace/相对目录`。
+
+可选 `target` 为 `submission` 或 `standalone`，仅补充分发提示。Host 通过工作台身份读取 `/api/v1/runtime/app-exports/limits`，复用投稿检查器，不需投稿或导出权限。自检结果区分通过、阻断和未验证，包含可安全公开的诊断。自检不写入源项目，也不执行安装、投稿或导出。功能验证和正式分发检查仍需单独完成。
 
 ## 从工作台导出应用
 

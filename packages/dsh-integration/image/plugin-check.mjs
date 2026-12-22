@@ -34,11 +34,12 @@ export function inspectionFailure(error) {
 }
 
 /** No distribution action is available through this model-facing adapter. */
-export async function checkProject(pack, { projectId, target }, signal, cwd) {
+export async function checkProject(pack, { path, projectId, target }, signal, cwd) {
   try {
-    if (typeof projectId !== "string" || projectId.length > 1024 || !/^(workspace($|\/)|installed\/)/.test(projectId))
+    if ((path === undefined) === (projectId === undefined))
       return { status: "unverified", error: { code: "unknown-project" } };
-    const { packageName: name, packageVersion: version, size, sha256 } = await pack.preview(pack.sessionProject(projectId, cwd), signal);
+    const id = path === undefined ? pack.sessionProject(projectId, cwd) : pack.projectPath(path, cwd);
+    const { packageName: name, packageVersion: version, size, sha256 } = await pack.preview(id, signal);
     const tips = {
       submission: "Review submission metadata and version before submitting.",
       standalone: "Only bundle defaults travel. Configure models and external services after deployment.",
@@ -68,6 +69,14 @@ export async function checkProject(pack, { projectId, target }, signal, cwd) {
   }
 }
 
+const projectParameters = {
+  path: {
+    type: "string",
+    description: "Plugin directory relative to the current session (., demo, ./demo) or an authorized absolute path. Use this for source projects.",
+  },
+  projectId: { type: "string", description: "Only for an installed bundle: installed/<package name>. Omit when using path." },
+};
+
 export function registerPluginCheck(ctx, defineTool) {
   ctx.tools.register(
     defineTool({
@@ -75,12 +84,7 @@ export function registerPluginCheck(ctx, defineTool) {
       description:
         "After authorized builds, check a DSH Bundle's actual publish files offline. Does not install, upload or modify it.",
       parameters: {
-        projectId: {
-          type: "string",
-          required: true,
-          description:
-            "workspace = current session folder. Use workspace/<relative project> or installed/<native package name>. Only use authorized projects.",
-        },
+        ...projectParameters,
         target: { type: "string", enum: ["submission", "standalone"] },
       },
       output: { schema: { type: "json" }, render: (_, result) => [{ type: "text", text: JSON.stringify(result) }] },
@@ -99,14 +103,14 @@ export function registerPluginCheck(ctx, defineTool) {
 /** Tool arguments never choose the owner, browser, upload method or approval. */
 export function registerSubmissionTools(ctx, defineTool) {
   const editable = {
-    projectId: { type: "string", description: "Existing workspace[/project] relative to the current session folder, or installed/package Bundle." },
+    ...projectParameters,
     sources: {
       type: "array",
       items: {
         type: "object",
         additionalProperties: false,
         properties: {
-          projectId: { type: "string", required: true },
+          ...projectParameters,
           entryIds: { type: "array", items: { type: "string" }, required: true },
         },
       },
@@ -155,7 +159,7 @@ export function registerSubmissionTools(ctx, defineTool) {
           if (
             (args.packageName !== undefined && !validName(args.packageName)) ||
             (args.packageVersion !== undefined && !validVersion(args.packageVersion)) ||
-            (args.projectId !== undefined && args.sources !== undefined) ||
+            ((args.path !== undefined || args.projectId !== undefined) && args.sources !== undefined) ||
             (args.sources !== undefined &&
               (!Array.isArray(args.sources) ||
                 !args.sources.length ||
@@ -173,10 +177,12 @@ export function registerSubmissionTools(ctx, defineTool) {
             )
           )
             return { status: "invalid" };
-          const ids = args.sources?.map((row) => row.projectId) ?? (args.projectId === undefined ? [] : [args.projectId]);
-          if (new Set(ids).size !== ids.length || JSON.stringify(args).length > 14000) return { status: "invalid" };
-          if (ids.some((id) => typeof id !== "string" || !/^(workspace($|\/)|installed\/)/.test(id)))
-            return { status: "invalid" };
+          const selections = args.sources ?? (args.path === undefined && args.projectId === undefined ? [] : [args]);
+          if (JSON.stringify(args).length > 14000 || selections.some(({ path, projectId }) =>
+            path === undefined
+              ? typeof projectId !== "string" || !/^(workspace($|\/)|installed\/)/.test(projectId)
+              : projectId !== undefined || typeof path !== "string" || !path.trim() || path.length > 4096
+          )) return { status: "invalid" };
           // Reauthorize the real, pinned project at every pack, including browser-selected references.
           const authorize = async (dir) => {
             signal.throwIfAborted();

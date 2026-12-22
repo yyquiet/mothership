@@ -251,15 +251,24 @@ export function createPackager({
   }
   // Resolve the native session's cwd on the Host. Only an opaque picker reference crosses into the browser.
   // Reopen each component below a trusted root without following links, just as for a manual selection.
-  function sessionProject(id, cwd = workspace) {
-    if (id.startsWith("installed/") || cwd === workspace) return id;
-    if (!isAbsolute(cwd) || (id !== "workspace" && !id.startsWith("workspace/"))) fail("unknown-project");
-    const root = [workspace, home].find(base => cwd === base || within(base, cwd));
+  function projectPath(path, cwd = workspace) {
+    if (typeof path !== "string" || !path.trim() || path.length > 4096 || !isAbsolute(cwd) ||
+        path.split(/[\\/]/).includes("..") || /^[A-Za-z]:(?![\\/])/.test(path)) fail("unknown-project");
+    const target = resolve(cwd, path);
+    const root = [workspace, home].find(base => target === base || within(base, target));
     if (!root) fail("unknown-project");
-    const parts = cwd === root ? [] : relative(root, cwd).split(sep);
-    if (id !== "workspace") parts.push(...id.slice(10).split("/"));
+    const parts = target === root ? [] : relative(root, target).split(sep);
     if (parts.length > 48 || parts.some(part => !allowedFolder(part) || part.startsWith("."))) fail("unknown-project");
-    return issueProject(join(root, ...parts), { root, parts });
+    return issueProject(target, { root, parts });
+  }
+  // Keep legacy tool calls separate so paths named "workspace" or "installed" stay literal.
+  function sessionProject(id, cwd = workspace) {
+    if (typeof id !== "string" || id.length > 1024 || !/^(workspace($|\/)|installed\/)/.test(id))
+      fail("unknown-project");
+    if (id.startsWith("installed/")) return id;
+    const parts = id.split("/").slice(1);
+    if (parts.some(part => !validPart(part))) fail("unknown-project");
+    return projectPath(parts.length ? parts.join(sep) : ".", cwd);
   }
   async function projectReference(path) {
     for (const root of [home, workspace]) {
@@ -599,6 +608,7 @@ export function createPackager({
     return { submissionId: result.id };
   }
   return {
+    projectPath,
     sessionProject,
     projects,
     directories,

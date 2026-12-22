@@ -97,10 +97,20 @@ export function submissionDrafts(isCreator) {
       }
       const args = { ...request.args };
       try {
-        if (request.cwd !== undefined) {
-          const resolve = id => pack.sessionProject(id, request.cwd);
-          if (args.projectId !== undefined) args.projectId = resolve(args.projectId);
-          if (args.sources) args.sources = args.sources.map(row => ({ ...row, projectId: resolve(row.projectId) }));
+        const resolve = ({ path, projectId }) => {
+          if (path !== undefined) return pack.projectPath(path, request.cwd);
+          return request.cwd === undefined ? projectId : pack.sessionProject(projectId, request.cwd);
+        };
+        if (args.path !== undefined || args.projectId !== undefined) {
+          args.projectId = resolve(args);
+          delete args.path;
+        }
+        if (args.sources) {
+          args.sources = args.sources.map(row => ({ projectId: resolve(row), entryIds: row.entryIds }));
+          if (new Set(args.sources.map(row => row.projectId)).size !== args.sources.length) {
+            request.end({ status: "invalid" });
+            return null;
+          }
         }
       } catch (error) {
         request.end({ status: "blocked", code: pluginReason(error.code) ?? "unknown-project" });

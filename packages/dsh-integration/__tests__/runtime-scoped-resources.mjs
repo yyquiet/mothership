@@ -210,7 +210,7 @@ try {
   if (browser) await browser.serve(cookie,scenarios);
   const creatorTurns = await run(creator, "creator", [
     { name: "skill", args: { name: "mothership-plugin-development" } },
-    { name: "mothership_plugin_check", args: { projectId: "workspace/check-probe" } },
+    { name: "mothership_plugin_check", args: { path: "./check-probe" } },
   ]);
   assert.match(contents(creatorTurns.at(-1)), /passed/);
   assert.match(system(creatorTurns[0]), /mothership-plugin-development/);
@@ -220,9 +220,10 @@ try {
   const draft = (action, data = {}) => rpc("mothershipPluginAuthor/invoke", { input: {
     requestId: crypto.randomUUID(), method: "draft", action, page, binding: "a".repeat(64), sessionId: creator, ...data,
   } });
-  const opening = run(creator, "submission", [{name:"mothership_submission_open", args:{projectId:"workspace/check-probe"}}]);
+  const opening = run(creator, "submission", [{name:"mothership_submission_open", args:{path:project}}]);
   const taken = await until(() => draft("take", {callId:"probe_1"}), row => row.ok?.action === "open", "live submission tool");
-  assert.equal(taken.ok.args.projectId,"workspace/check-probe");
+  assert.match(taken.ok.args.projectId, /^directory\//);
+  assert(!Object.hasOwn(taken.ok.args, "path"));
   const opened = (await draft("open")).ok;
   assert.equal(opened.revision,0);
   await draft("finish",{...opened,callId:"probe_1",fields:{name:"confirmed-probe"},result:{status:"prepared"}});

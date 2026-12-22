@@ -105,20 +105,35 @@ test("submission tools bind the native session folder and expose only picker ref
   const cwd = "/data/home/my-plugins";
   const exec = { agent: { session: { id: "one", header: { cwd } } }, callId: "call", signal: new AbortController().signal };
   const pack = {
+    projectPath(path, base) {
+      expect(base).toBe(cwd);
+      expect(["demo", "./demo", cwd + "/demo"]).toContain(path);
+      return "directory/demo";
+    },
     sessionProject(id, base) {
       expect(base).toBe(cwd);
       expect(id).toBe("workspace/demo");
       return "directory/demo";
     },
   };
-  for (const selection of [{ projectId: "workspace/demo" }, { sources: [{ projectId: "workspace/demo", entryIds: ["one"] }] }]) {
+  for (const selection of [
+    { path: "./demo" }, { path: cwd + "/demo" }, { projectId: "workspace/demo" },
+    { sources: [{ path: "demo", entryIds: ["one"] }] },
+    { sources: [{ projectId: "workspace/demo", entryIds: ["one"] }] },
+  ]) {
     const request = tools.mothership_submission_open.execute({ ...selection, cwd: "/other" }, exec);
     const { args } = host.browser({ ...input, action: "take", callId: "call" }, pack);
     expect(args.projectId ?? args.sources[0].projectId).toBe("directory/demo");
     expect(JSON.stringify(args)).not.toContain(cwd);
+    expect(JSON.stringify(args)).not.toContain('"path"');
     send("reject", { callId: "call", code: "unknown-project" });
     expect((await request).status).toBe("blocked");
   }
+  const open = tools.mothership_submission_open;
+  expect(await open.execute({ path: "demo", projectId: "workspace/demo" }, exec)).toEqual({ status: "invalid" });
+  const duplicate = open.execute({ sources: ["demo", "./demo"].map(path => ({ path, entryIds: ["one"] })) }, exec);
+  expect(host.browser({ ...input, action: "take", callId: "call" }, pack)).toBeNull();
+  expect((await duplicate).status).toBe("invalid");
 });
 
 test("a target query does not borrow the active draft's artifact and an unverified check cannot freeze", async () => {
