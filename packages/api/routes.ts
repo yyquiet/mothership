@@ -12,7 +12,7 @@ const protocols: [RegExp, string][] = [
 
 const internal = new Set([
   "scheduler", "console-extensions", "extension-resources", "extension-resource-types", "enterprise-directories",
-  "account-sessions", "agents", "grant-subjects", "invitations", "knowledge", "mcp", "me", "model-gateway",
+  "app-exports", "account-sessions", "agents", "grant-subjects", "invitations", "knowledge", "mcp", "me", "model-gateway",
   "organizations", "plugins", "sandbox-resources", "skills", "users", "workspace-resources",
 ]);
 const components = new Set(["extensions", "runtime", "local-workbenches", "workbench"]);
@@ -42,6 +42,7 @@ export function classify(path: string, method: string) {
   if (!path.startsWith("/api/") || nativeProtocol(path)) return "native";
   if (method === "POST" && /^\/api\/v1\/extensions\/[^/]+\/operations\/[^/]+\/stream\/?$/.test(path)) return "stream";
   if (method === "GET") {
+    if (/^\/api\/(?:v1\/workbench\/)?app-exports\/[^/]+\/download\/?$/.test(path)) return "binary";
     if (/^\/api\/scheduler\/runs\/?$/.test(path)) return "page";
     if (/^\/api\/v1\/extensions\/[^/]+\/assets\/[^/]+\/?$/.test(path)) return "binary";
     if (/^\/api\/knowledge\/[^/]+\/documents\/?$/.test(path)) return "page";

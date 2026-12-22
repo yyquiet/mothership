@@ -92,7 +92,7 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
       lastPort = port;
       lastTick = Date.now();
       send("heartbeat", { dshState, launcherVersion, dshVersion, runtimeApi: 1, runtimeSigned: !!dsh.signed,
-        ...(directEnabled ? { directApi: 1, directPort: port, directUnavailable: !directPort } : {}) }, () => {
+        ...(directEnabled ? { directApi: 2, directPort: port, directUnavailable: !directPort } : {}) }, () => {
         if (ws.readyState === 1) changed({ connected: true, dshState });
       });
     }
@@ -128,7 +128,7 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
           connectionId = message.connectionId;
           heartbeatSeconds = message.heartbeatSeconds;
           clearTimeout(watchdog);
-          directEnabled = message.directApi === 1;
+          directEnabled = message.directApi === 2;
           unsubscribe = subscribe(heartbeat, request);
           heartbeat();
           heartbeatTimer = setInterval(heartbeat, 500);

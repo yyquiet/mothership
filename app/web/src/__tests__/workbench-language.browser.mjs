@@ -15,10 +15,14 @@ const local = { id: "local", source: "local", name: "Mac", targetOS: "macos", bi
   connectionState: "online", dshState: "ready", allowedActions: ["open"] };
 const starting = Promise.withResolvers(), connecting = Promise.withResolvers();
 let waiting;
-const sync = await Bun.build({ entrypoints: ["packages/dsh-integration/image/appearance/language.mjs"], target: "browser" });
+const sync = await Bun.build({ entrypoints: ["packages/dsh-integration/image/workbench/language.mjs"], target: "browser" });
 assert(sync.success, sync.logs.join("\n"));
-const workspace = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+const workspace = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   if (new URL(request.url).pathname === "/sync.js") return new Response(sync.outputs[0]);
+  if (new URL(request.url).pathname !== "/_handoff") return new Response(null, { status: 404 });
+  assert.equal(request.method, "POST");
+  assert.equal(request.headers.get("origin"), server.url.origin);
+  assert.equal(await request.text(), "ticket=" + "a".repeat(32));
   // A passive hello must preserve the saved DSH-only language. Only a change can replace it.
   return new Response(`<!doctype html><body><script type="module">
     import { syncWorkbenchLanguage } from "/sync.js";
@@ -51,7 +55,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
       waiting = connecting;
       await connecting.promise;
     }
-    return success({ url: workspace.url.origin + "/_handoff#fixture" });
+    return success({ url: workspace.url.origin + "/_handoff", ticket: "a".repeat(32) });
   }
   if (pathname.startsWith("/api/")) return success(null);
   return new Response(Bun.file(resolve("app/web/dist", pathname === "/workbench" ? "index.html" : pathname.slice(1))));

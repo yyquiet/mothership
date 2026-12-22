@@ -1,6 +1,6 @@
 import { currentLanguage, translate } from "@mothership/ui/i18n";
 /** Same-origin control-plane API with authenticated session cookies. */
-export type Api = <T>(path: string, method?: string, value?: unknown) => Promise<T>;
+export type Api = <T>(path: string, method?: string, value?: unknown, signal?: AbortSignal) => Promise<T>;
 /** Per-workspace CPU cores, MiB of memory and GiB of reserved storage. */
 export type Resources = { cpu: number; memoryMb: number; diskGb: number };
 /** Safe owner projection remains available after membership removal. */

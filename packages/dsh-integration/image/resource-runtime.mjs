@@ -1,3 +1,5 @@
+import { defineTool } from "@deepseek-ai/dsh-tools";
+import { registerPluginCheck } from "./plugin-check.mjs";
 import { createScope } from "@deepseek-ai/dsh-scope";
 import { shouldCheckGatewayDefault, synchronizeGatewayDefault } from "./gateway-default.mjs";
 import { installSkill } from "./managed.mjs";
@@ -92,9 +94,10 @@ export function createResourceRuntime(ctx, { root, origin, credentials }) {
     const remotes = new Map();
     const creator = presetId === "cordis";
     const guideParents = creator ? [fileURLToPath(new URL("./skills", import.meta.url))] : [];
+    if (creator) registerPluginCheck(scope.ctx, defineTool);
     if (creator) scope.ctx.effect(() => scope.ctx.systemPrompt.section({
       name: "mothership:plugin-development", order: 25, interpolate: false,
-      text: "仅在用户开发、修改或准备投稿 DSH 插件时，先读取 mothership-plugin-development Skill，并结合原生 dsh-doc 核对接口。先检查现有项目和 Git，再推荐可跳过的仓库与目录约定；Git 由开发者按需安装，普通插件使用无需 Git。提交和推送由用户或获授权的 Agent 操作，不是投稿前置条件。",
+      text: "仅在用户开发、修改或准备投稿 DSH 插件时，先读取 mothership-plugin-development Skill，并结合原生 dsh-doc 核对接口。每次完成开发或修改后调用 mothership_plugin_check 自检。普通安装、使用、咨询和阅读无需自检。",
     }));
     let parents, disposeSkills;
     async function updateSkills(next) {

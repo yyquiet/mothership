@@ -74,6 +74,7 @@ DSH 企业界面使用 `packages/dsh-integration/image/locale.mjs` 的 `msg()` �
 | `bun app/web/src/__tests__/i18n-business.browser.mjs` | 调度状态、插件权限提示、资源标识、表单校验和组织角色 |
 | `bun app/web/src/__tests__/i18n-controls.browser.mjs` | 日期浮层、用量查询参数、工作台到期时间和目录文件选择 |
 | `bun app/web/src/__tests__/workbench-language.browser.mjs` | 云端工作台启动和本地工作台等待连接期间的语言选择、跨源握手与同步 |
+| `bun app/web/src/__tests__/workbench-handoff.browser.mjs` | 双浏览器验证复制网址在交接前后均不能登录，原窗口仍可完成交接，桌面和手机分别显示中英文提示 |
 
 ## 统一主题与归属
 

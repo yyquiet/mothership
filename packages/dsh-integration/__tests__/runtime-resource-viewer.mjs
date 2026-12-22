@@ -51,6 +51,8 @@ try {
   assert(!graph.entries.some(row => row.id === "@deepseek-ai/dsh-client-ui-account-notifications"), "official account notifications remain disabled");
   assert(graph.entries.some(row => row.id === "@deepseek-ai/dsh-client-ui-settings-general"), "native settings remain available");
   assert.equal(graph.entries.some(row => row.id === "@mothership/dsh-appearance"), appearance);
+  assert.equal(graph.entries.some(row => row.id === "@mothership/dsh-workbench"), appearance);
+  assert(graph.entries.some(row => row.id === "@mothership/dsh-app-export"));
   const entry = graph.entries.find(row => row.id === "@mothership/dsh-resources");
   assert(entry, "resource viewer remains in the native client graph independently of appearance");
   const bundle = await local("/" + entry.url.replace(/^\//, ""), { "x-mothership-dsh-cookie": cookie });

@@ -5,7 +5,7 @@ import { localOperation, refreshForLocalRetry, unconfirmed, waitForLocalHandoff 
 
 const originId = crypto.randomUUID(), operationId = crypto.randomUUID();
 const loginRef = crypto.randomUUID().replaceAll("-", "");
-const url = `http://l-${originId}.${loginRef}.localhost:49152/_handoff#ticket`;
+const url = `http://l-${originId}.${loginRef}.localhost:49152/_handoff`;
 const path = "/api/organizations/example/workbenches/device";
 
 test("only a handoff for the original local browser host can resume the session", () => {
@@ -13,8 +13,8 @@ test("only a handoff for the original local browser host can resume the session"
   expect(() => localOperation({ url, operationId }, crypto.randomUUID())).toThrow();
   expect(() => localOperation({ url })).toThrow();
   expect(() => localOperation({ url, operationId: "../connect" })).toThrow();
-  for (const invalid of [url.replace(".localhost", ".example.com"), url.replace("49152", ""), url.replace("#ticket", ""),
-    url.replace("." + loginRef, ""), url.replace(loginRef, "bad"), url.replace("#ticket", "?token=bad#ticket"),
+  for (const invalid of [url.replace(".localhost", ".example.com"), url.replace("49152", ""), url + "#ticket",
+    url.replace("." + loginRef, ""), url.replace(loginRef, "bad"), url + "?token=bad",
     url.replace("/_handoff", "/"), url.replace("l-", "user@l-"), url.replace("http:", "https:")]) {
     expect(() => localOperation({ url: invalid, operationId })).toThrow();
   }

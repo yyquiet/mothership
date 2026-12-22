@@ -1,4 +1,4 @@
-import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
+import { currentLanguage, MessageError, translate, useT } from "@mothership/ui/i18n";
 import { beginWorkbenchLaunch, linkWorkbench, type WorkbenchLaunch } from "./workbench-language";
 import type { ReactNode } from "react";
 
@@ -12,14 +12,39 @@ export function openWorkbenchTab() {
   return beginWorkbenchLaunch(tab);
 }
 
-/** The gateway landing page has no authenticated session until the one-time ticket is exchanged. */
-export function localizedHandoff(url: string, launch?: WorkbenchLaunch) {
-  const target = new URL(url, location.origin);
-  if (target.pathname === "/_handoff" && ["http:", "https:"].includes(target.protocol)) {
-    target.searchParams.set("lang", currentLanguage() === "en-US" ? "en" : "zh");
+export type WorkbenchHandoff = { url: string; ticket: string };
+
+/** Navigate the reserved tab (or reconnect in place) without putting credentials in the URL. */
+export function submitHandoff({ url, ticket }: WorkbenchHandoff, launch?: WorkbenchLaunch) {
+  const target = new URL(url);
+  if (target.pathname !== "/_handoff" || !["http:", "https:"].includes(target.protocol) ||
+      target.username || target.password || target.hash || !/^[\w-]{32}$/.test(ticket) ||
+      [...target.searchParams.keys()].some(key => key !== "returnTo"))
+    throw new MessageError("console.workspaceNoLongerAccessibleReturnTo");
+  target.searchParams.set("lang", currentLanguage() === "en-US" ? "en" : "zh");
+  const doc = (launch?.tab ?? window).document;
+  // HTTPS to loopback HTTP otherwise produces Origin: null. Send only the console origin.
+  const referrer = doc.createElement("meta");
+  referrer.name = "referrer";
+  referrer.content = "origin";
+  if (location.protocol === "https:" && target.protocol === "http:" && target.hostname.endsWith(".localhost"))
+    doc.head.append(referrer);
+  const form = doc.createElement("form");
+  form.method = "post";
+  form.action = target.href;
+  const input = doc.createElement("input");
+  input.type = "hidden";
+  input.name = "ticket";
+  input.value = ticket;
+  form.append(input);
+  doc.body.append(form);
+  try {
     if (launch) linkWorkbench(launch, target.origin);
+    form.submit();
+  } finally {
+    form.remove();
+    referrer.remove();
   }
-  return target.href;
 }
 
 export type WorkbenchCardStatus = { label: string; tone?: "success" | "warning" | "error" | "info"; detail: string };

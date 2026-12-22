@@ -8,6 +8,8 @@ import { parseArgs } from "node:util";
 import { applicationRoot, instancePath, pair, readIdentity, resumeIdentity } from "./instance/identity.mjs";
 import { readRecord } from "./instance/storage.mjs";
 import { localCommand } from "./supervisor/local-control.mjs";
+import { runtimeStartMs } from "./supervisor/startup-budget.mjs";
+import { localStatusText } from "./supervisor/startup-log.mjs";
 import { describe, errorText, LauncherError, statusText } from "./diagnostics.mjs";
 import { text } from "./messages.mjs";
 import { encoded } from "./transport/platform.mjs";
@@ -55,7 +57,7 @@ async function main() {
   };
   if (action === "status") {
     const status = await localCommand(controlPath, action);
-    if (status) console.log(statusText(status));
+    if (status) console.log(await localStatusText(root, status));
     else console.log(text(await readRecord(join(path, "config.json")) ? "OFFLINE" :
       await readRecord(join(path, "identity", "pending.json")) ? "WAITING" : "NOT_INSTALLED"));
     return;
@@ -70,7 +72,7 @@ async function main() {
   }
   if (action === "supervise") {
     const { supervise } = await import("./supervisor/run.mjs");
-    await supervise(path, await readIdentity(path, platform, workbench));
+    await supervise(path, await readIdentity(path, platform, workbench), root);
     return;
   }
   let desired;
@@ -80,11 +82,15 @@ async function main() {
       projectDirectory: resolve(project ?? process.cwd()), releaseId });
   } else desired = await resumeIdentity(path, platform, workbench);
   const matches = (status) => status.bindingGeneration === desired.bindingGeneration && status.instanceId === desired.instanceId;
-  const deadline = Date.now() + 50_000;
+  // Keep connection failures short. Only a live supervisor with a credential can
+  // extend the wait, at most for the selected runtime and one offline rollback.
+  let deadline = performance.now() + 50_000;
+  const limit = deadline + 2 * runtimeStartMs;
   let spawnAfter = 0;
   let revoked;
   let lastStatus;
-  while (Date.now() < deadline) {
+  let announced = false;
+  while (performance.now() < deadline) {
     const status = await localCommand(controlPath, "status");
     if (revoked && matches(revoked)) return failure(statusText(revoked));
     if (!status && Date.now() >= spawnAfter) {
@@ -106,7 +112,12 @@ async function main() {
       }
     }
     if (status) lastStatus = status;
-    if (status?.revoked || (!status?.stopping && status?.dshState === "failed")) return failure(statusText(status));
+    if (status?.runtimeStarting) {
+      if (!announced) console.error(text("STARTING"));
+      announced = true;
+      deadline = Math.min(limit, Math.max(deadline, performance.now() + 10_000));
+    }
+    if (status?.revoked || (!status?.stopping && status?.dshState === "failed")) return failure(await localStatusText(root, status));
     if (status?.dshState === "ready" && status.connected) {
       console.log(text("CONNECTED"));
       return;

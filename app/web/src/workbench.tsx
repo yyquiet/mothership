@@ -10,7 +10,7 @@ import { ApiError, request as defaultRequest, type RequestApi } from "./api";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import { useWorkbenchCatalog } from "./local-workbench-api";
 import { LocalWorkbenchList } from "./local-workbenches";
-import { localizedHandoff, openWorkbenchTab, WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
+import { submitHandoff, type WorkbenchHandoff, openWorkbenchTab, WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 import type { SetupIntent } from "./local-workbench-setup";
 import { useDshUpdate } from "./dsh-update";
 
@@ -113,7 +113,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     onError: (error, { signal }) => { if (!signal.aborted && !rejectAccess(error)) { closeLaunchTab(); setTarget(undefined); setIssue(error); } },
   });
   const connect = useMutation({
-    mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => api<{ url: string }>(base + "/" + id + "/connect", "POST",
+    mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => api<WorkbenchHandoff>(base + "/" + id + "/connect", "POST",
       reconnect?.workspaceId === id ? { returnTo: reconnect.returnTo } : undefined, signal),
     onError: (error, { id, signal }) => {
       if (signal.aborted || rejectAccess(error)) return;
@@ -123,15 +123,20 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   });
   function handoff(id: string) {
     const signal = access.current.signal;
-    if (!signal.aborted) connect.mutate({ id, signal }, { onSuccess: ({ url }) => {
+    if (!signal.aborted) connect.mutate({ id, signal }, { onSuccess: (result) => {
       const current = client.getQueryData<Workspace | null>(["mine", organizationId]);
       if (signal.aborted || current?.id !== id || current.state !== "ready" || current.operation || current.retained || expired(current)) {
         closeLaunchTab();
-      } else if (launch.current) {
-        if (!launch.current.tab.closed) launch.current.tab.location.replace(localizedHandoff(url, launch.current));
-        launch.current = null;
-      } else if (reconnect) {
-        location.replace(localizedHandoff(url));
+      } else {
+        try {
+          if (launch.current) {
+            if (!launch.current.tab.closed) submitHandoff(result, launch.current);
+            launch.current = null;
+          } else if (reconnect) submitHandoff(result);
+        } catch {
+          closeLaunchTab();
+          setIssue("console.workspaceNoLongerAccessibleReturnTo");
+        }
       }
       setTarget(undefined);
     } });

@@ -14,6 +14,7 @@ export type VerifyUploadProof = (binding: PluginUploadProof, connection?: Postgr
 /** A per-request gateway context. Only the gateway can mint a proof for a new upload ID. */
 export type PluginBrowserContext = {
   identity: PluginWorkspaceIdentity;
+  workspaceKind?: "cloud" | "local";
   verify(connection?: PostgresJsDatabase): Promise<boolean>;
   issueProof(uploadId: string): string | null;
   releaseProof?(proofId: string): void;
@@ -30,6 +31,13 @@ type KebabCase<T extends string> = T extends `${infer A}_${infer B}` ? `${A}-${K
 /** Domain-owned reasons, normalized to upper snake case at the HTTP boundary. */
 export const pluginErrorCodes = [
   ...inspectionCodes,
+  "APP_EXPORT_SOURCE_CHANGED",
+  "APP_EXPORT_BUNDLE_LIMIT",
+  "APP_EXPORT_SIZE_LIMIT",
+  "APP_EXPORT_QUOTA_EXCEEDED",
+  "APP_EXPORT_INTEGRITY_FAILED",
+  "APP_EXPORT_EXPIRED",
+  "APP_EXPORT_INTERRUPTED",
   "PLUGIN_WORKSPACE_DENIED", "admin-required", "archive-metadata-invalid", "archive-mismatch",
   "artifact-changed", "artifact-unavailable", "dependency-service-unavailable", "file-not-found",
   "host-upload-required", "intent-unavailable", "invalid-intent", "invalid-json",
@@ -55,6 +63,7 @@ export class SubmissionError extends Error {
     readonly code: typeof pluginErrorCodes[number] | KebabCase<Lowercase<CommonErrorCode>>,
     location?: string,
     diagnostic?: PluginDiagnostic,
+    readonly params?: {limit: number} | {maxBytes: number},
   ) {
     super(code);
     this.location = publicPluginLocation(location);

@@ -26,6 +26,9 @@ export interface Cluster {
     image: string;
     persistent: boolean;
   }): Promise<Allocation>;
+  inspectRuntime(id: string, provider: string): Promise<{ state: string; canStart: boolean }>;
+  start(id: string, provider: string): Promise<boolean>;
+  ready(id: string, provider: string): Promise<boolean>;
   get(instanceId: string): Promise<Allocation | null>;
   forgetReleased(proof: { instanceId: string; providerId: string; poolId: string; nodeId: string }): Promise<void>;
   remove(instanceId: string): Promise<boolean>;
@@ -69,7 +72,7 @@ export function createCluster(options: {
     return fetch(new URL(path, options.url), {
       ...init,
       headers,
-      signal: AbortSignal.timeout(15_000),
+      signal: init?.signal ?? AbortSignal.timeout(15_000),
       redirect: "error",
     }).catch(() => {
       throw new ClusterError(false);
@@ -96,8 +99,34 @@ export function createCluster(options: {
     };
   };
   const path = (id: string) => `/api/v2/sandboxes/${encodeURIComponent(id)}`;
+  const native = (id: string, provider: string) =>
+    `/api/v1/sandboxes/${encodeURIComponent(id)}/proxy/v1/sandboxes/${encodeURIComponent(provider)}`;
   return {
     runtime: createRuntimeClient(request),
+    async inspectRuntime(id, provider) {
+      const response = await request(native(id, provider) + "/runtime", { signal: AbortSignal.timeout(4000) });
+      if (!response.ok) throw new ClusterError(false, response.status);
+      const parsed = z.object({ id: z.literal(provider), state: z.string().min(1), canStart: z.boolean() })
+        .safeParse(await response.json().catch(() => null));
+      if (!parsed.success) throw new ClusterError(false);
+      return parsed.data;
+    },
+    async start(id, provider) {
+      const response = await request(path(id) + "/start", { method: "POST" });
+      if (!response.ok) throw new ClusterError(false, response.status);
+      const parsed = z.object({ sandbox_id: z.literal(id), provider_sandbox_id: z.literal(provider),
+        state: z.literal("running"), changed: z.boolean() }).safeParse(await response.json().catch(() => null));
+      if (!parsed.success) throw new ClusterError(false);
+      return parsed.data.changed;
+    },
+    async ready(id, provider) {
+      const response = await request(native(id, provider) + "/proxy/3080/__mothership/ready", {
+        headers: { "X-Mothership-Relay-Key": relayKey(options.relaySecret, id) },
+        signal: AbortSignal.timeout(3000),
+      });
+      await response.body?.cancel();
+      return response.status === 204;
+    },
     async create({ instanceId, workspaceId, image, persistent, poolId, nodeId, leaseSeconds, cpu, memoryMb, diskGb }) {
       const response = await request(`/api/v2/pools/${encodeURIComponent(poolId ?? options.poolId)}/sandboxes`, {
         method: "POST",

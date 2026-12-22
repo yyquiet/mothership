@@ -39,10 +39,15 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     const body = await request.json().catch(() => null);
     if (!body && ++launchAttempts === 1) return failure(425, "NOT_READY", "DSH is starting");
     calls.push(body);
-    return success({ url: new URL("/handoff", server.url).href });
+    return success({ url: new URL("/_handoff", server.url).href, ticket: "a".repeat(32) });
   }
   if (path.startsWith("/api/")) return success(null);
-  if (path === "/handoff") return new Response("<meta charset=utf-8><h1>连接已恢复</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
+  if (path === "/_handoff") {
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers.get("origin"), server.url.origin);
+    assert.equal(await request.text(), "ticket=" + "a".repeat(32));
+    return new Response("<meta charset=utf-8><h1>连接已恢复</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
+  }
   const file = Bun.file(resolve("app/web/dist", path === "/workbench" ? "index.html" : path.slice(1)));
   return await file.exists() ? new Response(file) : new Response(null, { status: 404 });
 } });

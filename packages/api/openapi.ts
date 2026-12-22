@@ -35,7 +35,9 @@ export function responseDocumentation(method: string, path: string) {
         requestId, data: { type: "array", items: {} }, pagination } }
     : { type: "object", required: ["data", "requestId"], properties: { requestId, data: {} } };
   const json = { "application/json": { schema } };
-  const content = protocol === "stream" ? { "text/event-stream": { schema: { type: "string" } } }
+  const content = protocol === "binary" && path.includes("/app-exports/")
+    ? { "application/gzip": binary["application/octet-stream"] }
+    : protocol === "stream" ? { "text/event-stream": { schema: { type: "string" } } }
     : protocol === "binary" ? binary : protocol === "mixed" ? { ...json, ...binary } : json;
   const responses: Record<number, unknown> = {};
   const successful = { description: "Success", headers, content };
@@ -45,5 +47,6 @@ export function responseDocumentation(method: string, path: string) {
     responses[202] = { ...successful, description: "Accepted" };
   for (const status of Object.keys(httpErrors).map(Number))
     responses[status] = { description: "API error", headers, content: { "application/json": { schema: error } } };
+  if (path.includes("/app-exports/")) responses[410] = responses[404];
   return responses;
 }

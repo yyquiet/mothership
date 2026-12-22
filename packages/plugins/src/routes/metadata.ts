@@ -1,7 +1,7 @@
 import { SubmissionError } from "../services/submission-types";
 
 /** Bound metadata separately from the larger, streaming Host upload. */
-export async function metadata(request: Request) {
+export async function metadata(request: Request, limit = 32 * 1024) {
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
     throw new SubmissionError(415, "json-required");
   const reader = request.body?.getReader();
@@ -13,7 +13,7 @@ export async function metadata(request: Request) {
       const { value, done } = await reader.read();
       if (done) break;
       length += value.length;
-      if (length > 32 * 1024) {
+      if (length > limit) {
         await reader.cancel();
         throw new SubmissionError(413, "metadata-too-large");
       }

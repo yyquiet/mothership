@@ -70,6 +70,12 @@ export function createWorkspaceRepository(db: PostgresJsDatabase, onWorkspaceDel
           .where(and(eq(sandbox.id, id), eq(sandbox.organizationId, org)))
       )[0];
     },
+    async lockOwner(id: string, organizationId: string, memberId: string) {
+      const [row] = await db.select({ operation: sandbox.operation, cleanup: sandbox.cleanup }).from(sandbox)
+        .where(and(eq(sandbox.id, id), eq(sandbox.organizationId, organizationId), eq(sandbox.memberId, memberId)))
+        .for("share", { noWait: true });
+      return !!row && row.operation !== "delete" && !row.cleanup;
+    },
     /** Pins the current workspace binding during a caller's authorization transaction. */
     async lockTarget(id: string, organizationId: string, memberId: string, instanceId: string) {
       const [row] = await db

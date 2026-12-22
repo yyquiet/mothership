@@ -1,3 +1,4 @@
+import { prepareHandoff } from "./handoff";
 import { expect, test } from "bun:test";
 import type { ActiveDevice, LocalBinding } from "@mothership/workbenches";
 import { createWorkbench } from "../gateway";
@@ -50,7 +51,7 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
       actorSession: async headers => headers.get("cookie") === "member=fixture" ? login : null },
     viewer: async (_request, context) => Response.json({ workbench: context.workbench }),
     appearance: () => ({ name: "示例", preset: "ocean" }),
-    localPlatformOrigin: platform, secure: false, domain: "localhost", port, relaySecret: "fixture",
+    platformOrigin: platform, secure: false, domain: "localhost", port, relaySecret: "fixture",
     local: {
       runtimeRelease,
       authorizeControl: async request => {
@@ -65,7 +66,12 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
           return active;
         },
         detach: () => { active = null; controller.abort(); },
-        heartbeat: async (device, state) => { device.dshState = state; controlReady.resolve(); return true; },
+        heartbeat: async (device, state, _runtime, _signed, direct) => {
+          device.dshState = state;
+          device.direct = direct;
+          controlReady.resolve();
+          return true;
+        },
       },
       catalog: {
         async bindingCurrent() {
@@ -94,8 +100,11 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
   try {
     device.addEventListener("message", ({ data }) => {
       const input = JSON.parse(String(data));
-      if (input.type === "welcome") device.send(JSON.stringify({ v: 1, type: "heartbeat", connectionId: input.connectionId,
-        dshState: "ready", launcherVersion: "fixture", dshVersion: "fixture" }));
+      if (input.type === "welcome") {
+        expect(input.directApi).toBe(2);
+        device.send(JSON.stringify({ v: 1, type: "heartbeat", connectionId: input.connectionId,
+          directApi: 1, directPort: 41234, dshState: "ready", launcherVersion: "fixture", dshVersion: "fixture" }));
+      }
       if (input.type === "runtime") {
         expect(input.bindingGeneration).toBe(binding.bindingGeneration);
         if (input.action === "diagnostic") diagnosticHook();
@@ -150,12 +159,16 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
       });
     });
     await controlReady.promise;
+    // A legacy port cannot accept the new form. Relay must remain available on the same connection.
+    const direct = await workbench.connectLocal(browserLogin, binding, undefined, "local");
+    expect(direct.status).toBe(409);
+    expect(await direct.json()).toMatchObject({ code: "LOCAL_OPEN_UNAVAILABLE" });
     const issued = await workbench.connectLocal(browserLogin, binding, "/?session=fixture");
     expect(issued.status).toBe(200);
-    const url = new URL((await issued.json() as { url: string }).url);
+    const { url, input } = await prepareHandoff(address.origin, await issued.json(), platform.origin);
     expect(url.hostname).toBe("l-" + binding.originId + ".localhost");
-    const exchange = (input: URL) => fetch(new URL("/_handoff", address), { method: "POST",
-      headers: { Host: input.host, Origin: input.origin }, body: url.hash.slice(1) });
+    const exchange = (target: URL) => fetch(new URL("/_handoff", address), { method: "POST",
+      headers: { ...input.headers, Host: target.host, Origin: target.origin }, body: input.body });
     const wrong = new URL(url);
     wrong.hostname = "l-" + crypto.randomUUID() + ".localhost";
     expect((await exchange(wrong)).status).toBe(401);

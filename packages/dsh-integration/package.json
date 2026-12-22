@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./language-sync": "./language-sync.ts",
+    "./standalone": "./image/standalone.mjs",
     "./contracts": "./contracts.ts",
     "./cloud-release-build": "./image/build/cloud-release.mjs",
     "./runtime-update": "./runtime-update.mjs",

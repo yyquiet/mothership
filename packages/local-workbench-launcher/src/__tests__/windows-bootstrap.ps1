@@ -18,6 +18,22 @@ try {
   }
 } finally { $env:LC_ALL = $previousLocale }
 
+# Exercise the interactive failure path with a native program that has already reported its error.
+# A second throw would dump the ScriptBlock location and stack into the user's terminal.
+$launch = $source.Substring($source.IndexOf('$previousPath = '))
+$launch = $launch -replace '(?m)^  \$Code \| & \$runtimePath .*$', '  & $env:ComSpec /d /c "exit 1"'
+$interactive = [ScriptBlock]::Create($launch)
+& {
+  $language = "zh-CN"
+  $runtimePath = $env:ComSpec
+  $Action = "resume"
+  $global:LASTEXITCODE = 0
+  & $interactive
+  if ($LASTEXITCODE -ne 1) { throw "Interactive launcher lost its nonzero exit code." }
+  # GitHub Actions propagates the last native exit code after the test script returns.
+  $global:LASTEXITCODE = 0
+}
+
 $previousRoot = $env:MOTHERSHIP_LOCAL_WORKBENCH_ROOT
 $root = Join-Path ([IO.Path]::GetTempPath()) ("launcher acl " + [Guid]::NewGuid())
 $env:MOTHERSHIP_LOCAL_WORKBENCH_ROOT = $root

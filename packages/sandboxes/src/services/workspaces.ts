@@ -57,6 +57,20 @@ const expiry = (w: Workspace) => {
   return !w.expiresAt || w.nativeExpiresAt < w.expiresAt ? w.nativeExpiresAt : w.expiresAt;
 };
 
+/** Current confirmed instance and its earliest effective lease deadline. */
+export const liveTarget = (row: Workspace) => {
+  const until = expiry(row);
+  return !row.operation &&
+    !row.retained &&
+    row.state === "ready" &&
+    row.instanceId &&
+    row.providerId &&
+    until &&
+    until > new Date()
+    ? { instanceId: row.instanceId, providerId: row.providerId, memberId: row.memberId, expiresAt: until }
+    : null;
+};
+
 /** Native cutoffs and previously confirmed early expiry remain binding across ordinary stops. */
 function expired(w: Workspace) {
   const until = expiry(w);
@@ -77,7 +91,8 @@ function publicPending(w: Workspace) {
   return config;
 }
 
-const pinnedStorage = (w: Workspace) => !!(w.persistent && w.poolId && w.nodeId && w.nodeRoot && w.nodeTarget);
+/** Storage identity must be complete before addressing the original node. */
+export const pinnedStorage = (w: Workspace) => !!(w.persistent && w.poolId && w.nodeId && w.nodeRoot && w.nodeTarget);
 /** These state flags describe a new admin command; route authorization and remote validation still apply. */
 function actions(w: Workspace, memberActive: boolean, images: readonly string[]) {
   const failedLaunch = !!w.error && !w.instanceId && (w.operation === "start" || w.operation === "restart");
@@ -234,18 +249,6 @@ export function createWorkspaceService(
   function protect(w: Workspace) {
     if (!pinnedStorage(w)) conflict(invalidStorage, "SANDBOX_STORAGE_INVALID");
   }
-  const liveTarget = (row: Workspace) => {
-    const until = expiry(row);
-    return !row.operation &&
-      !row.retained &&
-      row.state === "ready" &&
-      row.instanceId &&
-      row.providerId &&
-      until &&
-      until > new Date()
-      ? { instanceId: row.instanceId, providerId: row.providerId, memberId: row.memberId, expiresAt: until }
-      : null;
-  };
   /** Checks membership independently of native readiness so a restart is not mistaken for revoked access. */
   async function ownedWorkspace(actor: Actor, org: string, id: string) {
     await identity.requireOrg(actor, org);
@@ -576,6 +579,12 @@ export function createWorkspaceService(
     },
     async stop(actor: Actor, org: string, id: string) {
       return (await perform(actor, org, id, "stop"))!;
+    },
+    /** 仅核验逻辑工作台归属，停机和正常重启不改变归属。调用方已锁定成员。 */
+    lockWorkspaceOwner(tx: import("drizzle-orm/postgres-js").PostgresJsDatabase, scope: {
+      workspaceId: string; organizationId: string; memberId: string;
+    }) {
+      return createWorkspaceRepository(tx).lockOwner(scope.workspaceId, scope.organizationId, scope.memberId);
     },
     /** The caller holds an active membership lock and supplies the same transaction connection. */
     async lockWorkbenchTarget(

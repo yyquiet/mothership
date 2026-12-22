@@ -2,11 +2,29 @@
 
 此包独立发布，使用 [package-lock.json](package-lock.json) 和 [Node 发行清单](src/install/node-assets.mjs)。运行环境要求 Node ≥ 24.24.0，引导脚本按清单精确匹配 Node 版本。固定启动器与可更新的运行包分别维护。发行流程见[本地原生工作台接入](../../docs/operations/deployment.md#本地原生工作台接入)。
 
+Linux 本地工作台只在启动 DSH Web 子进程时传入 `--report-exclude-network`，避免首次写入会话时生成 Node.js 诊断报告的反向 DNS 查询阻塞请求。报告仍提供 glibc 版本。启动器不改写 `NODE_OPTIONS`，macOS 和 Windows 的启动参数保持不变。
+
+本地运行包与云端共用 [DSH 构建入口](../dsh-integration/image/build/managed-directory.mjs)。外观和工作台管理拆分后，控制台地址只传给工作台管理插件。导出 Host 随运行包携带独立部署模板。启动时核对本代声明的 Host 和客户端，旧运行包仍由自身的启动代码装配。出现问题回退整个运行包，不单独替换外观或管理插件。
+
+控制通道使用 `directApi: 2` 协商「在本机打开」。旧版控制层或固定启动器只提供普通中转。直连只接受配对时记录的控制台源提交的交接表单。票据暂存在进程内，交接页用一次性标识和同一浏览器的临时 HttpOnly Cookie 发起同源兑换，再确认本机会话。复制地址不能转交登录。运行包与监督进程之间的 IPC 版本保持不变。
+
+## 启动与恢复
+
+固定启动器通过本机 IPC 的 `nativeReadyMs` 给原生 DSH 每次 60 秒，涵盖等待监听地址和本机鉴权。仅当就绪检查超时，运行包才会等旧进程退出，重新准备扩展并再启动一次。期间设备保持「启动中」。进程异常退出、扩展校验失败、用户停止和撤权均不触发这次重试。单个运行包的总时限为 150 秒，包含清理和扩展检查。配对和恢复命令仍先等 50 秒，仅在监督进程已取得凭证并持续报告启动中时延长，最多覆盖所选运行包和一次旧版回退。
+
+旧固定启动器在 40 秒后结束运行包，未传入时限时，新运行包沿用单次 35 秒检查。旧运行包忽略新字段。两端都升级后才启用新策略。签名、版本选择、回退及平台错误码保持不变。详见[部署与排障](../../docs/operations/deployment.md#本地原生工作台接入)。
+
+## 启动失败日志
+
+[固定启动器](src/supervisor/startup-log.mjs)在数据目录的 `Logs` 下写入 `startup-*.log`，每次启动最终失败写一份，包含当次自动重试。只清理符合自有命名规则的旧文件，默认保留 10 份。控制台和平台协议仍使用原错误码，不接收日志、文件名或新增字段。CLI 从本机状态读取生成的文件名，校验名称和文件存在后才在失败提示末尾显示绝对路径。运行包仍在各实例的 `run` 目录保留最近成功和失败的 `startup.json`、`startup-failure.json`。
+
+固定启动器通过 IPC 的 `startupLogApi: 1` 告知运行包可将 DSH 标准错误传入专用管道。启动时仅在内存暂存最后 32 Ki 个 UTF-16 代码单元，按白名单重建错误摘要和堆栈位置。启动结束即清空缓冲区。禁止写入原始进程输出、登录地址、命令参数、环境变量或异常对象。写入失败不阻断回退和手动恢复。见[启动日志测试](src/__tests__/startup-log.test.mjs)。
+
 ## 语言与诊断
 
 发布命令 `build-release.mjs` 失败时输出稳定错误码和安全英文诊断。面向用户的启动器终端按每次调用的 `LC_ALL`、`LC_MESSAGES`、`LANG` 顺序取首个非空值。缺省时 Windows 引导使用系统界面语言，macOS 引导读取系统区域设置，Linux 回退中文。英语及其地区变体使用英文，中文及其他语言使用简体中文。已运行的监督进程返回结构化状态，因此可以切换终端语言后重新查询，无需重新配对。
 
-命令成功退出码为 0，操作失败为 1。正常查询结果写入 stdout，操作错误及安装进度写入 stderr。查询成功即使发现工作台离线或上次更新失败也返回 0。`self-check` 成功时无输出。PowerShell 直接执行脚本时失败退出，控制台的交互式 ScriptBlock 抛出安全提示并保留当前终端。
+命令成功退出码为 0，操作失败为 1。正常查询结果写入 stdout，操作错误及安装进度写入 stderr。查询成功即使发现工作台离线或上次更新失败也返回 0。`self-check` 成功时无输出。PowerShell 直接执行脚本时失败退出。在交互式 ScriptBlock 中，启动器已经打印失败提示时保留 `$LASTEXITCODE` 和当前终端，避免重复抛出异常。
 
 | 入口 | 原因、信号与处理 | 验证 |
 | --- | --- | --- |
@@ -27,7 +45,7 @@
 ```sh
 npm ci --workspaces=false --no-audit --no-fund
 node src/cli.mjs self-check
-node --test src/__tests__/bootstrap.test.mjs src/__tests__/credential.test.mjs src/__tests__/direct.test.mjs src/__tests__/launcher.test.mjs
+node --test src/__tests__/bootstrap.test.mjs src/__tests__/credential.test.mjs src/__tests__/direct.test.mjs src/__tests__/launcher.test.mjs src/__tests__/startup.test.mjs src/__tests__/startup-log.test.mjs
 bun test src/__tests__
 ```
 

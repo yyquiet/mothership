@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { prepareHandoff } from "./handoff";
 import { createWorkbench } from "../gateway";
 import { relayKey } from "@mothership/sandboxes";
 import { IdentityError } from "@mothership/identity";
@@ -10,7 +11,7 @@ test("cloud readiness isolates upstream credentials and only polls a starting re
   const cluster = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
     Response.json({ error: { code: "ACCOUNT_CHANGED", message: "private-marker" } },
       { status, headers: marked ? { "X-Cluster-Error": "true" } : {} }) });
-  const workbench = createWorkbench({
+  const workbench = createWorkbench({ platformOrigin: new URL("http://localhost"),
     identity: { actor: async () => ({ userId: "member", email: "member@example.test", name: "Member", platformAdmin: false }) },
     workspaces: {
       ownedTarget: async () => ({ instanceId: id, providerId: "native", memberId: id, expiresAt: new Date(Date.now() + 60000) }),
@@ -84,7 +85,7 @@ test.each([
   const listen = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = listen.port!;
   await listen.stop(true);
-  const workbench = createWorkbench({
+  const workbench = createWorkbench({ platformOrigin: new URL("http://localhost"),
     identity: { actor: async (headers) => {
       if (identityUnavailable) throw new Error("identity backend unavailable");
       return !suspended && headers.get("cookie") === "session=member" ?
@@ -114,17 +115,36 @@ test.each([
     ready = true;
     const response = await connect();
     expect(response.status).toBe(200);
-    const { url } = await response.json() as { url: string };
-    const host = new URL(url);
-    const origin = host.origin;
-    const input = { headers: { Host: host.host, Origin: origin }, body: host.hash.slice(1), method: "POST" };
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const result = await response.json();
     const gatewayUrl = `http://127.0.0.1:${port}`;
-    expect((await fetch(gatewayUrl + "/_handoff", { ...input, headers: { ...input.headers, Origin: "http://other.test" } })).status).toBe(403);
+    const { url: host, input } = await prepareHandoff(gatewayUrl, result);
+    const second = await prepareHandoff(gatewayUrl, await (await connect()).json());
+    const mixed = await fetch(gatewayUrl + "/_handoff", { ...input, headers: second.input.headers });
+    expect(mixed.status).toBe(401);
+    suspended = true;
+    const revoked = await fetch(gatewayUrl + "/_handoff", second.input);
+    expect(revoked.status).toBe(401);
+    expect(revoked.headers.has("set-cookie")).toBe(false);
+    suspended = false;
+    const origin = host.origin;
+    const headersOnly = { Host: host.host, Origin: origin };
+    const copied = await fetch(gatewayUrl + "/_handoff?lang=zh", { headers: { Host: host.host } });
+    expect(copied.headers.has("set-cookie")).toBe(false);
+    expect(await copied.text()).not.toContain("location.hash");
+    const post = (headers: Record<string, string>, body: BodyInit) => fetch(gatewayUrl + "/_handoff", { headers, method: "POST", body });
+    expect((await post({ ...headersOnly, Origin: "https://other.test" }, new URLSearchParams({ ticket: result.ticket }))).status).toBe(403);
+    for (const body of [result.ticket, input.body]) {
+      const denied = await post(headersOnly, body);
+      expect(denied.status).toBe(401);
+      expect(denied.headers.has("set-cookie")).toBe(false);
+    }
+    expect((await post({ ...input.headers, Origin: "http://other.test" }, input.body)).status).toBe(403);
     const exchanged = await fetch(gatewayUrl + "/_handoff", input);
     expect(exchanged.status).toBe(204);
     expect((await fetch(gatewayUrl + "/_handoff", input)).status).toBe(401);
     const cookie = exchanged.headers.get("set-cookie")!.split(";")[0]!;
-    const headers = { ...input.headers, Cookie: cookie };
+    const headers = { ...headersOnly, Cookie: cookie };
     const page = await fetch(gatewayUrl, { headers });
     expect(await page.text()).toBe("native DSH");
     expect(page.headers.get("Set-Cookie")).toBeNull();

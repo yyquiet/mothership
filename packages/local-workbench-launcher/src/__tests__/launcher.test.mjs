@@ -124,12 +124,37 @@ test("CLI separates status and errors, accepts legacy status and never echoes in
   }
 }, 15000);
 
+test("a failed launch explains the next action once in the current terminal language", () => {
+  const status = { connected: true, dshState: "failed", runtime: { errorCode: "START_FAILED" } };
+  for (const [reason, zh, en] of [
+    ["NATIVE_READY_TIMEOUT", /60 秒.*重试/, /60 seconds.*retr/i],
+    ["NATIVE_PROCESS_EXITED", /提前退出/, /exited/i],
+    ["EXTENSIONS_FAILED", /扩展/, /extension/i],
+    ["RESOURCE_SYNC_FAILED", /资源/, /resource/i],
+    ["PREPARE_FAILED", /准备/, /prepare/i],
+    [marker, /启动/, /start/i],
+  ]) {
+    const failed = { ...status, startupFailure: reason };
+    const chinese = statusText(failed, "zh");
+    const english = statusText(failed, "en");
+    assert.match(chinese, zh);
+    assert.match(english, en);
+    assert.match(chinese, /无需重新配对.*我的工作台.*重新检查并启动/);
+    assert.match(english, /pair.*My workspace.*Check and start/i);
+    assert.doesNotMatch(chinese + english, /PRIVATE_SENTINEL|START_FAILED|运行包启动失败|Runtime startup failed/);
+    assert.equal(chinese.split("\n").length, 2);
+    assert.equal(english.split("\n").length, 2);
+  }
+  assert.match(statusText({ ...status, runtime: undefined }, "zh"), /重启 DSH/);
+  assert.doesNotMatch(statusText({ ...status, connected: false }, "zh"), /重新检查并启动/);
+});
+
 test("only current runtime failures and terminal operations can appear in status", () => {
   for (const phase of ["ready", "rollingBack", "preparing", "restarting"]) {
     assert.equal(runtimeDiagnostic({ operation: { phase, errorCode: "START_FAILED" } }, "ready"), undefined);
   }
   const state = { dshState: "failed", connected: true };
-  for (const lastError of ["DOWNLOAD_FAILED", "INTEGRITY_FAILED", "INCOMPATIBLE_BASE", "START_FAILED",
+  for (const lastError of ["DOWNLOAD_FAILED", "INTEGRITY_FAILED", "INCOMPATIBLE_BASE",
     "STOP_FAILED", "ROLLBACK_FAILED", "RELEASE_CHANGED", "INTERRUPTED"]) {
     const runtime = runtimeDiagnostic({ lastError }, "failed");
     assert.ok(Object.hasOwn(messages, lastError));

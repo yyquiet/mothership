@@ -40,7 +40,7 @@ export function catalogService(
     resourceId: string,
     versionId: string,
     strictBinding = true,
-  ): Promise<{ reason: Reason; row?: Published }> {
+  ): Promise<{ reason: Reason; row?: Published; pins?: PolicyReference[] }> {
     const row = await store.visible(scope, versionId);
     if (!row || row.resource.id !== resourceId) {
       if (!strictBinding) return { reason: "unavailable" };
@@ -81,7 +81,7 @@ export function catalogService(
       )
         return { reason: "dependency" };
     }
-    return { reason: "allowed", row };
+    return { reason: "allowed", row, pins: [...def.dependencies, ...indirect] };
   }
   async function exact(scope: PluginWorkspaceIdentity, resourceId: string, versionId: string) {
     // Reads only disclose visible, correctly bound pairs. Policy has a strict invalid-binding error instead.

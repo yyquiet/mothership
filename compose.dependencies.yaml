@@ -39,7 +39,7 @@ services:
       retries: 30
 
   sandbox-node: &sandbox-node
-    image: ghcr.io/yyquiet/opensandbox-server:v0.3.0
+    image: ${OPENSANDBOX_SERVER_IMAGE:-ghcr.io/yyquiet/opensandbox-server:v0.3.1}
     privileged: true
     cgroup: host
     command: [sh, /etc/opensandbox/start.sh]

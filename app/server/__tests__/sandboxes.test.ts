@@ -33,6 +33,9 @@ test.skipIf(!database)("a concurrent start uses one allocation and a different m
   let attempts = 0;
   let releases = 0;
   const cluster: Cluster = {
+    async inspectRuntime() { return { state: "running", canStart: false }; },
+    async start() { throw new Error("Unexpected start"); },
+    async ready() { return true; },
     runtime: {
       async initialize() {}, async pools() { return [{id:"default", name:"Default", tags:["usage:workspace"], status:"active", schedulingMode:"count", defaultLeaseSeconds:2592000, maxLeaseSeconds:94608000}]; },
       async nodes() { return [await this.node("sandbox-test-node")]; }, async node(id) { return { id, name:id, poolId:"default", status:"active", healthStatus:"healthy",

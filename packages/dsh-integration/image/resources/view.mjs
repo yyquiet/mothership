@@ -28,6 +28,12 @@ const compactQuantity = value => value >= 1_000_000 ? `${Number((value / 1_000_0
 const periodicRange = ({ start, end }) => `${dateText(date, start)} – ${valueText(date, Date.parse(end) - 1)}`;
 
 const icons = {
+  history: "M3 4v6h6M3.7 9a8.8 8.8 0 1 1-.2 6M12 7.5V12l3.4 2",
+  download: "M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
+  clock: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",
+  check: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12l3 3 5-6",
+  package: "M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5V14",
+  arrow: "M4 12H20M14 6l6 6-6 6",
   layers: "m12 3 9 5-9 5-9-5 9-5Zm9 9-9 5-9-5m18 4-9 5-9-5",
   model: "M8 8h8v8H8zM9 3v5m6-5v5m-6 8v5m6-5v5M3 9h5m-5 6h5m8-6h5m-5 6h5",
   skill: "M8 3h6l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h2Zm6 0v6h5M8 13h8m-8 4h8",
@@ -499,7 +505,7 @@ export function ResourcePanel({ viewer, navigation, leave }) {
     snapshot.preferenceError && h(Notice, { tone: "error" }, resourceFailure(snapshot.preferenceFailure, snapshot.preferenceError)),
     snapshot.preferenceNotice && h("p", { className: "msr-preference-notice", role: "status" }, msg(snapshot.preferenceNotice)),
     status === "denied" ? h(Placeholder, { title: msg("workspaceAccessExpired"), message: msg("reconnectToTheWorkspace"),
-      action: typeof window !== "undefined" && window.__MOTHERSHIP_APPEARANCE__?.consoleUrl ? msg("reconnect") : undefined,
+      action: typeof window !== "undefined" && window.__MOTHERSHIP_WORKBENCH__?.consoleUrl ? msg("reconnect") : undefined,
       onAction: () => window.dispatchEvent(new Event(dshWorkbenchReconnectEvent)) })
       : status === "unavailable" ? h(Placeholder, { title: msg("openTheWorkspaceFromMothership"), message: resourceFailure(snapshot.catalogFailure, "resourcesAndPersonalUsageAreAvailableThrough") })
         : h("div", null, h(ResourceTabs, { category: categoryId, id, catalog, select: selectCategory }),

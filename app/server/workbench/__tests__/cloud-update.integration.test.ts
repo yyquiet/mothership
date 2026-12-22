@@ -118,7 +118,7 @@ test.skipIf(!image || !releaseDir)("real DSH updates Relay and DSH, rolls back o
     const consoleOrigin = "https://console.example.test";
     const url = consoleOrigin + `/api/organizations/${organizationId}/sandboxes/${workspaceId}/dsh-update`;
     const target = { instanceId, providerId: "native", memberId: "member", expiresAt: new Date(Date.now() + 600_000) };
-    const workbench = (descriptor: DshReleaseDescriptor) => createWorkbench({
+    const workbench = (descriptor: DshReleaseDescriptor) => createWorkbench({ platformOrigin: new URL("https://console.example.test"),
       identity: { actor: async headers => headers.get("cookie") === "qa=owner" ?
         { userId: "owner", name: "Owner", email: "owner@example.test", platformAdmin: false } : null },
       workspaces: { ownedTarget: async () => target, adminTarget: async () => { throw Error("unused"); } },
