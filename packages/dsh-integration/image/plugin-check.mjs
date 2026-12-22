@@ -34,11 +34,11 @@ export function inspectionFailure(error) {
 }
 
 /** No distribution action is available through this model-facing adapter. */
-export async function checkProject(pack, { projectId, target }, signal) {
+export async function checkProject(pack, { projectId, target }, signal, cwd) {
   try {
     if (typeof projectId !== "string" || projectId.length > 1024 || !/^(workspace($|\/)|installed\/)/.test(projectId))
       return { status: "unverified", error: { code: "unknown-project" } };
-    const { packageName: name, packageVersion: version, size, sha256 } = await pack.preview(projectId, signal);
+    const { packageName: name, packageVersion: version, size, sha256 } = await pack.preview(pack.sessionProject(projectId, cwd), signal);
     const tips = {
       submission: "Review submission metadata and version before submitting.",
       standalone: "Only bundle defaults travel. Configure models and external services after deployment.",
@@ -79,7 +79,7 @@ export function registerPluginCheck(ctx, defineTool) {
           type: "string",
           required: true,
           description:
-            "workspace, workspace/<relative project> or installed/<native package name>. Only use authorized projects.",
+            "workspace = current session folder. Use workspace/<relative project> or installed/<native package name>. Only use authorized projects.",
         },
         target: { type: "string", enum: ["submission", "standalone"] },
       },
@@ -88,9 +88,9 @@ export function registerPluginCheck(ctx, defineTool) {
         const signal = AbortSignal.any([exec.signal, AbortSignal.timeout(120000)]);
         const pack = workbenchPackager(ctx, async (dir) => {
           const target = await ctx.fs.resolve(join(dir, "package.json"), { signal });
-          if ((await ctx.fs.stat(target, signal))?.type !== "file") throw Error("unknown-project");
+          if ((await ctx.fs.stat(target, signal))?.type !== "file") throw Object.assign(Error("unknown-project"), { code: "unknown-project" });
         });
-        return checkProject(pack, args, signal);
+        return checkProject(pack, args, signal, exec.agent.session.header.cwd);
       },
     }),
   );
@@ -99,7 +99,7 @@ export function registerPluginCheck(ctx, defineTool) {
 /** Tool arguments never choose the owner, browser, upload method or approval. */
 export function registerSubmissionTools(ctx, defineTool) {
   const editable = {
-    projectId: { type: "string", description: "Existing workspace[/project] or installed/package Bundle." },
+    projectId: { type: "string", description: "Existing workspace[/project] relative to the current session folder, or installed/package Bundle." },
     sources: {
       type: "array",
       items: {
@@ -184,7 +184,7 @@ export function registerSubmissionTools(ctx, defineTool) {
             if ((await ctx.fs.stat(file, signal))?.type !== "file")
               throw Object.assign(Error("unknown-project"), { code: "unknown-project" });
           };
-          return service.run(exec.agent.session.id, exec.callId, action, args, signal, authorize);
+          return service.run(exec.agent.session.id, exec.callId, action, args, signal, authorize, exec.agent.session.header?.cwd);
         },
       }),
     );

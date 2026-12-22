@@ -228,8 +228,17 @@ export function createPackager({
     if (!ref) fail('unknown-project');
     return ref;
   }
-  function openSelected(ref, fn) {
-    return atDirectory(ref.root, (dir, check) => descend(dir, check, ref.parts, fn));
+  async function openSelected(ref, fn) {
+    let opened = false;
+    try {
+      return await atDirectory(ref.root, (dir, check) => descend(dir, check, ref.parts, (...args) => {
+        opened = true;
+        return fn(...args);
+      }));
+    } catch (error) {
+      if (!opened && error.code === "ENOENT") fail("unknown-project");
+      throw error;
+    }
   }
   function issueProject(path, ref, preferred) {
     let id = projectIds.get(path);
@@ -239,6 +248,18 @@ export function createPackager({
       projectIds.set(path, id); projectRefs.set(id, ref);
     }
     return id;
+  }
+  // Resolve the native session's cwd on the Host. Only an opaque picker reference crosses into the browser.
+  // Reopen each component below a trusted root without following links, just as for a manual selection.
+  function sessionProject(id, cwd = workspace) {
+    if (id.startsWith("installed/") || cwd === workspace) return id;
+    if (!isAbsolute(cwd) || (id !== "workspace" && !id.startsWith("workspace/"))) fail("unknown-project");
+    const root = [workspace, home].find(base => cwd === base || within(base, cwd));
+    if (!root) fail("unknown-project");
+    const parts = cwd === root ? [] : relative(root, cwd).split(sep);
+    if (id !== "workspace") parts.push(...id.slice(10).split("/"));
+    if (parts.length > 48 || parts.some(part => !allowedFolder(part) || part.startsWith("."))) fail("unknown-project");
+    return issueProject(join(root, ...parts), { root, parts });
   }
   async function projectReference(path) {
     for (const root of [home, workspace]) {
@@ -578,6 +599,7 @@ export function createPackager({
     return { submissionId: result.id };
   }
   return {
+    sessionProject,
     projects,
     directories,
     findProjects,

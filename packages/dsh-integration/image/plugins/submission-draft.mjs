@@ -55,7 +55,7 @@ export function submissionDrafts(isCreator) {
   function sweep(now = Date.now()) {
     for (const [sid, row] of drafts) if (row.expires <= now || !isCreator(sid)) close(sid);
   }
-  function run(sessionId, callId, action, args, signal, authorize) {
+  function run(sessionId, callId, action, args, signal, authorize, cwd) {
     if (!isCreator(sessionId) || !text(callId, 300) || !["open", "get", "update", "check"].includes(action))
       return { status: "unavailable" };
     const row = drafts.get(sessionId);
@@ -78,7 +78,7 @@ export function submissionDrafts(isCreator) {
         resolve(result);
       }
       signal.addEventListener("abort", abort, { once: true });
-      pending.set(sessionId, { callId, action, args, base: row && version(row), end, extend, authorize, signal });
+      pending.set(sessionId, { callId, action, args, base: row && version(row), end, extend, authorize, signal, cwd });
     });
   }
   function browser(input, pack, signal) {
@@ -95,10 +95,21 @@ export function submissionDrafts(isCreator) {
         request.end({ status: "stale" });
         return null;
       }
+      const args = { ...request.args };
+      try {
+        if (request.cwd !== undefined) {
+          const resolve = id => pack.sessionProject(id, request.cwd);
+          if (args.projectId !== undefined) args.projectId = resolve(args.projectId);
+          if (args.sources) args.sources = args.sources.map(row => ({ ...row, projectId: resolve(row.projectId) }));
+        }
+      } catch (error) {
+        request.end({ status: "blocked", code: pluginReason(error.code) ?? "unknown-project" });
+        return null;
+      }
       request.extend();
       request.page = page;
       request.binding = binding;
-      return { action: request.action, args: request.args, ...request.base };
+      return { action: request.action, args, ...request.base };
     }
     if (action === "open") {
       if (!row) {

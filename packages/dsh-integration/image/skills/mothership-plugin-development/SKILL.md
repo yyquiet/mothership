@@ -7,7 +7,7 @@ description: 创造模式开发、修改或准备投稿 DSH 插件时，检查�
 
 检查 Bundle 的 Patch 和入口是否包含在发布文件里，运行依赖能否随包提供，宿主依赖是否匹配。不要把密钥或个人配置放进项目。
 
-每次开发或修改完成，先执行用户已授权的构建，再调用 mothership_plugin_check。projectId 使用工作区项目引用 workspace、workspace/相对项目目录 或原生已安装清单中的 installed/包名。仅检查获准访问的项目。准备投稿时另读 references/submission.md。
+每次开发或修改完成，先执行用户已授权的构建，再调用 mothership_plugin_check。projectId 的 workspace 指当前对话选中的工作区。项目在工作区根目录时用 workspace，子目录用 workspace/相对项目目录，已安装包用 installed/包名。遇到 unknown-project 先核对工作区和相对目录，不要切换检查目标反复重试。仅检查获准访问的项目。准备投稿时另读 references/submission.md。
 
 投稿中发现问题时先说明拟改文件、原因、影响和复检方法。用户明确同意本次方案后才可修改，随后重新构建并复查。只有安装产物时不要直接修补。需要改变业务行为、关键依赖或破坏现有安装时先停止并说明。没有进展时列出剩余问题。
 

@@ -97,6 +97,30 @@ test("only four preparation tools, with the execution session and no model-suppl
   );
   expect(values[0].slice(0, 3)).toEqual(["creator", "actual", "open"]);
 });
+test("submission tools bind the native session folder and expose only picker references to the browser", async () => {
+  const { registerSubmissionTools } = await import("../image/plugin-check.mjs");
+  const { host, input, send } = await setup();
+  const tools = {};
+  registerSubmissionTools({ tools: { register: tool => { tools[tool.name] = tool; } }, get: () => host }, tool => tool);
+  const cwd = "/data/home/my-plugins";
+  const exec = { agent: { session: { id: "one", header: { cwd } } }, callId: "call", signal: new AbortController().signal };
+  const pack = {
+    sessionProject(id, base) {
+      expect(base).toBe(cwd);
+      expect(id).toBe("workspace/demo");
+      return "directory/demo";
+    },
+  };
+  for (const selection of [{ projectId: "workspace/demo" }, { sources: [{ projectId: "workspace/demo", entryIds: ["one"] }] }]) {
+    const request = tools.mothership_submission_open.execute({ ...selection, cwd: "/other" }, exec);
+    const { args } = host.browser({ ...input, action: "take", callId: "call" }, pack);
+    expect(args.projectId ?? args.sources[0].projectId).toBe("directory/demo");
+    expect(JSON.stringify(args)).not.toContain(cwd);
+    send("reject", { callId: "call", code: "unknown-project" });
+    expect((await request).status).toBe("blocked");
+  }
+});
+
 test("a target query does not borrow the active draft's artifact and an unverified check cannot freeze", async () => {
   const { send, tool } = await setup();
   const draft = send("save", {
