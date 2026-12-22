@@ -6,7 +6,7 @@ import { header } from "../ustar.mjs";
 import { buildClient } from "./client.mjs";
 
 // One allowlist for both runtime releases and the server's trusted comparison copy.
-const templates = ["README.md", "Dockerfile", ".dockerignore", "compose.yaml", ".env.example",
+const templates = ["README.md", "README.en.md", "Dockerfile", ".dockerignore", "compose.yaml", ".env.example",
   "install.sh", "start.sh", "deploy.mjs", "package.json", "package-lock.json", "config/standalone.patch.yml"];
 
 export async function writeStandaloneAssets(directory, output) {

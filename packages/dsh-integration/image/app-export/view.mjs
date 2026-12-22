@@ -113,7 +113,9 @@ export function ExportPage({ api }) {
   const [form, setForm] = useState({ name: "", version: "1.0.0", description: "" });
   const [snapshot, setSnapshot] = useState(),
     [progress, setProgress] = useState(),
-    [error, setError] = useState();
+    [error, setError] = useState(),
+    [recentError, setRecentError] = useState(),
+    [pollError, setPollError] = useState();
   const [busy, setBusy] = useState(false),
     [retryJob, setRetryJob] = useState();
   const action = useRef(false),
@@ -126,11 +128,13 @@ export function ExportPage({ api }) {
     if (action.current) return;
     action.current = true;
     setBusy(true);
-    setError(null);
+    // An action owns the surface where it started, even if it opens a different one.
+    const report = recent ? setRecentError : setError;
+    report(null);
     try {
       await callback();
     } catch (failure) {
-      setError(failure);
+      report(failure);
     } finally {
       setBusy(false);
       action.current = false;
@@ -180,9 +184,12 @@ export function ExportPage({ api }) {
           return { ...next, items: [...rows.values()].slice(0, next.total ?? rows.size) };
         });
         const result = await api.host("progress", { id: active }, signal);
-        if (!signal.aborted) setProgress({ ...result, id: active });
+        if (!signal.aborted) {
+          setProgress({ ...result, id: active });
+          setPollError(null);
+        }
       } catch (failure) {
-        if (!signal.aborted) setError(failure);
+        if (!signal.aborted) setPollError({ id: active, failure });
       } finally {
         if (!signal.aborted) timer = setTimeout(poll, 2500);
       }
@@ -276,6 +283,7 @@ export function ExportPage({ api }) {
       await back();
       await projectsFor(undefined, job.pluginNames ?? []);
       setForm({ name: job.name, version: job.version, description: job.description ?? "" });
+      setError(null);
       setRetryJob(job);
       setQuery("");
       setRecent(false);
@@ -335,8 +343,11 @@ export function ExportPage({ api }) {
     recent &&
       data &&
       h(Recent, {
-        error,
-        close: () => setRecent(false),
+        error: recentError ?? (pollError?.id === active ? pollError?.failure : undefined),
+        close: () => {
+          setRecentError(null);
+          setRecent(false);
+        },
         data,
         progress,
         refresh: () => run(async () => setData(await api.list())),

@@ -32,10 +32,10 @@ async function verify() {
   const metadata = await file("manifest.json", 128 * 1024);
   manifest = JSON.parse(metadata);
   identity = digest(metadata);
-  check(manifest.formatVersion === 1 && manifest.templateVersion === "1.0.1" && manifest.nodeVersion === process.versions.node &&
+  check(manifest.formatVersion === 1 && manifest.templateVersion === "1.0.2" && manifest.nodeVersion === process.versions.node &&
     manifest.nodeVersion === "24.24.0" && manifest.pnpmVersion === "11.28.5" && manifest.dshVersion === "0.2.2-rc.5");
   const template = {};
-  for (const name of ["README.md", "Dockerfile", ".dockerignore", "compose.yaml", ".env.example",
+  for (const name of ["README.md", "README.en.md", "Dockerfile", ".dockerignore", "compose.yaml", ".env.example",
     "install.sh", "start.sh", "deploy.mjs", "package.json", "package-lock.json", "config/standalone.patch.yml"]) {
     template[name] = (await file(name, 1024 ** 2)).toString();
   }

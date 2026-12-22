@@ -25,6 +25,27 @@ const submit = async (scenario) => {
 try {
   for (const width of [390, 1280]) {
     await browser("set", "viewport", String(width), "780");
+    await browser("open", url + "&previewError&refreshError");
+    await browser("wait", "input[type=checkbox]");
+    await browser("fill", "input[maxlength='120']", "Example");
+    await browser("click", ".mp-primary");
+    await browser("wait", "[role=alert]");
+    assert.match(await evaluate("document.querySelector('[role=alert]').innerText"), /@agentclientprotocol\/sdk/);
+    await openRecent();
+    await browser("wait", "dialog .me-download");
+    assert.equal(await evaluate("document.querySelector('dialog [role=alert]') === null"), true);
+    await browser("click", "dialog footer button");
+    await browser("wait", "dialog [role=alert]");
+    assert.doesNotMatch(await evaluate("document.querySelector('dialog').innerText"), /@agentclientprotocol\/sdk/);
+    await evaluate("switchLocale()");
+    await browser("wait", "--fn", "document.querySelector('dialog').innerText.includes('Refresh')");
+    await checkSize();
+    await browser("click", "dialog footer button");
+    await browser("wait", "--fn", "!document.querySelector('dialog footer button').disabled && !document.querySelector('dialog [role=alert]')");
+    await browser("press", "Escape");
+    await browser("wait", "[role=alert]");
+    assert.match(await evaluate("document.querySelector('[role=alert]').innerText"), /@agentclientprotocol\/sdk/);
+    assert.equal(await evaluate("calls.filter(c => c === 'preview').length"), 1);
     await browser("open", url + (width === 390 ? "&theme=dark" : ""));
     await browser("wait", "input[type=checkbox]");
     await checkSize();

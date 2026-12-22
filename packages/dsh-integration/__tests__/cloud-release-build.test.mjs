@@ -142,6 +142,19 @@ test("the cloud release carries complete modules and identical inputs give ident
     const { appearance, files: deployment } = JSON.parse(standalone);
     expect(digest(Buffer.from(appearance, "base64"))).toBe(trusted.appearanceSha256);
     expect(digest(JSON.stringify(deployment, null, 2) + "\n")).toBe(trusted.templateSha256);
+    const chinese = deployment["README.md"];
+    const english = deployment["README.en.md"];
+    expect(english).toBeString();
+    expect(chinese).toContain("[English](README.en.md)");
+    expect(english).toContain("[简体中文](README.md)");
+    expect(english.replace("[简体中文](README.md)", "")).not.toMatch(/\p{Script=Han}/u);
+    expect(chinese).not.toContain("Standalone Linux application");
+    for (const command of ["docker compose up -d --build", "docker compose exec app cat data/launch.url",
+      "./install.sh", "./start.sh", "cat data/launch.url", "ssh -L 3080:127.0.0.1:3080 user@host"]) {
+      expect(chinese).toContain(command);
+      expect(english).toContain(command);
+    }
+    expect(deployment[".dockerignore"]).toContain("!README.en.md");
     // Both Linux launchers must scope this to the DSH process, not every tool in its environment.
     for (const launcher of [deployment["deploy.mjs"], files.get("relay.mjs")]) {
       expect(launcher).toMatch(/spawn\(process\.execPath,\s*\[\s*"--report-exclude-network",\s*\w+,\s*"web"/);

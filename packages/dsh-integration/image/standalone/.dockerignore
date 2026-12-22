@@ -1,5 +1,6 @@
 **
 !README.md
+!README.en.md
 !Dockerfile
 !.dockerignore
 !compose.yaml

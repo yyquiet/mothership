@@ -29,6 +29,17 @@ if (query.has("blocked")) {
 }
 const data = { enabled: !query.has("disabled"), limits: { maxBundles: 50, maxBytes: 524288000 }, items: [] };
 const id = crypto.randomUUID();
+if (query.has("previewError"))
+  data.items.push({
+    id,
+    name: "Existing app",
+    version: "1.0.0",
+    createdAt: new Date().toISOString(),
+    status: "ready",
+    expiresAt: new Date(Date.now() + 86400000).toISOString(),
+    sha256: "e".repeat(64),
+    size: 256,
+  });
 if (query.has("quota"))
   data.items.push({
     id,
@@ -68,6 +79,10 @@ window.fetch = async (path, options) => {
   calls.push(options.method);
   if (query.has("denied")) return new Response(null, { status: 403 });
   const headers = { "x-mothership-plugin-binding": "fixture" };
+  if (query.has("previewError") && calls.includes("preview") && query.has("refreshError")) {
+    query.delete("refreshError");
+    return Response.json({ requestId: id, error: { code: "APP_EXPORT_INTERRUPTED", message: "Interrupted" } }, { status: 503, headers });
+  }
   const offset = Number(new URL(path, location.href).searchParams.get("offset"));
   let result = { ...data, total: data.items.length, items: data.items.slice(offset, offset + 20) };
   if (path.endsWith("/cancel")) {
@@ -142,6 +157,10 @@ apply({
         }
         if (["unprepare", "release"].includes(input.method)) prepared = undefined;
         if (input.method === "preview") {
+          if (query.has("previewError")) {
+            const diagnostic = { rule: "unbundled-dependency", file: "package.json", reference: "@agentclientprotocol/sdk" };
+            return { ok: true, value: { error: "OPEN_DEPENDENCY", packageName: input.selected[0], issue: { diagnostic } } };
+          }
           const selected = projects.filter((p) => input.selected.includes(p.name));
           ok = {
             previewId: crypto.randomUUID(),

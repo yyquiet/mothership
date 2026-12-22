@@ -1,6 +1,6 @@
 {
   "name": "standalone-dsh-runtime",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.2-rc.5",
