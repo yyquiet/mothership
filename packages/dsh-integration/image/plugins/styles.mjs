@@ -303,8 +303,10 @@ html:has(.ms-plugin-market.mp-dialog[open]){overflow:hidden}
 .ms-plugin-market .mp-submission-success>span{color:var(--ms-success);font-size:24px}
 .ms-plugin-market .mp-submission-note{margin-top:24px}
 @media(max-width:1100px){.ms-plugin-market .mp-history-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.ms-plugin-market.mp-guide>button{width:100%;justify-content:flex-start;text-align:start;padding:14px 20px;border-radius:16px}
-.ms-plugin-market.mp-guide small{display:block;color:var(--ms-muted)}
+.ms-plugin-market.mp-guide>button{width:100%;justify-content:flex-start;gap:14px;text-align:start;padding:14px 20px;border-radius:var(--dsl-guide-entry-radius,16px);font-weight:400;line-height:1.4}
+.ms-plugin-market.mp-guide>button>svg{flex:none;color:var(--ms-muted)}
+.ms-plugin-market.mp-guide>button>span{display:flex;flex-direction:column;min-width:0;gap:3px}
+.ms-plugin-market.mp-guide small{font-size:11px;color:var(--ms-placeholder,var(--ms-muted))}
 ${submissionStyles}
 @container (max-width:700px){${compactAuthor}}
 @media(max-width:700px){${compactAuthor}

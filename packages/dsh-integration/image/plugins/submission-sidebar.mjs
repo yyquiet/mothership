@@ -1,6 +1,7 @@
 import { createElement as h, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { newRequestId } from "@mothership/api/client";
 import { msg, subscribeLocale, displayLocale } from "../locale.mjs";
+import { ResourceIcon } from "../resources/view.mjs";
 import { submissionController } from "./submission-controller.mjs";
 import { registerSubmissionChat } from "./submission-chat.mjs";
 import { Receipt } from "./views/submission-receipt.mjs";
@@ -145,7 +146,8 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
       h(
         Button,
         { "data-sidebar-right-guide-entry": kind, onClick: () => tab.actions.openTab(kind, { replaceTab: true }) },
-        h("span", null, h("strong", null, msg("submissionGuideTitle")), h("small", null, msg("submissionGuideHint"))),
+        h(ResourceIcon, { name: "plugin", size: 26 }),
+        h("span", null, h("span", null, msg("submissionGuideTitle")), h("small", null, msg("submissionGuideHint"))),
       ),
     );
   }
