@@ -18,7 +18,13 @@ function setup() {
   const api = { submissions: async () => [], target: async () => ({ resourceId: null }) };
   const remote = async (method, args) =>
     method === "draft"
-      ? host.browser({ ...args, binding: "b".repeat(64) }, mock, controller.signal)
+      ? Promise.resolve(host.browser({ ...args, binding: "b".repeat(64) }, mock, controller.signal)).then((result) => {
+          if (mock.loseReply === args.action) {
+            delete mock.loseReply;
+            throw { transport: true };
+          }
+          return result;
+        })
       : method === "preview"
         ? mock.preview()
         : [];
@@ -61,6 +67,43 @@ test("read-only lookup has no draft, user edits supersede pending tool results a
   await client.release();
   await client.close();
   expect((await host.run("s", "call", "check", opened, new AbortController().signal)).status).toBe("stale");
+});
+
+test("reconnect reconciles lost save, freeze and release replies without retrying submission", async () => {
+  const { client, call, mock } = setup();
+  await call("open", { projectId: "workspace", notes: "draft" });
+  mock.loseReply = "save";
+  client.memory.notes = "edited";
+  client.changed();
+  await client.ping();
+  expect(client.error).toBeFalsy();
+  expect((await call("get")).notes).toBe("edited");
+  mock.loseReply = "freeze";
+  await expect(client.freeze()).rejects.toEqual({ transport: true });
+  await client.ping();
+  expect((await call("get")).notes).toBe("edited");
+  await client.freeze();
+  mock.loseReply = "release";
+  await expect(client.release()).rejects.toEqual({ transport: true });
+  await client.ping();
+  expect(client.error).toBeFalsy();
+  client.memory.notes = "new edit";
+  client.changed();
+  await client.ping();
+  expect((await call("get")).notes).toBe("new edit");
+  await client.close();
+});
+
+test("a lost agent response restores the acknowledged preview on reconnect", async () => {
+  const { client, call, mock } = setup();
+  mock.loseReply = "finish";
+  const result = await call("open", { projectId: "workspace", notes: "review" });
+  expect(result.status).toBe("ready");
+  await client.ping();
+  expect(client.memory.notes).toBe("review");
+  expect(client.memory.step).toBe(3);
+  await client.freeze();
+  await client.close();
 });
 
 test("a denied target lookup preserves the other plugin's draft", async () => {

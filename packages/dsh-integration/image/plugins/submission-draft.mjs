@@ -124,7 +124,7 @@ export function submissionDrafts(isCreator) {
     }
     if (!row || id !== row.id) stale();
     row.expires = expires;
-    if (action === "ping") return version(row);
+    if (action === "ping") return { ...version(row), locked: !!row.locked };
     if (action === "close") {
       close(sessionId);
       return null;

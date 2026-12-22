@@ -12,6 +12,7 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
   const signal = lifetime.signal;
   let revision,
     closing,
+    uncertain,
     edits = 0,
     saved,
     queue = Promise.resolve(),
@@ -24,10 +25,24 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
   const enqueue = (fn, report = true) => {
     const task = queue.then(fn);
     queue = task.catch((error) => {
-      if (report && !signal.aborted) client.fail(error);
+      if (report && !signal.aborted && error !== client.error) client.fail(error);
     });
     return task;
   };
+  // Only one write may be awaiting acknowledgement for this page. Never replay a tool or an upload.
+  async function write(action, data, accepted) {
+    if (uncertain) throw { transport: true };
+    try {
+      revision = await send(action, { ...revision, ...data });
+    } catch (error) {
+      if (error?.transport && !signal.aborted) {
+        uncertain = { action, accepted };
+        client.fail(error);
+      }
+      throw error;
+    }
+    accepted?.();
+  }
   async function open() {
     if (revision) return;
     const result = await send("open");
@@ -76,7 +91,7 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
       edits++;
       // Coalesce queued keystrokes. A keystroke immediately invalidates in-flight agent proposals.
       void enqueue(async () => {
-        if (saved === current) revision = await send("save", { ...revision, fields: current });
+        if (saved === current) await write("save", { fields: current });
       });
     },
     async remote(method, args, abort, callId) {
@@ -154,11 +169,12 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
         await enqueue(async () => {
           fresh();
           const fields = draftFields(next.memory);
-          revision = await send("finish", { ...revision, callId, fields, result: { status: next.status } });
-          if (edits !== start || signal.aborted || client.busy || client.memory.attempt) return;
-          saved = fields;
-          client.memory = next.memory;
-          client.generation++;
+          await write("finish", { callId, fields, result: { status: next.status } }, () => {
+            if (edits !== start || signal.aborted || client.busy || client.memory.attempt) return;
+            saved = fields;
+            client.memory = next.memory;
+            client.generation++;
+          });
         }, false);
       } catch (error) {
         if (taken) await send("reject", { callId, code: error.code }).catch(() => {});
@@ -179,30 +195,38 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
       await enqueue(async () => {
         if (locked) return;
         if (client.error || !revision) stale();
-        revision = await send("freeze", revision);
+        await write("freeze");
         locked = true;
       }, false);
     },
     async release() {
       if (locked)
         await enqueue(async () => {
-          revision = await send("release", revision);
+          await write("release");
           locked = false;
         });
     },
     async ping() {
       if (!revision || signal.aborted) return;
       try {
-        await queue;
-        const current = await send("ping", revision);
-        if (client.error?.transport && current.revision === revision.revision && !locked) {
+        return await enqueue(async () => {
+          const current = await send("ping", revision);
+          if (!client.error?.transport) return current;
+          const delta = current.revision - revision.revision;
+          if (current.id !== revision.id || (delta !== 0 && !(uncertain && delta === 1))) stale();
+          if (current.locked && !["freeze", "release"].includes(uncertain?.action)) stale();
+          if (delta) uncertain.accepted?.();
+          revision = { id: current.id, revision: current.revision };
+          uncertain = undefined;
+          // A failed freeze never reached the upload. Return to review for a new human confirmation.
+          if (current.locked) await write("release");
+          locked = false;
+          if (!client.memory.open) client.memory = { open: true };
+          await write("save", { fields: draftFields(client.memory) });
           client.error = null;
-          await enqueue(async () => {
-            revision = await send("save", { ...revision, fields: draftFields(client.memory) });
-          });
           notify();
-        }
-        return current;
+          return revision;
+        }, false);
       } catch (e) {
         if (!signal.aborted && !e?.transport) client.fail(e);
       }
