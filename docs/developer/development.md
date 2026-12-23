@@ -38,6 +38,8 @@ MOTHERSHIP_TEST_DATABASE_URL='<test-postgres-url>' bun run test
 
 将占位符替换为测试库连接地址；未设置 `MOTHERSHIP_TEST_DATABASE_URL` 时，数据库用例会跳过。测试账号需要 `CREATEDB`：全局对账与工作台夹具会创建、迁移并删除自己的临时库，避免互相读取或修改其他用例的数据。权限改动覆盖拒绝访问，沙盒改动覆盖重复操作与失败恢复，跨包改动验证端到端行为。
 
+工作台会话恢复测试使用独立 Redis 7 实例。设置 `MOTHERSHIP_TEST_REDIS_URL` 后运行 `bun test app/server/workbench/__tests__/redis-session.test.ts`，验证网关重启后的 HTTP 和 WebSocket、原登录撤销、跨主机拒绝、固定期限及存储故障。多账号恢复测试还需设置上述 PostgreSQL 测试库。CI 已提供两种测试服务。未设置测试地址时跳过相应外部依赖用例。
+
 安装 `agent-browser` 和其 Chromium 后，可运行 `bun app/web/src/__tests__/account-api.browser.mjs`，使用独立浏览器与临时 HTTP 服务检查普通请求并发、续期响应与账号切换的先后顺序，以及取消请求后的账号一致性；不连接业务服务。
 
 运行 `bun run --cwd app build:web` 后，可用 `bun app/web/src/__tests__/permissions.browser.mjs` 检查只读角色、账号切换、六类授权请求与桌面和手机确认弹窗。该脚本使用本地模拟接口。

@@ -19,6 +19,7 @@ import { manifestAccess } from "./workbench/manifest-access";
 import { localPluginRuntime } from "./workbench/local-runtime";
 import { pluginRuntimeAccess } from "./workbench/plugin-runtime";
 import { createWorkbench } from "./workbench/gateway";
+import { redisSessionStore } from "./workbench/session-store";
 import {
   credentialInstance,
   relayKey,
@@ -55,7 +56,7 @@ export async function assembleBusiness(
   MOTHERSHIP_URL: string,
   restart?: () => void,
 ) {
-  const { platformOrigin, workbench: workbenchConfig, resourceOrigin, releaseOrigin, knowledgeSettings, knowledgeOidc } =
+  const { platformOrigin, workbench: workbenchConfig, redisUrl, resourceOrigin, releaseOrigin, knowledgeSettings, knowledgeOidc } =
     deploymentConfig({ ...process.env, MOTHERSHIP_URL });
   const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
   const releaseDir = process.env.MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR;
@@ -531,6 +532,7 @@ export async function assembleBusiness(
           workspaces: sandboxes?.service,
           cluster: settings ?? undefined,
           ...workbenchConfig,
+          relayStore: redisUrl ? redisSessionStore(redisUrl, BETTER_AUTH_SECRET, identity.workbenchCookie) : undefined,
           local: local ?? undefined,
           platformOrigin,
           relaySecret: BETTER_AUTH_SECRET,

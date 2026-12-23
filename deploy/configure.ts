@@ -13,6 +13,7 @@ function deploymentDefaults() {
     RUSTFS_PORT: "19000", RUSTFS_CONSOLE_PORT: "19001", RUSTFS_DATA_EXTERNAL_VOLUME: "false",
     SANDBOX_BRIDGE_CIDR: "172.30.0.1/24", SANDBOX_PORT_MIN: "19230", SANDBOX_PORT_MAX: "19330",
     TOOL_SANDBOX_BRIDGE_CIDR: "172.31.0.1/24", TOOL_SANDBOX_PORT_MIN: "19430", TOOL_SANDBOX_PORT_MAX: "19530",
+    WORKBENCH_REDIS_PORT: "16379", WORKBENCH_REDIS_PASSWORD: secret(),
     POSTGRES_DB: "mothership", POSTGRES_PASSWORD: secret(), BETTER_AUTH_SECRET: secret(),
     CLUSTER_KEY: secret(), CLUSTER_ENCRYPTION_KEY: secret().slice(0, 32), NODE_KEY: secret(), TOOL_NODE_KEY: secret(), FRP_TOKEN: secret(),
     CLUSTER_POOL: "default", NODE_ID: "local-node", DSH_ALLOWED_IMAGES: "", SANDBOX_CPU: "1", SANDBOX_MEMORY_MB: "1024", SANDBOX_DISK_GB: "5",
@@ -62,7 +63,7 @@ export async function configure(input: Record<string, string> = {}) {
     throw new ConfigurationError("CONFIG_SANDBOX_PORT_RANGE_OVERLAP");
   }
   const publishedPorts = new Map<number, string>();
-  for (const key of ["WEB_PORT", "API_PORT", "WORKBENCH_PORT", "POSTGRES_PORT", "CLUSTER_PORT", "NODE_PORT",
+  for (const key of ["WEB_PORT", "API_PORT", "WORKBENCH_PORT", "WORKBENCH_REDIS_PORT", "POSTGRES_PORT", "CLUSTER_PORT", "NODE_PORT",
     "TOOL_NODE_PORT", "GATEWAY_PORT", "RUSTFS_PORT", "RUSTFS_CONSOLE_PORT"]) {
     const value = port(key);
     const previous = publishedPorts.get(value);
@@ -79,7 +80,8 @@ export async function configure(input: Record<string, string> = {}) {
       throw new ConfigurationError("CONFIG_RESOURCE_ID_INVALID", key);
   if (values.CLUSTER_POOL === values.TOOL_CLUSTER_POOL || values.NODE_ID === values.TOOL_NODE_ID)
     throw new ConfigurationError("CONFIG_CLUSTER_ID_CONFLICT");
-  const volumeDefaults = { POSTGRES_VOLUME: "mothership-postgres", LITELLM_DB_VOLUME: `${values.COMPOSE_PROJECT_NAME}-litellm-db`, CLUSTER_VOLUME: "mothership-cluster",
+  const volumeDefaults = { WORKBENCH_REDIS_VOLUME: `${values.COMPOSE_PROJECT_NAME}-workbench-redis`,
+    POSTGRES_VOLUME: "mothership-postgres", LITELLM_DB_VOLUME: `${values.COMPOSE_PROJECT_NAME}-litellm-db`, CLUSTER_VOLUME: "mothership-cluster",
     DOCKER_VOLUME: "mothership-docker", OPENSANDBOX_VOLUME: "mothership-opensandbox", WORKSPACE_VOLUME: "mothership-workspace",
     TOOL_DOCKER_VOLUME: "mothership-tool-docker", TOOL_OPENSANDBOX_VOLUME: "mothership-tool-opensandbox", TOOL_WORKSPACE_VOLUME: "mothership-tool-workspace",
     SKILL_ARTIFACT_VOLUME: `${values.COMPOSE_PROJECT_NAME}-skills`, RUSTFS_DATA_VOLUME: `${values.COMPOSE_PROJECT_NAME || "mothership"}_rustfs` };
@@ -96,8 +98,8 @@ export async function configure(input: Record<string, string> = {}) {
   }
   if (new TextEncoder().encode(values.CLUSTER_ENCRYPTION_KEY).length !== 32)
     throw new ConfigurationError("CONFIG_CLUSTER_KEY_INVALID");
-  // These values are interpolated into PostgreSQL URLs and TOML, so keep them URL-safe.
-  for (const key of ["POSTGRES_PASSWORD", "POSTGRES_DB", "LITELLM_DB_PASSWORD", "NODE_KEY", "TOOL_NODE_KEY"])
+  // These values are interpolated into service URLs and TOML, so keep them URL-safe.
+  for (const key of ["WORKBENCH_REDIS_PASSWORD", "POSTGRES_PASSWORD", "POSTGRES_DB", "LITELLM_DB_PASSWORD", "NODE_KEY", "TOOL_NODE_KEY"])
     if (!/^[A-Za-z0-9_-]+$/.test(values[key]!))
       throw new ConfigurationError("CONFIG_UNSAFE_CHARACTERS", key);
   if (values.LITELLM_DB_PASSWORD === values.POSTGRES_PASSWORD)
@@ -132,6 +134,7 @@ export async function configure(input: Record<string, string> = {}) {
   const app: Record<string, string> = {
     HOST: "0.0.0.0", PORT: values.API_PORT!, WEB_PORT: values.WEB_PORT!, WEB_HOST: "127.0.0.1",
     VITE_API_TARGET: `http://127.0.0.1:${values.API_PORT}`,
+    MOTHERSHIP_WORKBENCH_REDIS_URL: `redis://:${values.WORKBENCH_REDIS_PASSWORD}@127.0.0.1:${values.WORKBENCH_REDIS_PORT}`,
     DATABASE_URL: `postgres://mothership:${values.POSTGRES_PASSWORD}@127.0.0.1:${values.POSTGRES_PORT}/${values.POSTGRES_DB}`,
     BETTER_AUTH_SECRET: values.BETTER_AUTH_SECRET!, MOTHERSHIP_URL: consoleOrigin,
     CLUSTER_URL: `http://127.0.0.1:${values.CLUSTER_PORT}`, CLUSTER_KEY: values.CLUSTER_KEY!, CLUSTER_POOL: values.CLUSTER_POOL!, CLUSTER_NODE: values.NODE_ID!,
