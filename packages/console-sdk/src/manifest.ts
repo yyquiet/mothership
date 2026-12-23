@@ -7,7 +7,7 @@ import { key, label, version, definitions, checkDefinitions } from "./definition
 import { ContractError, safeField as field } from "./schema";
 
 /** 宿主支持的静态协议版本，不依赖构建工具的发布版本。 */
-export const contractVersion = "2.1.0";
+export const contractVersion = "2.2.0";
 const slotPoints = ["knowledge.detail.tabs", "header.actions", "account.menu"] as const;
 const feature = key.optional();
 const permissions = z
@@ -88,7 +88,10 @@ export const manifestSchema = z.strictObject({
         ...navigation,
         pageKey: key.optional(),
         feature,
-        storage: z.strictObject({ space: key, pathField: field }).optional(),
+        storage: z.union([
+          z.strictObject({ space: key, pathField: field }),
+          z.strictObject({ space: key, readAll: z.literal(true) }),
+        ]).optional(),
         protocol: z.int().positive(),
         fields: z.record(field, label),
         inputs: z.record(field, label),
@@ -155,10 +158,13 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     throw new ContractError("manifest.json." + (issue.path.join(".") || "root"), "声明无效");
   }
   const m = parsed.data;
-  // 未使用新增入口的既有 ZIP 仍可按原 2.0 契约装配，包括精确锁定宿主的包。
-  const transfers = m.operations.some(op => op.transfers) || m.resources.some(resource => resource.storage);
-  if (!satisfies(contractVersion, m.host) && (transfers || !satisfies("2.0.0", m.host)))
-    throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE", { declared: m.host, current: contractVersion });
+  // 精确锁定旧契约的包仍可加载，但不能借旧版本声明启用后来新增的文件能力。
+  if (!satisfies(contractVersion, m.host)) {
+    const space = m.resources.some(r => r.storage && "readAll" in r.storage);
+    const transfers = m.operations.some(op => op.transfers) || m.resources.some(r => r.storage);
+    if (space || !(satisfies("2.1.0", m.host) || (!transfers && satisfies("2.0.0", m.host))))
+      throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE", { declared: m.host, current: contractVersion });
+  }
   if (!!m.capabilities?.scheduler !== !!m.schedules) throw new ContractError("schedules", "调度能力与任务必须同时提供", "SDK_SCHEDULE_REQUIRED");
   checkDefinitions(m);
   try { validateGroupSet([m]); }
@@ -207,13 +213,14 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     if (item.storage && !keys.has("storage." + item.storage)) throw new ContractError(item.key + ".feature", "功能未声明文件空间");
   }
   for (const service of Object.values(m.services?.provides ?? {})) associate(service, false, true);
-  // 资源只读发布定义选中的单个文件，不能从工具入参或其他入口继承空间权限。
+  // 单文件和整空间都必须单独声明读权限，不能从其他入口继承。
   for (const resource of m.resources) {
     if (!resource.storage) continue;
-    const { space, pathField } = resource.storage;
+    const { space } = resource.storage;
     const path = `resources.${resource.key}.storage`;
     if (!m.capabilities?.storage?.[space]?.permissions.includes("read")) throw new ContractError(path, "资源需要可读文件空间");
-    if (!Object.hasOwn(resource.fields, pathField)) throw new ContractError(path + ".pathField", "文件路径须来自资源定义");
+    if ("pathField" in resource.storage && !Object.hasOwn(resource.fields, resource.storage.pathField))
+      throw new ContractError(path + ".pathField", "文件路径须来自资源定义");
     if (!associate(resource, false, false).has("storage." + space)) throw new ContractError(path, "功能未声明文件空间");
   }
   for (const key of Object.keys(m.capabilities?.models ?? {})) if (!used.has("models." + key))

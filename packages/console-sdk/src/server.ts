@@ -34,6 +34,9 @@ export interface ExtensionStorage {
   createDownloadTicket?(path: string): Promise<FileTicket>;
 }
 
+/** 仅 readAll 资源的 MCP 调用可用。路径相对于声明的文件空间，不能指定安装实例或切换空间。 */
+export type ResourceStorage = Required<Pick<ExtensionStorage, "read" | "readBytes" | "list" | "stat" | "createDownloadTicket">>;
+
 /** 只有当前调用持有代理；可选依赖没有可用实现时该属性不存在。 */
 type Consumers<T extends Extension> = NonNullable<NonNullable<T["services"]>["consumes"]>;
 type Providers<T extends Extension> = NonNullable<NonNullable<T["services"]>["provides"]>;
@@ -111,19 +114,24 @@ export interface ScheduleInvocation<T extends Extension = Extension> extends Pic
   scheduledAt: string;
   config: Pick<Invocation["config"], "read">;
 }
-/** Only declared handlers and tools may be returned by activate. */
-export interface Contribution {
+type ResourceHandler<Storage> = (request: {
+  definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal;
+  /** 工作台表单调用没有 MCP 运行身份，因此不提供文件代理。 */
+  storage?: Storage;
+}) => string | Promise<string>;
+
+/** 未传入清单的旧入口保留单文件签名；使用 Activate<typeof extension> 按资源键推导。 */
+export interface Contribution<Storage = ResourceFile> {
   services?: Record<string, Record<string, (request: ServiceInvocation) => unknown>>;
   schedules?: Record<string, (request: ScheduleInvocation) => void | Promise<void>>;
   handlers?: Record<string, (request: Invocation) => unknown>;
-  resources?: Record<
-    string,
-    (request: { definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal; storage?: ResourceFile }) => string | Promise<string>
-  >;
+  resources?: Record<string, ResourceHandler<Storage>>;
   dispose?: () => void | Promise<void>;
 }
 type Activated<T extends Extension | undefined> = T extends Extension
-  ? Omit<Contribution, "handlers" | "services" | "schedules"> & ([OperationOf<T>] extends [never] ? { handlers?: never } : { handlers: Handlers<T> })
+  ? Omit<Contribution, "handlers" | "services" | "schedules" | "resources"> & ([OperationOf<T>] extends [never] ? { handlers?: never } : { handlers: Handlers<T> })
+    & { resources?: { [R in NonNullable<T["contributes"]["resources"]>[number] as R["key"]]:
+      ResourceHandler<R extends { storage: { readAll: true } } ? ResourceStorage : ResourceFile> } }
     & (T extends { services: { provides: object } } ? { services: TypedServices<T> } : { services?: never })
     & { schedules?: Record<string, (request: ScheduleInvocation<T>) => void | Promise<void>> }
   : Contribution;

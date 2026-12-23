@@ -1716,23 +1716,11 @@ test.skipIf(!url)("文件票据：先提交者生效，迟到上传不覆盖新�
   expect((await get("legacy")).data.value).toBe("end");
 });
 
-test.skipIf(!url)("MCP 文件票据：绑定工作台、组织成员、Agent 和资源版本，每次下载重验权限", async () => {
-  await using f = await packageHost();
-  const { upload, put, type, get } = await transferHost(f);
-  expect((await put((await upload(8)).data.url, "approved")).status).toBe(200);
+async function resourceDownloads(f: Awaited<ReturnType<typeof packageHost>>) {
   const { db } = f;
-  const { identity, cookie, request, scope, signInMember } = await enterpriseFixture(db);
-  const member = (await identity.actor(new Headers({ cookie: await signInMember() })))!;
-  const other = await enterpriseFixture(db);
-  const invitation = await request(identity.plugin, `/api/organizations/${scope.organizationId}/invitations`, {
-    cookie, body: { email: `peer-${crypto.randomUUID()}@example.test`, role: "member" },
-  });
-  const peer = await request(identity.plugin, "/api/invitations/accept", {
-    body: { token: (await invitation.json()).token, name: "Peer", password: "peer integration password" },
-  });
-  expect(peer.ok).toBe(true);
-  const bindings = new Map([["Bearer A", { instance: "one", scope }], ["Bearer B", { instance: "two", scope }],
-    ["Bearer C", { instance: "three", scope: other.scope }], ["Bearer D", { instance: "four", scope: { ...scope, memberId: (await peer.json()).id } }]]);
+  const enterprise = await enterpriseFixture(db);
+  const { identity, cookie, request, scope } = enterprise;
+  const bindings = new Map([["Bearer A", { instance: "one", scope }], ["Bearer B", { instance: "two", scope }]]);
   const binding = (req: Request) => bindings.get(req.headers.get("Authorization") ?? "");
   const resources = createExtensionResourcesModule({ db, identity, registry: f.host.registry,
     access: async req => binding(req)?.scope ?? null, runtimeReference: req => binding(req)?.instance,
@@ -1754,6 +1742,83 @@ test.skipIf(!url)("MCP 文件票据：绑定工作台、组织成员、Agent 和
     await change(root, "/organizations", { organizationIds: null });
     return { root, id: version.id, resourceId: id };
   }
+  return { ...enterprise, bindings, resources, app, publish, change };
+}
+
+test.skipIf(!url)("MCP 只读空间：一个工具按目录查询、分别签票，表单、其他工作台和撤权后不能取文件", async () => {
+  await using f = await packageHost();
+  const result = await f.upload(pack({ key: "library", name: "组件库", version: "1.0.0", host: "^2.2.0",
+    capabilities: { storage: { components: { permissions: ["read", "write", "delete"], purpose: "组件" },
+      internal: { permissions: ["read", "write"], purpose: "内部文件" } } },
+    features: { view: { name: "查询", requires: ["storage.components"] }, admin: { name: "内部", requires: ["storage.internal"] } },
+    contributes: {
+      operations: ["components", "internal"].map(space => ({ key: space, feature: space === "internal" ? "admin" : "view",
+        method: "POST" as const, storage: space, output: z.strictObject({}) })),
+      resources: [{ key: "catalog", feature: "view", title: "组件", protocol: 1, fields: {}, inputs: { name: "名称" },
+        tool: "lookup", description: "查询组件", storage: { space: "components", readAll: true } }],
+    } }, `export function activate(){return {handlers:{
+      components:async({storage})=>{
+        await storage.write('git/2.47','first');await storage.write('git/2.48','second');
+        await storage.write('jq/1.8','third');return {};
+      },
+      internal:async({storage})=>{await storage.write('git/secret','private');return {}},
+    },resources:{catalog:async({storage,input})=>{
+      if (!storage) return 'form';
+      if (storage.write || storage.delete || storage.createUploadTicket) throw Error();
+      const paths = (await storage.list(input.name)).sort();
+      return JSON.stringify(await Promise.all(paths.map(async path=>({path, size:(await storage.stat(path)).size,
+        text:await storage.read(path), bytes:(await storage.readBytes(path)).length,
+        ticket:await storage.createDownloadTicket(path)}))));
+    }}}}`));
+  expect(result.status, result.text).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  const [{ installationId, generation }] = await f.host.registry();
+  for (const op of ["components", "internal"]) {
+    const saved = await f.host.call(`/api/v1/extensions/${installationId}/operations/${op}`, "POST", {}, { "X-Mothership-Generation": generation });
+    expect(saved.status, saved.text).toBe(200);
+  }
+  const { scope, resources, app, request, publish, change } = await resourceDownloads(f);
+  const version = await publish("/api/extension-resources", { type: "library.catalog", generation, installationId, values: {} });
+  expect(await resources.run(scope, version.resourceId, version.id, { name: "git" }, AbortSignal.timeout(3000), crypto.randomUUID()))
+    .toEqual({ text: "form" });
+  const rpc = (name?: string) => request(app, `/api/v1/runtime/extension-resources/${version.id}`, {
+    bearer: "A", headers: { Accept: "application/json, text/event-stream" },
+    body: { jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name: "lookup", arguments: { name } } : {} },
+  });
+  expect((await (await rpc()).json()).result.tools).toEqual([expect.objectContaining({ name: "lookup" })]);
+  const lookup = async (name: string) => JSON.parse((await (await rpc(name)).json()).result.content[0].text);
+  const matches = await lookup("git");
+  expect(matches).toMatchObject([{ path: "git/2.47", size: 5, bytes: 5, text: "first" }, { path: "git/2.48", size: 6, bytes: 6, text: "second" }]);
+  expect(matches).toHaveLength(2);
+  expect(await lookup("jq")).toMatchObject([{ path: "jq/1.8" }]);
+  expect(await lookup("unknown")).toEqual([]);
+  expect((await (await rpc("../internal")).json()).error.code).toBe(-32603);
+  for (const { text, ticket } of matches) {
+    expect(await (await request(app, ticket.url, { bearer: "A" })).text()).toBe(text);
+    expect((await request(app, ticket.url, { bearer: "B" })).status).toBe(403);
+  }
+  await change(version.root, "/organizations", { organizationIds: [], userIds: [] });
+  expect((await rpc("git")).status).toBe(403);
+  for (const { ticket } of matches) expect((await request(app, ticket.url, { bearer: "A" })).status).toBe(403);
+}, 15_000);
+
+test.skipIf(!url)("MCP 文件票据：绑定工作台、组织成员、Agent 和资源版本，每次下载重验权限", async () => {
+  await using f = await packageHost();
+  const { upload, put, type, get } = await transferHost(f);
+  expect((await put((await upload(8)).data.url, "approved")).status).toBe(200);
+  const { identity, cookie, request, scope, signInMember, bindings, app, publish, change } = await resourceDownloads(f);
+  const member = (await identity.actor(new Headers({ cookie: await signInMember() })))!;
+  const other = await enterpriseFixture(f.db);
+  const invitation = await request(identity.plugin, `/api/organizations/${scope.organizationId}/invitations`, {
+    cookie, body: { email: `peer-${crypto.randomUUID()}@example.test`, role: "member" },
+  });
+  const peer = await request(identity.plugin, "/api/invitations/accept", {
+    body: { token: (await invitation.json()).token, name: "Peer", password: "peer integration password" },
+  });
+  expect(peer.ok).toBe(true);
+  bindings.set("Bearer C", { instance: "three", scope: other.scope });
+  bindings.set("Bearer D", { instance: "four", scope: { ...scope, memberId: (await peer.json()).id } });
   const definition = { type: "archives.file", generation: type.generation, installationId: type.installationId };
   const version = await publish("/api/extension-resources", { ...definition, values: { path: "approved" } });
   const second = await publish("/api/extension-resources", { ...definition, values: { path: "private" } });

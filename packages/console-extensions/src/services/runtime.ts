@@ -370,11 +370,15 @@ export function createRuntime(deps: Dependencies) {
             const storage = r.storage;
             const result = await item.worker!.channel.request({ kind: "resource", key: r.key, definition, input },
               AbortSignal.any([signal, item.scope.signal]), storage && workspace ? active => {
-                // 只把无路径参数的单文件代理交给资源，绝不把通用 storage 注册在本次调用上。
-                const path = definition[storage.pathField];
                 const issue = tickets.issuer({ kind: "resource", id: item.id, generation: item.generation, key: r.key, ...workspace });
                 const files = storageFor(deps.objectStore, repo.files, item, active, false, item.manifest, storage.space, issue)!;
-                return { authorize, resourceFile: {
+                // 空间由已核验的发布协议决定。两种模式都不向回调分派器注册通用读写代理。
+                if ("readAll" in storage) return { authorize, resourceStorage: {
+                  list: files.list, read: files.read, readBytes: files.readBytes,
+                  stat: files.stat!, createDownloadTicket: files.createDownloadTicket!,
+                } };
+                const path = definition[storage.pathField];
+                return { authorize, resourceStorage: {
                   read: () => files.read(path), readBytes: () => files.readBytes(path),
                   stat: () => files.stat!(path), createDownloadTicket: () => files.createDownloadTicket!(path),
                 } };

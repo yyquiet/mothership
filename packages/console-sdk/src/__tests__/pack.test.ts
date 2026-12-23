@@ -256,12 +256,55 @@ test("2.0 锁版包不获传输权限，资源必须绑定可读空间和发布�
     tool: "download", description: "获取文件", storage: { space: "docs", pathField: "path" } };
   const bundle = { ...base, host: "^2.1", capabilities: { storage }, features: { view: { name: "查看", requires: ["storage.docs"] } },
     contributes: { resources: [resource] } };
-  expect(unpack(pack(bundle, server)).manifest.resources[0].storage).toEqual(resource.storage);
+  expect(unpack(pack({ ...bundle, host: "2.1.0" }, server)).manifest.resources[0].storage).toEqual(resource.storage);
   expect(() => pack({ ...bundle, host: "2.0.0" }, server)).toThrow("host");
   expect(() => pack({ ...bundle, features: { view: { name: "查看" } } }, server)).toThrow("item.storage");
   expect(() => pack({ ...bundle, capabilities: { storage: { docs: { purpose: "写入", permissions: ["write"] } } } }, server)).toThrow("item.storage");
   for (const binding of [{ space: "other", pathField: "path" }, { space: "docs", pathField: "query" }])
     expect(() => pack({ ...bundle, contributes: { resources: [{ ...resource, storage: binding }] } }, server)).toThrow("item.storage");
+});
+
+const catalog = defineExtension({ ...base, host: "^2.2.0", capabilities: { storage },
+  features: { view: { name: "查看", requires: ["storage.docs"] } }, contributes: { resources: [
+    { key: "search", title: "目录", feature: "view", protocol: 1, fields: {}, inputs: { name: "名称" },
+      tool: "search", description: "查询文件", storage: { space: "docs", readAll: true } },
+    { key: "file", title: "文件", feature: "view", protocol: 1, fields: { path: "文件" }, inputs: {},
+      tool: "download", description: "下载文件", storage: { space: "docs", pathField: "path" } },
+  ] } });
+
+// 一个扩展的两个资源各自推导文件接口，避免整空间调用方式污染单文件处理器。
+const _catalog: Activate<typeof catalog> = () => ({ resources: {
+  search: async ({ storage }) => {
+    if (!storage) return "";
+    const paths = await storage.list();
+    // @ts-expect-error 整空间代理不能写文件
+    await storage.write("index", "data");
+    // @ts-expect-error 整空间签票必须选择路径
+    await storage.createDownloadTicket();
+    return JSON.stringify(await storage.createDownloadTicket(paths[0]));
+  },
+  file: async ({ storage }) => {
+    // @ts-expect-error 单文件代理不能切换路径
+    await storage?.read("another");
+    return JSON.stringify(await storage?.createDownloadTicket());
+  },
+} });
+
+test("只读空间要求 2.2、明确可读授权和独立功能绑定，拒绝混合声明", () => {
+  const [search, file] = catalog.contributes.resources;
+  expect(unpack(pack(catalog, server)).manifest.resources.map(r => r.storage)).toEqual([search.storage, file.storage]);
+  for (const host of ["2.0.0", "2.1.0", "~2.1.0"]) expect(() => pack({ ...catalog, host }, server)).toThrow("host");
+  expect(() => pack({ ...catalog, features: { view: { name: "查看" } } }, server)).toThrow("search.storage");
+  expect(() => pack({ ...catalog, capabilities: { storage: { docs: { purpose: "写入", permissions: ["write"] } } } }, server))
+    .toThrow("search.storage");
+  const other = { ...search, storage: { space: "other", readAll: true as const } };
+  expect(() => pack({ ...catalog, contributes: { resources: [other] } }, server)).toThrow("search.storage");
+  const files = unzipSync(pack(catalog, server));
+  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+  for (const binding of [{ space: "docs" }, { space: "docs", readAll: false }, { ...file.storage, readAll: true }]) {
+    raw.resources[0].storage = binding;
+    expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 }))).toThrow("resources.0.storage");
+  }
 });
 
 test("旧文件操作需把空间关联到入口功能后再打包", () => {

@@ -219,6 +219,22 @@ test.skipIf(!url)("the final DSH plugin snapshot includes indirectly selected ex
   expect(await read()).toEqual([]);
 }, 30000);
 
+test.skipIf(!url)("单文件资源发布后不能改成整空间或更换空间来继承授权", async () => {
+  const f = await setup();
+  f.report.storage = { space: "docs", pathField: "marker" };
+  const { id } = await f.create();
+  const path = root + "/" + id;
+  const version = await f.publish(path);
+  await f.grant(path);
+  const run = () => f.view("/items/" + id + "/run?versionId=" + version.id, { input: { title: "测试" } });
+  expect((await run()).status).toBe(200);
+  for (const storage of [{ space: "docs", readAll: true }, { space: "other", pathField: "marker" }] as const) {
+    f.registered[0] = { ...f.report, storage };
+    expect((await run()).status).toBe(404);
+    expect(await f.extensionResources.publishedVersion(version.id)).toBeNull();
+  }
+});
+
 test.skipIf(!url)("ownership, protocol changes, disabled registrations, revocations and late results fail closed", async () => {
   const f = await setup();
   const { id } = await f.create();

@@ -140,7 +140,29 @@ async function prepare({ storage, input }) {
 
 声明 `transfers: true` 的操作还可用 `storage.stat(path)` 获取 `{ size }` 或 `null`，用 `storage.createDownloadTicket(path)` 申请下载。申请下载需要读权限，申请上传需要写权限且操作不能是 GET。定时任务不签票。旧包无需重新打包，不会自动获得新接口。
 
-MCP 工具在 `resources[]` 声明 `feature: "files", fields: { archive: "文件路径" }, storage: { space: "docs", pathField: "archive" }`，由管理员在发布时填写 `releases/tool.zip`。仅 MCP 入口提供 `storage.read()`、`readBytes()`、`stat()` 和 `createDownloadTicket()`，均不接受路径。不能列目录、写入、删除或申请上传。处理器可返回 `JSON.stringify(await storage.createDownloadTicket())`，不要返回文件正文。文件空间和路径字段属于发布协议，不可为保留的资源版本更换映射。
+### MCP 资源的只读文件
+
+在 `resources[]` 中为工具指定 `feature`，关联 `storage.<空间键>`，并在 `capabilities.storage` 为该空间声明 `read`。不声明资源的 `storage` 就没有文件权限。只有受管 MCP 调用提供文件代理；工作台直接运行表单时 `storage` 为 `undefined`。两种模式互斥，均不能修改文件、删除文件或申请上传。
+
+- **单文件（2.1）**：`feature: "files", fields: { archive: "文件路径" }, storage: { space: "docs", pathField: "archive" }`。管理员发布时填写 `releases/tool.zip`。处理器只能调用无参数的 `storage.read()`、`readBytes()`、`stat()` 和 `createDownloadTicket()`，不能列目录或切换文件。旧包无需改动。
+- **整个空间（2.2）**：建议声明 `host: "^2.2.0"`。`storage: { space: "components", readAll: true }` 允许调用 `list(directory?)`、`read(path)`、`readBytes(path)`、`stat(path)` 和 `createDownloadTicket(path)`。路径相对于 `components`，不能换空间或安装实例。用 `Activate<typeof extension>` 按资源键推导接口。
+
+例如，给 `components` 单独存放可分发的安装包，资源声明 `fields: {}, inputs: { name: "组件名" }`。一个工具即可查出 `git/2.47.tar.gz` 和 `git/2.48.tar.gz`，每个版本返回独立的短期下载地址：
+
+```ts
+async function lookup({ storage, input }) {
+  if (!storage || !/^[a-z0-9-]+$/.test(input.name)) return "[]";
+  const paths = await storage.list(input.name);
+  const matches = paths.filter(path => path.endsWith(".tar.gz")).slice(0, 5);
+  return JSON.stringify(await Promise.all(matches.map(async path => ({
+    path, ticket: await storage.createDownloadTicket(path),
+  }))));
+}
+```
+
+`readAll` 覆盖该空间已有和后续新增的全部文件。资源 ACL 不区分空间内的文件，不要混放私有文件或其他受众的数据。授权范围更小时用单文件或拆分空间。空间、模式和路径字段属于发布协议，不能为保留的资源版本更换映射。由扩展筛选匹配项、限制一次返回的数量，避免超时和并发超限。只返回必要的元数据和票据，不把安装包正文放进模型上下文。
+
+### 使用文件票据
 
 - 控制台：`PUT`、`GET /api/v1/extensions/:id/files/:ticket`。携带原账号的登录会话，保留返回地址中的组织参数。
 - 工作台：`GET /api/v1/runtime/extension-resources/:id/files/:ticket`。向受信的控制层发送同一工作台的有效运行凭据；Agent 调用还须携带原 `X-Mothership-Agent-Version`。不向模型传递凭据。

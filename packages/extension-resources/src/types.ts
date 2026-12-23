@@ -18,7 +18,10 @@ export const resourceDeclarationSchema = z.strictObject({
   pageKey: key.optional(),
   title: text(120),
   protocol: z.int().positive(),
-  storage: z.strictObject({ space: key, pathField: identifier }).optional(),
+  storage: z.union([
+    z.strictObject({ space: key, pathField: identifier }),
+    z.strictObject({ space: key, readAll: z.literal(true) }),
+  ]).optional(),
   fields, inputs: fields,
   tool: identifier,
   description: text(600),
