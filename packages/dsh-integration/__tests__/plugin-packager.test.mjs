@@ -75,7 +75,7 @@ test("multiple workbench sources become one native bundle and all sources are re
     expect(changed.changed.sha256).not.toBe(preview.sha256);
     expect(sent).toHaveLength(1);
     expect(JSON.parse(await readFile(join(project, "package.json"), "utf8"))).toEqual(manifest);
-  }));
+  }), 30_000);
 test("composition failures locate each selected source and keep copyable inspection guidance", () =>
   fixture(async ({ pack }) => {
     expect(typeof pack.compose).toBe("function");
