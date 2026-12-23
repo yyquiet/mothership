@@ -116,29 +116,8 @@ export async function withRustfs(run: (fixture: RustfsFixture) => Promise<void>)
     }
 
     let built = false;
-    try {
-      await up();
-      await ownedContainer();
-      await composeOk('build the fixture initializer', 'build', 'rustfs-init');
-      built = true;
-      await run({
-        id, rootAccess, rootSecret, appConfig, composeOk,
-        runInit: (...args) => compose('run', '--rm', '--no-TTY', ...args, 'rustfs-init'),
-        async start() {
-          await ownedContainer();
-          await up();
-        },
-        async recreate() {
-          const previous = await ownedContainer();
-          await up('--force-recreate');
-          if (await ownedContainer() === previous) throw new Error('Fixture RustFS container was not recreated');
-        },
-        async stop() {
-          await ownedContainer();
-          await composeOk('stop fixture storage', 'stop', '--timeout', '5', 'rustfs');
-        },
-      });
-    } finally {
+    // Preserve the original test failure if disposal also fails.
+    await using cleanup = { async [Symbol.asyncDispose]() {
       const existingVolumes = (await volumeNames()).filter(name => fixtureNames.has(name));
       for (const name of existingVolumes) {
         const owner = checked(await docker('volume', 'inspect', '--format', '{{index .Labels "com.docker.compose.project"}}', name),
@@ -150,7 +129,29 @@ export async function withRustfs(run: (fixture: RustfsFixture) => Promise<void>)
       if (await containers() || await networks() || (await volumeNames()).some(name => fixtureNames.has(name))) {
         throw new Error('RustFS fixture resources were not removed');
       }
-    }
+    } };
+
+    await up();
+    await ownedContainer();
+    await composeOk('build the fixture initializer', 'build', 'rustfs-init');
+    built = true;
+    await run({
+      id, rootAccess, rootSecret, appConfig, composeOk,
+      runInit: (...args) => compose('run', '--rm', '--no-TTY', ...args, 'rustfs-init'),
+      async start() {
+        await ownedContainer();
+        await up();
+      },
+      async recreate() {
+        const previous = await ownedContainer();
+        await up('--force-recreate');
+        if (await ownedContainer() === previous) throw new Error('Fixture RustFS container was not recreated');
+      },
+      async stop() {
+        await ownedContainer();
+        await composeOk('stop fixture storage', 'stop', '--timeout', '5', 'rustfs');
+      },
+    });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

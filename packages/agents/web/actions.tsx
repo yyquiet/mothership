@@ -78,7 +78,11 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   const draft = entry.draft?.definition;
   // Match AntD's confirmation layer: a sibling detail drawer may mount after this dialog.
   return <Modal open zIndex={token.zIndexPopupBase + 1000} title={`${title} · ${entry.name}${"version" in action ? ` · v${action.version.number}` : ""}`}
-    onCancel={() => { if (!pending) publishing ? onBack(notes) : onClose(); }} closable={!pending} confirmLoading={pending}
+    onCancel={() => {
+      if (pending) return;
+      if (publishing) onBack(notes);
+      else onClose();
+    }} closable={!pending} confirmLoading={pending}
     okText={publishing ? t("common.publish") : title} cancelText={publishing && permissions["agent.write"] ? t("agents.backToEditing") : t("common.cancel")}
     okButtonProps={{ danger: disable || action.type === "discard" || action.type === "delete" || action.type === "withdraw", disabled: blocked }}
     onOk={() => { if (!blocked) mutation.mutate(); }}>

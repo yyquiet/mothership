@@ -8,6 +8,7 @@ const mib = 1024 * 1024;
 export const skillLimits = { file: 20 * mib, package: 50 * mib, batch: 200 * mib, files: 1000, packages: 50 };
 export const sha256 = /^[0-9a-f]{64}$/;
 const reserved = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
+// oxlint-disable-next-line no-control-regex -- 跨平台文件名不允许控制字符。
 const invalidPathChars = /[\x00-\x1f\x7f\\:*?"<>|]/;
 const ordering = (left: string, right: string) => left < right ? -1 : Number(left > right);
 

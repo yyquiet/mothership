@@ -4,7 +4,7 @@ import { readAuthorSources } from "../author-sources.mjs";
 import { authorTargetFields, missingAuthorSources } from "../author-info.mjs";
 import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { comparePluginVersions } from "@mothership/plugins/version";
-import { Button, Dialog, Empty, Notice } from "../view.mjs";
+import { Button, Dialog, Notice } from "../view.mjs";
 import { createSubmissionAttempt, settleHiddenAuthorAttempt } from "../author-attempt.mjs";
 import { versionNotice } from "../submission-prepare.mjs";
 import { AuthorIssues, authorIssueDescription } from "./author-issues.mjs";

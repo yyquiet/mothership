@@ -13,7 +13,7 @@ test("limit diagnostics retain only the fields for the selected code", () => {
 });
 
 // These invalid pairings must fail at compile time, even when passed via a variable.
-if (false) {
+function _checkInvalidLimits() {
   // @ts-expect-error Package limits require a file count.
   new SkillLimitError("SKILL_PACKAGE_LIMIT", { maxBytes: 1 });
   // @ts-expect-error The batch count is not a byte limit.

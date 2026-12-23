@@ -23,6 +23,7 @@ const validPart = (name) =>
   typeof name === "string" &&
   name.length <= 255 &&
   ![".", "..", ""].includes(name) &&
+  // oxlint-disable-next-line no-control-regex -- 拒绝包名中的控制字符。
   !/[\\/:\x00-\x1f\x7f]/.test(name);
 const fail = (code) => {
   throw Object.assign(new Error(code), { code });
@@ -447,7 +448,7 @@ export function createPackager({
   }
   async function provenance(input, signal) {
     if (!Array.isArray(input) || input.length > 32 || input.some(row => !row || typeof row.projectId !== "string" || row.projectId.length > 300 || !validName(row.packageName))) fail("unknown-project");
-    const observed = new Array(input.length), cache = new Map();
+    const observed = [], cache = new Map();
     const deadline = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(8000)]);
     const bundles = await native();
     let next = 0;

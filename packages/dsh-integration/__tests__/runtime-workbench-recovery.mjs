@@ -19,7 +19,7 @@ const workspaceId = crypto.randomUUID(), organizationId = crypto.randomUUID(), u
 const actor = { userId, email: "recovery@example.test", name: "恢复测试成员", permissions: {}, platformRoles: [] };
 const target = { instanceId: crypto.randomUUID(), providerId: "native", memberId, expiresAt: new Date(Date.now() + 3600000) };
 const workspace = { id: workspaceId, organizationId, memberId, state: "ready", operation: null, retained: false, expiresAt: target.expiresAt.toISOString() };
-let workbench, gateway, workspaceOrigin, down = false;
+let workbench, gateway, workspaceOrigin;
 const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const enterprise = { name: "协作工作台".repeat(8), title: "协作中心", preset: "ocean", logo };
 let brand = enterprise;
@@ -84,7 +84,6 @@ try {
   };
   initialize();
   const control = async value => {
-    down = value;
     return (await (await fetch(new URL("/__probe/control?down=" + Number(value), clusterUrl))).json());
   };
   await browser("open", consoleServer.url.origin + "/workbench");

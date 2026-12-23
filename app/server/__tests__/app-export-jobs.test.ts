@@ -110,7 +110,8 @@ test.skipIf(!url)(
       },
     });
     const jobs = mod.appExports!;
-    await expect(jobs.create(ctx, { ...body, ...{ objectKey: "injected" } })).rejects.toMatchObject({ status: 422 });
+    const injected = { ...body, objectKey: "injected" };
+    await expect(jobs.create(ctx, injected)).rejects.toMatchObject({ status: 422 });
     const runtime = { identity: owner, requestId: uuid() };
     const claim = async (previewId: string, identity = owner) => {
       const result = await jobs.claim({ ...runtime, identity }, previewId);

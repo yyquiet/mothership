@@ -5,6 +5,7 @@ import { legacyFiles, requireSkillPath } from "./definition";
 
 const previewLimit = 2 * 1024 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+// oxlint-disable-next-line no-control-regex -- 用控制字符识别二进制内容，保留制表、换行和换页。
 const binaryControls = /[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]/;
 
 type SkillVersion = { resource: { id: string; key: string; currentVersionId: string | null };

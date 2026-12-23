@@ -180,7 +180,7 @@ export function readWorkbenchContext(value: unknown, hostLabel: string): Omit<Wo
 
 /** Restricts a post-handoff destination to native content on the same workspace origin. */
 export function workbenchReturnPath(value: unknown): string {
-  if (typeof value !== "string" || value.length > 4096 || !value.startsWith("/") || value.startsWith("//") || /[\\\u0000-\u0020]/.test(value)) return "/";
+  if (typeof value !== "string" || value.length > 4096 || !value.startsWith("/") || value.startsWith("//") || /[\\\0-\u0020]/.test(value)) return "/";
   try {
     const url = new URL(value, "https://workbench.invalid");
     if (url.origin !== "https://workbench.invalid" || url.pathname.startsWith("//") ||

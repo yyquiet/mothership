@@ -11,10 +11,19 @@
 测试文件、测试专用夹具和辅助代码统一放在对应模块的 `__tests__/` 目录，禁止与业务 TS 文件混放，也不使用 `tests/` 等其他测试目录名。跨包集成测试放在 `app/server/__tests__/`，工作台入口测试放在 `app/server/workbench/__tests__/`。
 
 ```sh
+bun run lint
 bun run test
 bun run typecheck
 bun run --cwd app build:web
 ```
+
+每个 PR 和推送到 `main` 的提交都会触发 [GitHub Actions CI](../../.github/workflows/ci.yml)。`lint`、`typecheck`、`build-web`、`cluster` 和 4 组测试并行运行。Bun 按文件分组，组内沿用默认执行方式。每组在独立的 Runner 上安装根目录、[Cluster](../../packages/opensandbox-cluster/UPSTREAM.md) 和[本地启动器](../../packages/local-workbench-launcher/README.md#独立验证)的依赖，迁移各自的 PostgreSQL 16 测试库。所有组都通过后，汇总检查 `test` 才会通过。
+
+本地 `bun run test` 仍运行完整套件。复现第 1 组可运行 `bun run test --shard=1/4`，其他组替换分子即可。并行复现时每组要用独立的测试库，避免共享数据干扰。需要额外外部服务的可选用例仍按下文单独运行。
+
+`bun run lint` 用 Oxlint 检查应用、功能包、部署脚本和示例，任何警告或错误都会使检查失败。可在本地运行 `bun run lint --fix` 应用安全修复，再检查差异并运行相关测试。CI 只检查，不改写代码。Cluster 使用独立的 `bun run precheck` 覆盖 Biome、类型检查、测试和构建。
+
+Oxlint 允许用 `using` 声明管理资源生命周期，也允许通过剩余属性解构剔除字段。仅用于编译期断言的未引用变量以 `_` 开头。需要显式匹配控制字符的输入校验可用 `oxlint-disable-next-line no-control-regex` 标注具体原因。失效的禁用注释会导致检查失败。
 
 `typecheck` 包含 `check:ui`、`check:api` 和 `check:i18n`。接口变更须完成 [HTTP API 契约](#http-api) 中的验收。
 

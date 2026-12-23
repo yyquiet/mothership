@@ -77,6 +77,26 @@ test("两个安装拥有独立进程，死循环和退出不阻塞其他安装�
   } finally { await Promise.all([bad.close(), good.close()]); }
 });
 
+test.serial("进程退出后迟到的 IPC 断开通知不能覆盖熔断状态或阻止手动重试", async () => {
+  const instance = worker(source, { ...policy, delays: [] });
+  // 仍启动真实进程，只把 IPC 断开通知留到 exited 处理完成后交付。
+  const spawn = Bun.spawn;
+  let disconnect: (() => void | Promise<void>) | undefined;
+  const launch = spyOn(Bun, "spawn").mockImplementationOnce(((command, options) => {
+    disconnect = options?.onDisconnect;
+    return spawn(command, { ...options, onDisconnect: undefined });
+  }) as typeof Bun.spawn);
+  try {
+    await instance.start();
+    await expect(instance.channel.request(call("exit"), signal())).rejects.toMatchObject({ code: "EXTENSION_WORKER_UNAVAILABLE" });
+    expect(instance.health).toBe("tripped");
+    await disconnect!();
+    expect(instance.health).toBe("tripped");
+    await instance.retry(async () => {});
+    expect(instance.health).toBe("running");
+  } finally { launch.mockRestore(); await instance.close(); }
+});
+
 test("退避期间停用后自动恢复和手动重试均不激活，重试握手中停用须等待", async () => {
   let enabled = true;
   const checked = Promise.withResolvers<void>();

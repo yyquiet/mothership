@@ -2,6 +2,7 @@ import type { PluginSourceCode } from "./contracts";
 
 /** Removes authentication material and restricts repository links to non-executable network schemes. */
 export function sourceRepository(value: unknown): string | null {
+  // oxlint-disable-next-line no-control-regex -- 拒绝仓库地址中的控制字符。
   if (typeof value !== "string" || value.length > 2048 || /[\s\x00-\x1f\x7f]/.test(value)) return null;
   let text = value.replace(/^git\+(?=https?:|ssh:)/, "");
   const scp = /^[^@/:]+@([\w.-]+):([^/].*)$/.exec(text);
@@ -45,6 +46,7 @@ export function pluginSourceNotices(source: PluginSourceCode): { state: Exclude<
   return result;
 }
 
+// oxlint-disable-next-line no-control-regex -- 来源元数据必须是无控制字符的合法 Unicode 文本。
 const cleanText = (v: unknown, length: number): v is string => typeof v === "string" && v.length <= length && !/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(v);
 const choices = <T extends string>(value: unknown, allowed: readonly T[]): value is T => allowed.includes(value as T);
 const invalid = (): never => { throw new TypeError("invalid-source-code"); };

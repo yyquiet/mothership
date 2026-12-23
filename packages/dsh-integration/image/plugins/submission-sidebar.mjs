@@ -12,7 +12,7 @@ const id = "@mothership/dsh-plugins/submission",
   kind = "mothership-submission";
 
 /** Keep the standard drawer and this non-modal seat on exactly the same author workflow. */
-export function SubmissionPane({ client, api, remote, locale, onSubmitted, onAbandoned }) {
+export function SubmissionPane({ client, api, locale, onSubmitted, onAbandoned }) {
   useSyncExternalStore(subscribeLocale, displayLocale);
   useLayoutEffect(() => {
     void client.start();
@@ -168,7 +168,6 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
     const content = h(SubmissionPane, {
       client,
       api,
-      remote,
       locale: ctx.locale,
       onSubmitted: (receipt) => {
         chat.record(sid, receipt);

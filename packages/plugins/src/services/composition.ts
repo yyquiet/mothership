@@ -10,7 +10,7 @@ import { publicCompositionIssues, type CompositionIssue, type PluginDiagnostic, 
 export { publicCompositionIssues, type CompositionIssue } from "../../diagnostics";
 import { defaultArchiveLimits, inspectPluginArchive, readPluginArchive } from "./archive";
 import { PluginInspectionError, reject, type ArchiveIndex, type InspectionOptions } from "./inspection-types";
-import { indexPackages, localFile, object, readJson, validName, validVersion } from "./package-index";
+import { indexPackages, localFile, object, validName, validVersion } from "./package-index";
 import { enterpriseDependencies } from "./manifest";
 import { inspectPatch, PatchRows } from "./patch";
 import { ownPackageFiles, packageFingerprint, validCompositionProjectId } from "./composition-metadata";

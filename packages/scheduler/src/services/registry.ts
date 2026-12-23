@@ -5,7 +5,7 @@ import { invalidTimeout, SchedulerError } from "./errors";
 import { executor, type Provider } from "./executor";
 
 function calendar(pattern: string) {
-  if (pattern.length <= 128 && /^[\d*/, \-]+$/.test(pattern)) {
+  if (pattern.length <= 128 && /^[\d*/, -]+$/.test(pattern)) {
     try {
       const cron = new Cron(pattern, { mode: "5-part", timezone: "Asia/Shanghai", domAndDow: false });
       if (cron.nextRun()) return cron;

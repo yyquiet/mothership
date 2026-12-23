@@ -42,10 +42,10 @@ test("共享权限写入消费契约，后台按别名和方法分别检查授�
   type Operations = Handlers<typeof scoped>;
   type Search = Parameters<Operations["ask"]>[0]["services"]["search"];
   // @ts-expect-error 未关联查询功能的入口不能假定自己也有搜索代理。
-  const unavailable: Search = {} as Parameters<Operations["info"]>[0]["services"]["search"];
+  const _unavailable: Search = {} as Parameters<Operations["info"]>[0]["services"]["search"];
   type Progress = Parameters<Handlers<typeof extension>["progress"]>[0];
   // @ts-expect-error 流式响应不能先获取受保护的服务结果再分块交付。
-  type StreamServices = Progress["services"];
+  type _StreamServices = Progress["services"];
   type Job = ScheduleInvocation<typeof extension>;
   const partial: Job["services"] = { search: { find: async () => ({ hits: [] }) } };
   const absent: BackgroundClients<typeof extension> = {};
@@ -58,16 +58,16 @@ test("共享权限写入消费契约，后台按别名和方法分别检查授�
   type Mixed = Clients<typeof mixed>;
   const missing: Mixed["maybe"] = undefined;
   // @ts-expect-error 显式 false 保持必选，不能误将所有代理都放宽为可缺失。
-  const invalid: Mixed["always"] = missing;
+  const _invalid: Mixed["always"] = missing;
   expect(unpack(pack(mixed, server)).manifest.services?.consumes?.maybe.optional).toBe(true);
   const flags: { background?: string[] } = { background: ["find"] };
   const provider = defineExtension({ ...ask, services: { provides: { search: { ...lookup, version: "1.0.0", ...flags } } } });
   type Handler = TypedServices<typeof provider>["search"]["find"];
-  const subject: Parameters<Handler>[0]["actor"] = { kind: "service", installationId: "jobs" };
+  const _subject: Parameters<Handler>[0]["actor"] = { kind: "service", installationId: "jobs" };
   expect(unpack(pack(provider, server)).manifest.services?.provides?.search.background).toEqual(["find"]);
 });
 // 仅供 tsc 检查：动态声明仍可打包，但调用前必须按实际功能、身份和授权收窄类型。
-function checkDynamicServices(requires: Array<"services.search">, feature: "query" | "full",
+function _checkDynamicServices(requires: Array<"services.search">, feature: "query" | "full",
   methods: Record<string, typeof ask.contributes.operations[0]>) {
   const method = ask.contributes.operations[0];
   const lookup = { contract: "source.search", version: "1.0.0", methods: { find: method } };
@@ -82,13 +82,13 @@ function checkDynamicServices(requires: Array<"services.search">, feature: "quer
   type Operations = Handlers<typeof extension>;
   type Proxy = Parameters<Operations["full"]>[0]["services"]["search"];
   // @ts-expect-error 动态数组可能为空，不能按静态元组调用。
-  const query: Proxy = {} as Parameters<Operations["ask"]>[0]["services"]["search"];
+  const _query: Proxy = {} as Parameters<Operations["ask"]>[0]["services"]["search"];
   // @ts-expect-error 入口可能选到没有搜索权限的功能。
-  const dynamic: Proxy = {} as Parameters<Operations["dynamic"]>[0]["services"]["search"];
+  const _dynamic: Proxy = {} as Parameters<Operations["dynamic"]>[0]["services"]["search"];
   type Request = Parameters<TypedServices<typeof extension>["index"]["find"]>[0];
-  function handle({ actor, services }: Request) {
+  function _handle({ actor, services }: Request) {
     // @ts-expect-error 宽方法键与后台名单有交集，不能假定有用户身份。
-    const user = actor.userId;
+    const _user = actor.userId;
     // @ts-expect-error 即使代理存在，后台也可能没有 find 授权。
     services.search?.find({ query: "test" });
     if (actor.kind === "user") return services.search?.find?.({ query: actor.userId });
@@ -103,23 +103,23 @@ const typedExtension = defineExtension({ ...base, contributes: { operations: [
 ] } });
 
 // 两端入口都必须保留声明推导的类型，不能为满足宿主宽签名而放弃检查。
-const activate: Activate<typeof typedExtension> = () => ({ handlers: {
+const _activate: Activate<typeof typedExtension> = () => ({ handlers: {
   ask: ({ input }) => ({ hits: input.query ? [{ label: "a" }] : [] }),
   status: () => ({ ready: true }), version: () => ({ version: "1" }), reset: () => ({}),
 } satisfies Handlers<typeof typedExtension> });
-const register: Register<typeof typedExtension> = ({ api }: WebHost<typeof typedExtension>) => {
-  const status: Promise<{ ready: boolean }> = api.call("status");
+const _register: Register<typeof typedExtension> = ({ api }: WebHost<typeof typedExtension>) => {
+  const _status: Promise<{ ready: boolean }> = api.call("status");
   api.call("version");
   api.call("reset");
   // @ts-expect-error GET 即使声明了空对象也不发送请求体
   api.call("status", {});
   // @ts-expect-error 结果必须保留声明的字段类型
-  const wrong: Promise<string> = api.call("status");
+  const _wrong: Promise<string> = api.call("status");
   return {};
 };
 
 // 必须由类型检查拒绝，不能到运行时才发现调用错位。
-function typed({ api }: WebHost<typeof ask>) {
+function _typed({ api }: WebHost<typeof ask>) {
   // @ts-expect-error 未声明的操作
   api.call("other");
   // @ts-expect-error 缺少 query

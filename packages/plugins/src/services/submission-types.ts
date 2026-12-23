@@ -73,7 +73,7 @@ export class SubmissionError extends Error {
 
 /** Match PostgreSQL text limits in Unicode characters, including supplementary planes. */
 export function validText(value: string, max?: number) {
-  return !/[\u0000\uD800-\uDFFF]/u.test(value) && (max === undefined || Array.from(value).length <= max);
+  return !/[\0\uD800-\uDFFF]/u.test(value) && (max === undefined || Array.from(value).length <= max);
 }
 
 /** Both upload paths persist archive metadata in PostgreSQL text and jsonb columns. */

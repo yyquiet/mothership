@@ -42,7 +42,11 @@ export function McpActionDialog({ api, entry, action, publication, working, erro
   const failure = error ?? impact.error ?? refs.error;
   const text = action.publish ? t("common.publish") : action.copy ? t("mcp.confirmCopy") : action.stop ? t("mcp.endSessions") : t("common.confirm");
   return <Modal open title={action.title} okText={text} cancelText={action.publish ? t("common.backToSettings") : t("common.cancel")} confirmLoading={working}
-    onOk={onConfirm} onCancel={() => { if (!working) action.publish && publication ? publication.edit() : onClose(); }} okButtonProps={{
+    onOk={onConfirm} onCancel={() => {
+      if (working) return;
+      if (action.publish && publication) publication.edit();
+      else onClose();
+    }} okButtonProps={{
       danger: !action.copy && !action.publish, disabled: (action.publish && !publication?.canPublish) || (!!action.proposal && (!impact.isSuccess || impact.isFetching)) || ((!!action.stop || !!action.deleteResource) && (!refs.isSuccess || refs.isFetching)) }}>
     <div className="ms-mcp-stack">
       <Typography.Text>{action.text}</Typography.Text>

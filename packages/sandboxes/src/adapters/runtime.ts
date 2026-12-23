@@ -52,6 +52,7 @@ export type Pool = z.infer<typeof pool>;
 export type RuntimeNode = z.infer<typeof node>;
 type Requester = (path: string, init?: RequestInit) => Promise<Response>;
 const part = (id: string) => {
+  // oxlint-disable-next-line no-control-regex -- 拒绝资源标识中的 C0 控制字符。
   if (!id || id === "." || id === ".." || /[\\/\\\\\u0000-\u001f]/.test(id)) throw new ClusterError(false, 400);
   return encodeURIComponent(id);
 };
@@ -107,6 +108,7 @@ export function createRuntimeClient(request: Requester) {
       if (!response.ok) throw new ClusterError(false, response.status);
     },
     native(nodeId: string, path: string, init: RequestInit, configurationEtag: string) {
+      // oxlint-disable-next-line no-control-regex -- 请求路径必须在 URL 规范化之前排除 C0 控制字符。
       if (!path.startsWith("/v1/sandboxes") || /[\\\u0000-\u001f]/.test(path)) throw new ClusterError(false, 400);
       return request("/api/v1/servers/" + part(nodeId) + "/proxy" + path, {
         ...init, headers: { "X-Cluster-Native-Admin": "true", "If-Match": configurationEtag },

@@ -59,6 +59,7 @@ export function parseBrand(value: unknown): Brand | null {
   for (const [key, field] of Object.entries(value)) {
     if (typeof field !== "string") return null;
     if (Object.hasOwn(textLimits, key)) {
+      // oxlint-disable-next-line no-control-regex -- 品牌文案不允许控制字符。
       if (!field.trim() || field.length > textLimits[key as keyof typeof textLimits] || /[\x00-\x1f\x7f]/.test(field)) return null;
     } else if (key === "preset") {
       if (!["forest", "ocean", "plum"].includes(field)) return null;
