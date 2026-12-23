@@ -36,6 +36,7 @@ const configurationDiagnostics = {
   CONFIG_HTTP_RULE_INVALID: "Check HTTP rules in MOTHERSHIP_INTERNAL_HTTP_ORIGINS. Wildcards may replace only the first subdomain or the entire port.",
   CONFIG_ORIGIN_INVALID: (field: string) => `Use only the HTTP(S) scheme, host and optional port for ${field}.`,
   CONFIG_HTTP_DENIED: (field: string) => `Use HTTPS for ${field}. Internal HTTP requires MOTHERSHIP_INTERNAL_HTTP=true and a matching MOTHERSHIP_INTERNAL_HTTP_ORIGINS rule.`,
+  CONFIG_WORKBENCH_REDIS_URL_INVALID: "Set MOTHERSHIP_WORKBENCH_REDIS_URL to a redis:// or rediss:// URL with a host and optional database number.",
   CONFIG_WORKBENCH_DOMAIN_INVALID: "Set WORKBENCH_DOMAIN to a valid domain name, excluding IP addresses.",
   CONFIG_WORKBENCH_HTTP_DENIED: "Use HTTPS. HTTP for WORKBENCH_DOMAIN requires MOTHERSHIP_INTERNAL_HTTP=true and a matching wildcard in MOTHERSHIP_INTERNAL_HTTP_ORIGINS.",
   CONFIG_WORKBENCH_PORT_INVALID: "Set WORKBENCH_PUBLIC_PORT to an integer between 1 and 65535.",

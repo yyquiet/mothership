@@ -39,7 +39,8 @@ function child(program, args, extraEnvironment = {}, input, launch = false) {
   return new Promise((resolve, reject) => {
     // npm, tar and PowerShell failures can include credentials, command lines and internal paths.
     const stdio = launch ? [input ? "pipe" : "ignore", "inherit", "inherit"] : "ignore";
-    const processHandle = spawn(program, args, { stdio, windowsHide: true,
+    // Keep the interactive Windows console available for the separate sign-in prompt.
+    const processHandle = spawn(program, args, { stdio, windowsHide: !launch,
       env: { ...process.env, ...extraEnvironment } });
     if (input) {
       processHandle.stdin.on("error", reject);

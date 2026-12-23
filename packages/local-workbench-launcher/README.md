@@ -14,6 +14,14 @@ Linux 本地工作台只在启动 DSH Web 子进程时传入 `--report-exclude-n
 
 旧固定启动器在 40 秒后结束运行包，未传入时限时，新运行包沿用单次 35 秒检查。旧运行包忽略新字段。两端都升级后才启用新策略。签名、版本选择、回退及平台错误码保持不变。详见[部署与排障](../../docs/operations/deployment.md#本地原生工作台接入)。
 
+## 登录时启动
+
+`pair` 和 `resume` 首次在线后从真实终端询问，避开已用于传递配对码的标准输入。实例目录的 `autostart.json` 记录是否已回答及上次确认的状态。判断开关以当前用户的操作系统设置为准。`toggle-autostart` 是非幂等操作，按实例互斥，读取后设置目标值并复核，失败不重放。控制台不会远程下发此操作。
+
+系统启动项只执行本地 `login`，携带安装路径、平台、工作台标识和绑定实例标识。启动前和监督进程读取身份时分别核对实例。监督进程沿用现有锁和断网重连。登录启动的进程连续三次收到结构化 401 `INVALID_PROOF` 时退出，避免离线期间已被换绑的旧机反复申请连接。临时网络错误不计入此次数。详见[操作与升级](../../docs/operations/deployment.md#本地原生工作台接入)。
+
+签名运行包的底座指纹沿用 1.0.0 锁文件格式。计算指纹时仅将锁文件中本包自身的两个版本字段归一到初始值，保留实际依赖、Node 和原生 DSH 版本。分发文件的完整性校验仍使用原始字节摘要。
+
 ## 启动失败日志
 
 [固定启动器](src/supervisor/startup-log.mjs)在数据目录的 `Logs` 下写入 `startup-*.log`，每次启动最终失败写一份，包含当次自动重试。只清理符合自有命名规则的旧文件，默认保留 10 份。控制台和平台协议仍使用原错误码，不接收日志、文件名或新增字段。CLI 从本机状态读取生成的文件名，校验名称和文件存在后才在失败提示末尾显示绝对路径。运行包仍在各实例的 `run` 目录保留最近成功和失败的 `startup.json`、`startup-failure.json`。
@@ -45,7 +53,7 @@ Linux 本地工作台只在启动 DSH Web 子进程时传入 `--report-exclude-n
 ```sh
 npm ci --workspaces=false --no-audit --no-fund
 node src/cli.mjs self-check
-node --test src/__tests__/bootstrap.test.mjs src/__tests__/credential.test.mjs src/__tests__/direct.test.mjs src/__tests__/launcher.test.mjs src/__tests__/startup.test.mjs src/__tests__/startup-log.test.mjs
+node --test src/__tests__/autostart.test.mjs src/__tests__/login-items.test.mjs src/__tests__/bootstrap.test.mjs src/__tests__/credential.test.mjs src/__tests__/direct.test.mjs src/__tests__/launcher.test.mjs src/__tests__/startup.test.mjs src/__tests__/startup-log.test.mjs
 bun test src/__tests__
 ```
 

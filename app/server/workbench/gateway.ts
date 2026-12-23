@@ -12,7 +12,7 @@ import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugin
 import { pluginBinding, readPluginEnvelope } from "./plugin-author";
 import { appExportBrowserPath, pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createDirectAccess } from "./direct";
-import { createWorkbenchSessions } from "./sessions";
+import { createWorkbenchSessions, type RelayStore } from "./sessions";
 import { serveLocalRuntime } from "./local-update";
 import type { LocalBinding, LocalRuntimeRelease, createWorkbenchesModule } from "@mothership/workbenches";
 import { createLocalTransport, RelayError, sameLocalBinding, type DeviceSocketState, type LocalDeviceTransportOptions } from "./local-transport";
@@ -68,7 +68,7 @@ export function createWorkbench(options: {
   local?: Omit<LocalDeviceTransportOptions, "verifyControl"> & { runtimeRelease?: LocalRuntimeRelease;
     catalog: Pick<ReturnType<typeof createWorkbenchesModule>["catalog"], "bindingCurrent" | "lockLocalTarget" | "authorizeRuntime"> };
   platformOrigin: URL;
-  domain: string; port: number; secure: boolean; relaySecret: string;
+  domain: string; port: number; secure: boolean; relaySecret: string; relayStore?: RelayStore;
   cloudRelease?: { descriptor: DshReleaseDescriptor; consoleOrigin: string };
   viewer?: WorkbenchResourceViewer;
   appearance?: () => Brand | null | Promise<Brand | null>;
@@ -84,7 +84,7 @@ export function createWorkbench(options: {
 }) {
   const { identity, workspaces, cluster, domain, port, secure, local, platformOrigin } = options;
   if (!!workspaces !== !!cluster) throw new Error("Cloud workbench transport requires both workspaces and cluster");
-  const sessions = createWorkbenchSessions();
+  const sessions = createWorkbenchSessions(Date.now, undefined, options.relayStore);
   const opened = new Set<BrowserSocket>();
   const restarting = new Set<string>();
   const dshCookies = new Map<string, DshSessionCookie>();
@@ -443,7 +443,9 @@ export function createWorkbench(options: {
               return handoffError(401, "WORKBENCH_HANDOFF_EXPIRED", "Handoff expired");
             return handoffError(503, "WORKBENCH_LOOKUP_FAILED", "Workbench lookup is temporarily unavailable");
           }
-          const session = sessions.redeem(selector, hostLabel, proof);
+          let session;
+          try { session = await sessions.redeem(selector, hostLabel, proof); }
+          catch { return handoffError(503, "WORKBENCH_LOOKUP_FAILED", "Workbench lookup is temporarily unavailable"); }
           if (!session) return sessions.pending(selector, hostLabel, proof)
             ? handoffError(503, "WORKBENCH_PENDING_LIMIT", "Workbench session capacity reached")
             : handoffError(401, "WORKBENCH_HANDOFF_EXPIRED", "Handoff expired");
@@ -466,6 +468,13 @@ export function createWorkbench(options: {
           : request.headers.get("cookie")?.match(/(?:^|;\s*)mothership-workbench=([\w-]+)/)?.[1];
         if (viaDirect && (!isLocal || !key || request.headers.has("upgrade") || !browserApi && !(pluginRpc && request.method === "POST")))
           return reject(401, "本机工作台访问已失效。");
+        if (key && !viaDirect) {
+          try { await sessions.restore(key, hostLabel); }
+          catch {
+            return browserApi ? reply(viewerError(503, "Workbench lookup is temporarily unavailable", "WORKBENCH_LOOKUP_FAILED"))
+              : new Response(null, { status: 503, headers: { "Cache-Control": "no-store" } });
+          }
+        }
         const pool = viaDirect ? sessions.direct : sessions;
         const lookupContext = async (tolerateTargetErrors = false) => {
           const session = key ? pool.read(key, hostLabel) : null;
@@ -736,7 +745,7 @@ export function createWorkbench(options: {
       }
     }, 2000);
     timer.unref();
-    return { port: host.port, async stop() { clearInterval(timer); transport?.stop(); await host.stop(true); } };
+    return { port: host.port, async stop() { clearInterval(timer); transport?.stop(); sessions.close(); await host.stop(true); } };
   }
   return { plugin, start, connectLocal, localHandoff, updateLocal, verifyPluginProof };
 }

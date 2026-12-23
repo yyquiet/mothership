@@ -10,7 +10,7 @@ import { openDatabase } from "../../db/database";
 import { temporaryDatabase } from "../../__tests__/temporary-database";
 import { enterpriseFixture } from "../../__tests__/enterprise-fixture";
 
-test("proofs expire after ten minutes and only resolve the issuing workspace session and upload", () => {
+test("proofs expire after ten minutes and only resolve the issuing workspace session and upload", async () => {
   let now = Date.now();
   const sessions = createWorkbenchSessions(() => now);
   const workspace = crypto.randomUUID();
@@ -18,7 +18,7 @@ test("proofs expire after ten minutes and only resolve the issuing workspace ses
     sessions.issue({ workspaceId: workspace, organizationId: "org", identityCookie: "original" })!,
     workspace,
   )!;
-  const session = sessions.redeem(selector, workspace, browserProof)!;
+  const session = (await sessions.redeem(selector, workspace, browserProof))!;
   const upload = crypto.randomUUID();
   const proof = sessions.issueProof(session, workspace, upload)!;
   expect(proof).not.toBe(session);

@@ -1,21 +1,21 @@
 import { expect, test } from "bun:test";
 import { createWorkbenchSessions } from "../sessions";
 
-test("handoffs are single-use and workbench sessions cannot cross workspace hosts", () => {
+test("handoffs are single-use and workbench sessions cannot cross workspace hosts", async () => {
   const sessions = createWorkbenchSessions();
   const first = sessions.issue({ workspaceId: "first", organizationId: "org", identityCookie: "private" });
-  expect(sessions.redeem(first!, "first", "")).toBeNull();
+  expect(await sessions.redeem(first!, "first", "")).toBeNull();
   const { selector, proof } = sessions.bind(first!, "first")!;
-  expect(sessions.redeem(selector, "first", "wrong")).toBeNull();
-  expect(sessions.redeem(selector, "second", proof)).toBeNull();
-  const session = sessions.redeem(selector, "first", proof);
+  expect(await sessions.redeem(selector, "first", "wrong")).toBeNull();
+  expect(await sessions.redeem(selector, "second", proof)).toBeNull();
+  const session = await sessions.redeem(selector, "first", proof);
   expect(session).not.toBeNull();
-  expect(sessions.redeem(selector, "first", proof)).toBeNull();
+  expect(await sessions.redeem(selector, "first", proof)).toBeNull();
   expect(sessions.read(session!, "second")).toBeNull();
   expect(sessions.read(session!, "first")?.identityCookie).toBe("private");
 });
 
-test("direct sessions and upload proofs do not consume relay capacity or authorize relay cookies", () => {
+test("direct sessions and upload proofs do not consume relay capacity or authorize relay cookies", async () => {
   const sessions = createWorkbenchSessions(Date.now, 1);
   const entry = { workspaceId: "workspace", organizationId: "org", identityCookie: "login" };
   const expires = Date.now() + 60_000;
@@ -27,7 +27,7 @@ test("direct sessions and upload proofs do not consume relay capacity or authori
   expect(sessions.proofSession(proof, entry.workspaceId, "one")).not.toBeNull();
   const ticket = sessions.issue(entry)!;
   const bound = sessions.bind(ticket, entry.workspaceId)!;
-  const relay = sessions.redeem(bound.selector, entry.workspaceId, bound.proof)!;
+  const relay = (await sessions.redeem(bound.selector, entry.workspaceId, bound.proof))!;
   expect(relay).toBeTruthy();
   expect(sessions.direct.read(relay, entry.workspaceId)).toBeNull();
   expect(sessions.issue(entry)).toBeNull();
@@ -39,31 +39,31 @@ test("direct sessions and upload proofs do not consume relay capacity or authori
   expect(sessions.direct.create(entry, expires)).toBeTruthy();
 });
 
-test("a competing relay redemption cannot consume a ticket while the pool is full", () => {
+test("a competing relay redemption cannot consume a ticket while the pool is full", async () => {
   let time = 0;
   const sessions = createWorkbenchSessions(() => time, 2);
   const entry = { workspaceId: "workspace", organizationId: "org", identityCookie: "login" };
   const bind = () => sessions.bind(sessions.issue(entry)!, entry.workspaceId)!;
   const redeem = ({ selector, proof }: ReturnType<typeof bind>) => sessions.redeem(selector, entry.workspaceId, proof);
-  expect(redeem(bind())).toBeTruthy();
+  expect(await redeem(bind())).toBeTruthy();
   time += 12 * 60 * 60_000 - 1000;
   const first = bind();
   const second = bind();
-  expect(redeem(first)).toBeTruthy();
-  expect(redeem(second)).toBeNull();
+  expect(await redeem(first)).toBeTruthy();
+  expect(await redeem(second)).toBeNull();
   expect(sessions.pending(second.selector, entry.workspaceId, second.proof)).not.toBeNull();
   time += 1000;
-  expect(redeem(second)).toBeTruthy();
-  expect(redeem(second)).toBeNull();
+  expect(await redeem(second)).toBeTruthy();
+  expect(await redeem(second)).toBeNull();
 });
 
-test("only the issuing session may release an unused upload proof", () => {
+test("only the issuing session may release an unused upload proof", async () => {
   const sessions = createWorkbenchSessions(), workspaceId = crypto.randomUUID();
-  const issue = () => {
+  const issue = async () => {
     const { selector, proof } = sessions.bind(sessions.issue({ workspaceId, organizationId: "org", identityCookie: "local" })!, workspaceId)!;
-    return sessions.redeem(selector, workspaceId, proof)!;
+    return (await sessions.redeem(selector, workspaceId, proof))!;
   };
-  const owner = issue(), other = issue(), upload = crypto.randomUUID();
+  const owner = await issue(), other = await issue(), upload = crypto.randomUUID();
   const proof = sessions.issueProof(owner, workspaceId, upload)!;
   sessions.releaseProof(other, proof);
   expect(sessions.proofSession(proof, workspaceId, upload)).not.toBeNull();
@@ -71,7 +71,7 @@ test("only the issuing session may release an unused upload proof", () => {
   expect(sessions.proofSession(proof, workspaceId, upload)).toBeNull();
 });
 
-test("a local handoff cannot move to the cloud or to a new origin for the same workbench", () => {
+test("a local handoff cannot move to the cloud or to a new origin for the same workbench", async () => {
   const sessions = createWorkbenchSessions();
   const workspaceId = crypto.randomUUID(), originId = crypto.randomUUID();
   const first = sessions.issue({ workspaceId, organizationId: "org", identityCookie: "private",
@@ -80,7 +80,7 @@ test("a local handoff cannot move to the cloud or to a new origin for the same w
   expect(sessions.bind(first, workspaceId)).toBeNull();
   expect(sessions.bind(first, "l-" + crypto.randomUUID())).toBeNull();
   const { selector, proof } = sessions.bind(first, "l-" + originId)!;
-  const session = sessions.redeem(selector, "l-" + originId, proof)!;
+  const session = (await sessions.redeem(selector, "l-" + originId, proof))!;
   expect(session).toBeTruthy();
   expect(sessions.read(session, workspaceId)).toBeNull();
   expect(sessions.read(session, "l-" + originId)?.workspaceId).toBe(workspaceId);

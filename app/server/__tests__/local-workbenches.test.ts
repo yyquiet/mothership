@@ -80,11 +80,24 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   expect(sent).toBe(1);
 
   const enabled = workbenches.createWorkbenchesModule({ db: catalog.db, identity, platformOrigin: "http://localhost",
+    launcherRelease: { version: "1.10.0", autostart: true, systems: ["windows"] },
     runtimeRelease: { format: 1, bootstrapApi: 1, dshVersion: "1.0", bytes: 3, sha256: "a".repeat(64), keyId: "b".repeat(64),
       baseSha256: "c".repeat(64), sequence: 1, signature: "A".repeat(86), url: "/downloads/local-workbench/releases/1/runtime.json.gz" },
     updateLocal: async () => Response.json(null) });
   const deviceConnection = enabled.connections.attach(target, { send, close() {} });
   const actions = async () => (await enabled.catalog.list(session.actor, scope.organizationId)).items[0]!.allowedActions;
+  const view = async () => (await enabled.catalog.list(session.actor, scope.organizationId)).items;
+  const [bound, pending] = await view();
+  expect(bound).toHaveProperty("canToggleAutostart", true);
+  expect(pending).not.toHaveProperty("canToggleAutostart");
+  for (const version of ["1.9.0", "1.9.99", "1.10.0-rc.1"]) {
+    await enabled.connections.heartbeat(deviceConnection, "ready", 1, false, undefined, version);
+    expect((await view())[0]).toHaveProperty("launcherUpdateAvailable", true);
+  }
+  for (const version of ["1.10.0", "1.10.0+other", "2.0.0", "", "not-a-version", "1.2", undefined]) {
+    await enabled.connections.heartbeat(deviceConnection, "ready", 1, true, undefined, version);
+    expect((await view())[0]).not.toHaveProperty("launcherUpdateAvailable");
+  }
   expect(await enabled.connections.heartbeat(deviceConnection, "ready")).toBe(true);
   expect(await actions()).not.toContain("update");
   expect(await enabled.connections.heartbeat(deviceConnection, "ready", 1, false)).toBe(true);
@@ -95,10 +108,15 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   expect(await enabled.connections.heartbeat(deviceConnection, "failed", 1, true)).toBe(true);
   expect(await actions()).not.toContain("openLocal");
   expect(await actions()).toContain("update");
+  await enabled.connections.heartbeat(deviceConnection, "ready", 1, true, undefined, "1.0.0");
   enabled.close();
+  expect((await view())[0]).not.toHaveProperty("launcherUpdateAvailable");
+  expect((await view())[0]).toHaveProperty("canToggleAutostart", true);
   expect(await actions()).not.toContain("update");
   const listed = await request(app, base, { cookie });
-  expect((await listed.json()).data).toMatchObject([{ source: "local", connectionState: "offline" }, { source: "local", connectionState: "pending" }]);
+  const legacy = (await listed.json()).data;
+  expect(legacy[0]).not.toHaveProperty("canToggleAutostart");
+  expect(legacy).toMatchObject([{ source: "local", connectionState: "offline" }, { source: "local", connectionState: "pending" }]);
 });
 
 test.skipIf(!url)("permanent batch revocation cleans only local preferences and rolls back as a unit without a launcher", async () => {

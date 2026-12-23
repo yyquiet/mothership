@@ -2,8 +2,6 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
@@ -15,6 +13,8 @@ concurrency:
 env:
   BUN_VERSION: "1.4.3"
   NODE_VERSION: "24.24.0"
+  # Include Bun tests run indirectly by typecheck and the Cluster precheck.
+  BUN_OPTIONS: "--timeout=30000"
 
 jobs:
   checks:
@@ -63,6 +63,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
       postgres:
         image: postgres:16
         env:
@@ -77,6 +86,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
+      MOTHERSHIP_TEST_REDIS_URL: redis://127.0.0.1:6379
       MOTHERSHIP_TEST_DATABASE_URL: postgresql://mothership:ci@127.0.0.1:5432/mothership_test
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

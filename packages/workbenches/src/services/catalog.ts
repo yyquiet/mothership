@@ -5,7 +5,7 @@ import type { CloudWorkbench, WorkbenchItem } from "../../contracts";
 import { repository, type Owner } from "../repositories/workbenches";
 import type { createBindingService, Identity, MemberSession, WorkspaceDeleted } from "./binding";
 import type { createConnections } from "./connections";
-import type { LocalRuntimeRelease } from "./releases";
+import type { LauncherRelease, LocalRuntimeRelease } from "./releases";
 import { WorkbenchError, type LocalBinding } from "./types";
 
 /** Application-owned providers keep the package independent of the gateway and Cluster transport. */
@@ -18,6 +18,7 @@ export interface WorkbenchesDependencies {
     get(actor: Actor, organizationId: string): Promise<Workspace | null>;
     connect(request: Request, organizationId: string, id: string, returnTo?: string): Promise<Response>;
   };
+  launcherRelease?: LauncherRelease;
   runtimeRelease?: LocalRuntimeRelease;
   updateLocal?: (request: Request, target: LocalBinding, anchor: WorkbenchLoginAnchor) => Promise<Response>;
   connectLocal?: (request: Request, target: LocalBinding, returnTo?: string, mode?: "local" | "relay") => Promise<Response>;

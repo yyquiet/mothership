@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - packages/local-workbench-launcher/bootstrap/bootstrap.ps1
+      - packages/local-workbench-launcher/src/cli.mjs
+      - packages/local-workbench-launcher/src/instance/autostart.mjs
+      - packages/local-workbench-launcher/src/instance/login-items.mjs
+      - packages/local-workbench-launcher/src/__tests__/autostart.test.mjs
+      - packages/local-workbench-launcher/src/__tests__/login-items.test.mjs
       - packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
       - packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs
       - packages/local-workbench-launcher/src/__tests__/credential.test.mjs
@@ -43,3 +48,9 @@ jobs:
         run: node packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs
       - name: Runtime credential renewal on reconnect
         run: node --test packages/local-workbench-launcher/src/__tests__/credential.test.mjs
+      - name: Sign-in preferences and Task Scheduler adapter
+        working-directory: packages/local-workbench-launcher
+        run: |
+          node --test src/__tests__/autostart.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test --test-name-pattern="Windows|win32" src/__tests__/login-items.test.mjs

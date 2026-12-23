@@ -15,7 +15,7 @@ export function applicationRoot() {
   }
   if (process.platform === "win32") return join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Mothership", "LocalWorkbenches");
   if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "Mothership", "LocalWorkbenches");
-  return join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "mothership", "local-workbenches");
+  return resolve(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "mothership", "local-workbenches");
 }
 
 /** Scopes all device state to the canonical platform origin and stable workbench id. */
@@ -43,7 +43,8 @@ export async function readIdentity(path, platform, workbench) {
   return value;
 }
 
-async function withPairLock(path, task) {
+/** Serialize binding-dependent writes with pairing and receipt recovery. */
+export async function withPairLock(path, task) {
   const release = await acquireLock(join(path, "identity", "pair.lock"));
   if (!release) throw new LauncherError("PAIR_BUSY");
   try { return await task(); }

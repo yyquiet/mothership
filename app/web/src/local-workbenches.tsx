@@ -48,22 +48,24 @@ const launcherRoots = {
 };
 
 /** Describes the maintenance steps that run on the bound device. */
-function LocalWorkbenchRunGuide({ item }: { item: LocalWorkbench }) {
+function LocalWorkbenchRunGuide({ item, upgrade }: { item: LocalWorkbench; upgrade: boolean }) {
   const t = useT();
   const shell = item.targetOS === "windows" ? "PowerShell" : t("console.terminal");
   const device = { platform: location.origin, workbench: item.id, os: item.targetOS };
   let stop: string;
   let resume: string;
+  let autostart: string | undefined;
   try {
     stop = localWorkbenchCommand({ ...device, action: "stop" });
     resume = localWorkbenchCommand({ ...device, action: "resume" });
+    if (item.canToggleAutostart) autostart = localWorkbenchCommand({ ...device, action: "toggle-autostart" });
   } catch (error) {
     return <Alert type="error" title={<FailureText failure={error as Error}/>}/>;
   }
   return <div>
-    <Typography.Title level={5}>{t("console.stopAndRestart")}</Typography.Title>
-    <Typography.Paragraph type="secondary">{t("console.forANormalRestartClickYour")}</Typography.Paragraph>
-    <Collapse size="small" items={[
+    <Typography.Title level={5}>{upgrade ? t("console.updateLauncher") : t("console.stopAndRestart")}</Typography.Title>
+    <Typography.Paragraph type="secondary">{upgrade ? t("console.updateLauncherSteps") : t("console.forANormalRestartClickYour")}</Typography.Paragraph>
+    <Collapse size="small" defaultActiveKey={upgrade ? ["commands"] : []} items={[
       { key: "commands", label: t("console.stopAndStartCommands"), children: <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
         <div>
           <Typography.Text strong>{t("common.stopWorkspace")}</Typography.Text>
@@ -76,7 +78,12 @@ function LocalWorkbenchRunGuide({ item }: { item: LocalWorkbench }) {
           <WorkbenchCommandText command={resume} label={t("common.startCommand")} copyLabel={t("console.copyStartCommand")}/>
         </div>
       </Space> },
+      ...(autostart ? [{ key: "autostart", label: t("console.startAtSignIn"), children: <>
+        <Typography.Paragraph type="secondary">{t("console.startAtSignInHelp", { shell })}</Typography.Paragraph>
+        <WorkbenchCommandText command={autostart} label={t("console.startAtSignInCommand")}/>
+      </> }] : []),
       { key: "uninstall", label: t("console.uninstallLocalDsh"), children: <>
+        {autostart && <Typography.Paragraph type="secondary">{t("console.disableBeforeUninstall")}</Typography.Paragraph>}
         <Typography.Paragraph type="secondary">{t("console.runTheStopCommandOnThe")}</Typography.Paragraph>
         <Typography.Paragraph code style={{ overflowWrap: "anywhere" }}>{launcherRoots[item.targetOS]}</Typography.Paragraph>
         {item.targetOS === "linux" && <Typography.Paragraph type="secondary">
@@ -98,7 +105,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
   const t = useT();
   const client = useQueryClient();
   const path = base + "/" + item.id;
-  const [managing, setManaging] = useState(false);
+  const [managing, setManaging] = useState<false | "manage" | "upgrade">(false);
   const [confirm, setConfirm] = useState<"remove" | "restart">();
   const [issue, setIssue] = useIssue();
   const [opening, setOpening] = useState<"local" | "relay">();
@@ -271,10 +278,16 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       <Button type="link" disabled={pending} aria-label={t("console.manage", { name: item.name })} onClick={() => {
         setIssue(undefined);
         setCancelled(false);
-        setManaging(true);
+        setManaging("manage");
       }}>{t("console.manageWorkspace")}</Button>
     </>}>
       {update.feedback}
+      {item.launcherUpdateAvailable && !update.needsLauncherUpgrade && item.localOpenUnavailable !== "launcher" &&
+        <Button type="link" size="small" disabled={pending} onClick={() => {
+          setIssue(undefined);
+          setCancelled(false);
+          setManaging("upgrade");
+        }}>{t("console.launcherUpdateAvailable")}</Button>}
       {canOpen && !canOpenLocal && localHint && <Typography.Text type="secondary">{localHint}</Typography.Text>}
       {cancelled && canOpenLocal && !openDisabled && <Alert type="warning"
         title={t("console.localOpenCancelled")}/>}
@@ -295,7 +308,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
         <Descriptions size="small" column={1} items={[{ key: "id", label: t("console.workspaceId"),
           children: <Typography.Text style={{ overflowWrap: "anywhere" }}>{item.id}</Typography.Text> }]}/>
         {issue && <Alert type="error" title={issue}/>}
-        {item.bindingGeneration > 0 && <LocalWorkbenchRunGuide key={item.bindingGeneration} item={item}/>}
+        {item.bindingGeneration > 0 && <LocalWorkbenchRunGuide key={item.bindingGeneration} item={item} upgrade={managing === "upgrade"}/>}
         {allowed.has("rebind") && <div>
           <Typography.Title level={5}>{t("console.changeComputer")}</Typography.Title>
           <Typography.Paragraph type="secondary">{t("console.takeOverThisWorkspaceOnA")}</Typography.Paragraph>

@@ -14,7 +14,7 @@ import { createIdentityService } from "./services/identity";
 import { createAccountSessionService } from "./services/account-sessions";
 import { createOidcRepository } from "./repositories/oidc";
 import { createOidcService } from "./services/oidc";
-import { createSessionReader } from "./adapters/session-reader";
+import { createSessionReader, createWorkbenchCookieReader } from "./adapters/session-reader";
 import { createSessionCookieRoutes } from "./routes/session-cookies";
 import type { IdentityDependencies } from "./types";
 
@@ -42,6 +42,7 @@ export function createIdentityModule({ db, memberLifecycle, organizationLifecycl
     bootstrapAdmin,
     actor,
     actorSession,
+    workbenchCookie: createWorkbenchCookieReader(auth),
     activePlatformPermission,
     lockActiveWorkbenchMember,
     lockWorkbenchMemberSession,

@@ -131,7 +131,7 @@ export function useDshUpdate(api: RequestApi, url: string | undefined, workspace
   </>;
   return {
     hasUpdate, canRecover, starting, restarting, failed, progress, dsh: status?.dsh, pending: pending || !!checkingOperation,
-    feedback,
+    feedback, needsLauncherUpgrade: outcomeKey === "runtimeUpgradeLauncher",
     confirm: () => { if (hasUpdate && !pending && !checkingOperation) setConfirmation(status); },
     recover: () => { if (canRecover && !checkingOperation) void submit("recovery"); },
     dialog: confirmation && confirmation.runningSha256 && <Modal open title={t("console.updateAndRestartDsh")} width={400}

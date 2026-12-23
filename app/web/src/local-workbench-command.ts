@@ -3,7 +3,7 @@ type Command = {
   platform: string;
   workbench: string;
   os: "windows" | "macos" | "linux";
-} & ({ action: "resume" | "stop" } | { action: "pair"; pairing: string; code: string });
+} & ({ action: "resume" | "stop" | "toggle-autostart" } | { action: "pair"; pairing: string; code: string });
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const pairingCode = /^[\w-]{43}$/;
@@ -11,7 +11,8 @@ const pairingCode = /^[\w-]{43}$/;
 /** Builds a literal command from a canonical console origin and validated identifiers. */
 export function localWorkbenchCommand(input: Command): string {
   const { platform, workbench, os, action } = input;
-  if (!/^https?:\/\/[a-z\d.:[\]-]+$/.test(platform) || new URL(platform).origin !== platform ||
+  if (!["windows", "macos", "linux"].includes(os) || !["pair", "resume", "stop", "toggle-autostart"].includes(action) ||
+      !/^https?:\/\/[a-z\d.:[\]-]+$/.test(platform) || new URL(platform).origin !== platform ||
       !uuid.test(workbench) || (action === "pair" && (!uuid.test(input.pairing) || !pairingCode.test(input.code))))
     throw new MessageError("console.invalidPlatformAddressOrPairingCredentials");
 

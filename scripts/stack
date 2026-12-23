@@ -39,7 +39,7 @@ read_setting() {
     'Cannot read deployment settings. Check STACK_ENV and permissions.' sed -n "s/^$1='\([^']*\)'$/\1/p" "$STACK_ENV"
 }
 compose() { docker compose --env-file "$STACK_ENV" -f "$compose_file" "$@"; }
-up_dependencies() { checked STACK_STARTUP_FAILED 'Startup failed. Check Compose service health, ports and mounts.' compose up -d --wait "$@" postgres sandbox-node tool-sandbox-node sandbox-cluster model-gateway rustfs; }
+up_dependencies() { checked STACK_STARTUP_FAILED 'Startup failed. Check Compose service health, ports and mounts.' compose up -d --wait "$@" postgres workbench-redis sandbox-node tool-sandbox-node sandbox-cluster model-gateway rustfs; }
 configure() {
   if command -v bun >/dev/null 2>&1; then
     # The local command already emits a sanitized, reason-specific configuration code.
