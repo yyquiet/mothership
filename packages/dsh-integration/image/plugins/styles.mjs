@@ -1,3 +1,20 @@
+import { submissionStyles } from "./submission-styles.mjs";
+
+const compactAuthor = `
+ .ms-plugin-market .mp-history-grid{grid-template-columns:1fr}.ms-plugin-market .mp-history-card{gap:10px;padding:18px}.ms-plugin-market .mp-history-icon{display:none}
+ .ms-plugin-market .mp-author-steps{padding:0 16px 16px}.ms-plugin-market .mp-author-step{font-size:12px;gap:5px}.ms-plugin-market .mp-author-step:after{margin:0 7px}.ms-plugin-market .mp-step-number{width:23px;height:23px}
+ .ms-plugin-market.mp-author-drawer>.mp-frame>header{padding:18px 16px 16px}.ms-plugin-market.mp-author-drawer>.mp-frame>.mp-body,.ms-plugin-market.mp-submission-drawer>.mp-frame>.mp-body{padding:20px 16px 26px}
+ .ms-plugin-market.mp-author-drawer>.mp-frame>footer,.ms-plugin-market.mp-submission-drawer>.mp-frame>footer{padding:13px 16px;gap:8px;flex-wrap:nowrap}
+ .ms-plugin-market .mp-author-footer-actions{gap:8px}.ms-plugin-market .mp-author-footer-actions>button{padding:8px 10px;min-height:40px;font-size:12px;white-space:nowrap}.ms-plugin-market .mp-footer-help{display:none}
+ .ms-plugin-market .mp-compose-layout{grid-template-columns:1fr;gap:12px}.ms-plugin-market .mp-selection-summary{position:static;order:-1;padding:12px 14px}.ms-plugin-market .mp-selection-summary ul{display:none}.ms-plugin-market .mp-selection-count{font-size:20px}.ms-plugin-market .mp-selection-summary p{display:inline-block;margin-right:10px}.ms-plugin-market .mp-selection-summary .mp-summary-version{margin-top:5px}
+ .ms-plugin-market .mp-mode-option{padding:12px}.ms-plugin-market .mp-mode-option strong{font-size:13px}.ms-plugin-market .mp-mode-option small{font-size:11px}.ms-plugin-market .mp-mode-choice{gap:8px}
+ .ms-plugin-market .mp-version-fields{grid-template-columns:minmax(0,1fr) 102px;gap:12px}.ms-plugin-market .mp-version-fields input{font-size:12px}
+ .ms-plugin-market .mp-author-facts>div{grid-template-columns:76px minmax(0,1fr);gap:10px}.ms-plugin-market .mp-target-option{padding:12px}.ms-plugin-market .mp-check-result,.ms-plugin-market .mp-review-component{align-items:flex-start}.ms-plugin-market .mp-check-result>.mp-tag,.ms-plugin-market .mp-review-component>.mp-tag{white-space:normal;text-align:center;max-width:84px;flex-shrink:0}
+ .ms-plugin-market .mp-author-checks{padding:12px}.ms-plugin-market .mp-author-heading .mp-section-title{font-size:19px}
+ .ms-plugin-market.mp-inline>.mp-frame>footer{flex-wrap:wrap}
+ .ms-plugin-market.mp-inline .mp-author-grid:not(.mp-version-fields),.ms-plugin-market.mp-inline .mp-source-code-facts{grid-template-columns:1fr}
+ .ms-plugin-market.mp-inline .mp-directory-summary{flex-wrap:wrap}
+`;
 /** Scoped enterprise contributions follow the confirmed prototype and shared appearance tokens. */
 export const marketStyles = `
 .ms-plugin-market { color:var(--ms-ink,var(--dsw-alias-label-primary)); font:14px/1.6 var(--ms-font,system-ui); min-width:0; overflow-wrap:anywhere; }
@@ -286,17 +303,13 @@ html:has(.ms-plugin-market.mp-dialog[open]){overflow:hidden}
 .ms-plugin-market .mp-submission-success>span{color:var(--ms-success);font-size:24px}
 .ms-plugin-market .mp-submission-note{margin-top:24px}
 @media(max-width:1100px){.ms-plugin-market .mp-history-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:700px){
- .ms-plugin-market .mp-history-grid{grid-template-columns:1fr}.ms-plugin-market .mp-history-card{gap:10px;padding:18px}.ms-plugin-market .mp-history-icon{display:none}
- .ms-plugin-market .mp-author-steps{padding:0 16px 16px}.ms-plugin-market .mp-author-step{font-size:12px;gap:5px}.ms-plugin-market .mp-author-step:after{margin:0 7px}.ms-plugin-market .mp-step-number{width:23px;height:23px}
- .ms-plugin-market.mp-author-drawer>.mp-frame>header{padding:18px 16px 16px}.ms-plugin-market.mp-author-drawer>.mp-frame>.mp-body,.ms-plugin-market.mp-submission-drawer>.mp-frame>.mp-body{padding:20px 16px 26px}
- .ms-plugin-market.mp-author-drawer>.mp-frame>footer,.ms-plugin-market.mp-submission-drawer>.mp-frame>footer{padding:13px 16px;gap:8px;flex-wrap:nowrap}
- .ms-plugin-market .mp-author-footer-actions{gap:8px}.ms-plugin-market .mp-author-footer-actions>button{padding:8px 10px;min-height:40px;font-size:12px;white-space:nowrap}.ms-plugin-market .mp-footer-help{display:none}
- .ms-plugin-market .mp-compose-layout{grid-template-columns:1fr;gap:12px}.ms-plugin-market .mp-selection-summary{position:static;order:-1;padding:12px 14px}.ms-plugin-market .mp-selection-summary ul{display:none}.ms-plugin-market .mp-selection-count{font-size:20px}.ms-plugin-market .mp-selection-summary p{display:inline-block;margin-right:10px}.ms-plugin-market .mp-selection-summary .mp-summary-version{margin-top:5px}
- .ms-plugin-market .mp-mode-option{padding:12px}.ms-plugin-market .mp-mode-option strong{font-size:13px}.ms-plugin-market .mp-mode-option small{font-size:11px}.ms-plugin-market .mp-mode-choice{gap:8px}
- .ms-plugin-market .mp-version-fields{grid-template-columns:minmax(0,1fr) 102px;gap:12px}.ms-plugin-market .mp-version-fields input{font-size:12px}
- .ms-plugin-market .mp-author-facts>div{grid-template-columns:76px minmax(0,1fr);gap:10px}.ms-plugin-market .mp-target-option{padding:12px}.ms-plugin-market .mp-check-result,.ms-plugin-market .mp-review-component{align-items:flex-start}.ms-plugin-market .mp-check-result>.mp-tag,.ms-plugin-market .mp-review-component>.mp-tag{white-space:normal;text-align:center;max-width:84px;flex-shrink:0}
- .ms-plugin-market .mp-author-checks{padding:12px}.ms-plugin-market .mp-author-heading .mp-section-title{font-size:19px}
+.ms-plugin-market.mp-guide>button{width:100%;justify-content:flex-start;gap:14px;text-align:start;padding:14px 20px;border-radius:var(--dsl-guide-entry-radius,16px);font-weight:400;line-height:1.4}
+.ms-plugin-market.mp-guide>button>svg{flex:none;color:var(--ms-success)}
+.ms-plugin-market.mp-guide>button>span{display:flex;flex-direction:column;min-width:0;gap:3px}
+.ms-plugin-market.mp-guide small{font-size:11px;color:var(--ms-placeholder,var(--ms-muted))}
+${submissionStyles}
+@container (max-width:700px){${compactAuthor}}
+@media(max-width:700px){${compactAuthor}
 }
 @media(prefers-reduced-motion:reduce){.ms-plugin-market *{scroll-behavior:auto!important}}
 .ms-plugin-market .mp-record-table{overflow:auto;border:1px solid var(--ms-border);border-radius:14px;background:var(--ms-surface)}

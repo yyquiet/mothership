@@ -1,4 +1,4 @@
-import { syncAuthorization } from "@mothership/authorization";
+import { can, syncAuthorization } from "@mothership/authorization";
 import {
   createCloudDshRelease,
   createDshIntegration,
@@ -450,7 +450,16 @@ export async function assembleBusiness(
         preferences,
       };
       const workspaceAccess = manifestAccess(BETTER_AUTH_SECRET, resourceOrigin ? sandboxes?.service : null, local?.runtime);
-      return { routes: createDshIntegration({ access: workspaceAccess, ...sources }), viewer: createDshResourceViewer({ identity, ...sources }) };
+      return {
+        routes: createDshIntegration({
+          access: workspaceAccess, ...sources,
+          async canSubmit(scope) {
+            const member = await identity.activeMember(scope.organizationId, scope.memberId);
+            return !!member && can(member, "plugin.submit");
+          },
+        }),
+        viewer: createDshResourceViewer({ identity, ...sources }),
+      };
     },
     (value, life) => {
       life.mount(value.routes);
@@ -532,6 +541,7 @@ export async function assembleBusiness(
             browser: plugins.browser,
             exports: plugins.exports.browser,
             canExport: accessExports.canExport,
+            canSubmit: plugins.canSubmit,
             actorSession: identity.actorSession,
             lockMemberSession: identity.lockWorkbenchMemberSession,
             lockTarget: sandboxes?.service.lockWorkbenchTarget ?? (async () => null),

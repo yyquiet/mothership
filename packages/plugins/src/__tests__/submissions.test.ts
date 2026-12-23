@@ -101,3 +101,17 @@ test("author history uses the actual current publication after an administrator 
   const rows = await authorTargets([personal] as any, async () => ({resourceId:"resource-a",highest:"2.0.0"}), async () => current as any);
   expect(rows[0]).toMatchObject({name: current.name, highest:"2.0.0",definition:current.definition});
 });
+
+test("a stale version or a reused artifact cannot pass the final publication check", async () => {
+  const { checkNewVersion } = await import("../services/publication-store");
+  const { inspectPluginArchive } = await import("../services/archive");
+  const { pluginBundle } = await import("./bundle-fixture");
+  const inspected = await inspectPluginArchive(await pluginBundle({}), options);
+  const definition = { ...inspected.definition, artifactId: crypto.randomUUID() };
+  const prior = [{ definition: { ...definition, packageVersion: "1.2.0" } }];
+  for (const [packageVersion, sha256] of [["1.1.0", "a".repeat(64)], ["1.2.0", "b".repeat(64)], ["1.3.0", definition.sha256]] as const) {
+    expect(() => checkNewVersion({ ...definition, packageVersion, sha256 }, prior)).toThrow(
+      expect.objectContaining({ code: "version-not-new", status: 409 }),
+    );
+  }
+});

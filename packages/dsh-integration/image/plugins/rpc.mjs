@@ -12,7 +12,8 @@ export async function callPluginHost(connection, api, endpoint, input, signal) {
     if (input.method === "cancel") throw { transport: true };
     const timeout = AbortSignal.timeout(5000);
     try {
-      await api.installed(signal ? AbortSignal.any([timeout, signal]) : timeout);
+      const verify = input.method === "draft" ? api.authorTargets : api.installed;
+      await verify(signal ? AbortSignal.any([timeout, signal]) : timeout);
     } catch (check) {
       if ([401, 403].includes(check?.status)) throw { status: check.status };
     }

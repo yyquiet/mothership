@@ -40,13 +40,14 @@ let manifest = {
   format: 1, defaultModel: modelId,
   models: [{ ...row(modelId, "default"), contextWindow: 64000 }, { ...row(secondaryModelId, "alternate"), contextWindow: 64000 }],
   skills: [bundle(skillV1, 1), bundle(skillV2, 2)],
-  directSkillIds: [skillV2], mcp: [remoteA, remoteB, libraryA, libraryB],
+  pluginSubmission: true, directSkillIds: [skillV2], mcp: [remoteA, remoteB, libraryA, libraryB],
   agents: [preset(agentV2, 2, skillV2, remoteB, true), preset(agentV1, 1, skillV1, remoteA, false)],
 };
 
 const invocations = [];
 const completions = new Map();
 const scenarios = new Map();
+const browser = process.argv.includes("--submission-browser") ? (await import("./submission-browser-fixture.mjs")).submissionBrowserFixture() : null;
 const resourceUri = (key) => "resource://" + key + "/info";
 const exportProbe = createExportProbe();
 const upstream = createServer(async (req, res) => {
@@ -54,6 +55,7 @@ const upstream = createServer(async (req, res) => {
   const json = (value) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
   const identifier = url.pathname.split("/")[5];
   const personal = url.pathname === "/personal";
+  if (browser && url.pathname.startsWith("/api/v1/runtime/plugins/")) return browser.runtime(req,res,token);
   if (!personal && req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
   if (url.pathname.startsWith("/api/v1/runtime/app-exports/")) return exportProbe.request(req,res);
   if (url.pathname === "/api/v1/runtime/manifest") return json({ data: manifest, requestId: crypto.randomUUID() });
@@ -205,14 +207,28 @@ try {
     JSON.stringify([{ insert: [{ id: "check-probe", name: "check-probe" }] }]),
   );
   await writeFile(join(project, "index.js"), "export function apply() {}");
+  if (browser) await browser.serve(cookie,scenarios);
   const creatorTurns = await run(creator, "creator", [
     { name: "skill", args: { name: "mothership-plugin-development" } },
-    { name: "mothership_plugin_check", args: { projectId: "workspace/check-probe" } },
+    { name: "mothership_plugin_check", args: { path: "./check-probe" } },
   ]);
   assert.match(contents(creatorTurns.at(-1)), /passed/);
   assert.match(system(creatorTurns[0]), /mothership-plugin-development/);
   assertMenu(creatorTurns[0], ["mothership_plugin_check"], []);
   assert.match(contents(creatorTurns.at(-1)), /references\/submission.md/);
+  const page = crypto.randomUUID();
+  const draft = (action, data = {}) => rpc("mothershipPluginAuthor/invoke", { input: {
+    requestId: crypto.randomUUID(), method: "draft", action, page, binding: "a".repeat(64), sessionId: creator, ...data,
+  } });
+  const opening = run(creator, "submission", [{name:"mothership_submission_open", args:{path:project}}]);
+  const taken = await until(() => draft("take", {callId:"probe_1"}), row => row.ok?.action === "open", "live submission tool");
+  assert.match(taken.ok.args.projectId, /^directory\//);
+  assert(!Object.hasOwn(taken.ok.args, "path"));
+  const opened = (await draft("open")).ok;
+  assert.equal(opened.revision,0);
+  await draft("finish",{...opened,callId:"probe_1",fields:{name:"confirmed-probe"},result:{status:"prepared"}});
+  assert.match(contents((await opening).at(-1)),/confirmed-probe/);
+  assert.equal((await draft("close",opened)).ok,null);
   await exportProbe.run({ rpc, project, until });
   for (const kind of ["standard", "personal-probe", enterprise(agentV1), enterprise(agentV2)]) {
     const sessionId = await session(kind);
@@ -230,7 +246,7 @@ try {
     assert.match(system(turns[0]), /MCP_INSTRUCTIONS_alpha/);
     assert.match(system(turns[0]), /MCP_INSTRUCTIONS_beta/);
     assert.doesNotMatch(system(turns[0]), /mothership-plugin-development/);
-    assertMenu(turns[0], [], ["mothership_plugin_check"]);
+    assertMenu(turns[0], [], ["mothership_plugin_check","mothership_submission_open"]);
     assert.match(contents(turns.at(-1)), /GUIDE_BODY_2/);
     assert.match(contents(turns.at(-1)), /MCP_TOOL_RESULT_alpha/);
     assert.match(contents(turns.at(-1)), /MCP_RESOURCE_RESULT_beta/);
@@ -241,10 +257,12 @@ try {
 
   const ordinarySession = await session("standard");
   const grantedManifest = manifest;
-  manifest = { ...manifest, directSkillIds: [], mcp: [] };
+  manifest = { ...manifest, pluginSubmission: false, directSkillIds: [], mcp: [] };
   await until(async () => view(ordinarySession), rows => !rows.some(({ name }) => name === "scoped-guide"),
     "ordinary preferences remove automatic Skill discovery");
   assert((await view(creator)).some(({ name }) => name === "mothership-plugin-development"), "ordinary resource preferences must not remove the creator guide");
+  const deniedCreator = await run(creator, "creator_denied", []);
+  assertMenu(deniedCreator[0], ["mothership_plugin_check"], ["mothership_submission_open"]);
   const ordinaryOff = await run(ordinarySession, "ordinary_off", []);
   assertMenu(ordinaryOff[0], [personalTool], [mcpTool("alpha", mcpA), mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB)]);
   const agentWithOrdinaryOff = await session(enterprise(agentV2));

@@ -28,6 +28,9 @@ const compactQuantity = value => value >= 1_000_000 ? `${Number((value / 1_000_0
 const periodicRange = ({ start, end }) => `${dateText(date, start)} – ${valueText(date, Date.parse(end) - 1)}`;
 
 const icons = {
+  plugin: "M20 13.4V20a1 1 0 0 1-1 1h-5.5v-1.2a2.6 2.6 0 0 0-5.2 0V21H4a1 1 0 0 1-1-1v-5.5h1.2a2.6 2.6 0 0 0 0-5.2H3V5a1 1 0 0 1 1-1h5V3a2.5 2.5 0 0 1 5 0v1h5a1 1 0 0 1 1 1v3.4a2.5 2.5 0 1 0 0 5Z",
+  copy: "M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM16 4V3a1 1 0 0 0-1-1H5a3 3 0 0 0-3 3v10a1 1 0 0 0 1 1h1",
+  tick: "M5 12.5l4.5 4.6L19 7",
   history: "M3 4v6h6M3.7 9a8.8 8.8 0 1 1-.2 6M12 7.5V12l3.4 2",
   download: "M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
   clock: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2",

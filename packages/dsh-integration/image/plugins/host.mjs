@@ -5,20 +5,24 @@ import { publicCompositionIssues, publicPluginDiagnostic } from "@mothership/plu
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { createPackager } from "../plugin-packager.mjs";
 
+import { submissionDrafts } from "./submission-draft.mjs";
 import { runtimeClient } from "./runtime.mjs";
 import { InstallHost, installService } from "./install-host.mjs";
 
 const service = "mothershipPluginAuthor",
   pkg = "@mothership/dsh-plugins";
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
-export const inject = ["typert", "pluginManager", "profileContext"];
+export const inject = ["typert", "pluginManager", "profileContext", "sessions", "agentPresets"];
 
 /** Native RPC returns classified errors only. Requests and single-use credentials are never logged or persisted. */
 class AuthorHost extends TypertRemoteService {
-  constructor(ctx) {
+  constructor(ctx, drafts) {
     super(ctx, service);
     this.jobs = new Map();
+    this.drafts = drafts;
     this.pack = createPackager({
+      workspace: process.env.MOTHERSHIP_RESOURCE_TOKEN_FILE ? process.cwd() : "/data/workspace",
+      home: process.env.DSH_HOME || "/data/home",
       readLimits: (signal) => runtimeClient(signal).limits(),
       installed: () => ctx.pluginManager.listBundles(),
       profile: ctx.profileContext.dir,
@@ -41,6 +45,9 @@ class AuthorHost extends TypertRemoteService {
     try {
       let value;
       switch (input.method) {
+        case "draft":
+          value = await this.drafts.browser(input, this.pack, signal);
+          break;
         case "limits":
           value = await this.pack.limits(signal);
           break;
@@ -94,7 +101,18 @@ class AuthorHost extends TypertRemoteService {
 
 /** Registers the native author and installation Remotes using the pinned DSH Host invocation contract. */
 export function apply(ctx) {
-  ctx.plugin(AuthorHost);
+  const drafts = submissionDrafts(id => {
+    const session = ctx.sessions.get(id);
+    return !!session && ctx.agentPresets.presetForSession(session) === "cordis";
+  });
+  ctx.provide("mothershipSubmissionDrafts", drafts);
+  ctx.on("session/disposed", session => drafts.close(session.id));
+  ctx.effect(() => {
+    const timer = setInterval(() => drafts.sweep(), 30000);
+    timer.unref();
+    return () => { clearInterval(timer); drafts.dispose(); };
+  });
+  ctx.plugin(AuthorHost, drafts);
   ctx.plugin(InstallHost);
   ctx.effect(() =>
     ctx.typert.register({
