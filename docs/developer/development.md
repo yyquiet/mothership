@@ -17,9 +17,9 @@ bun run typecheck
 bun run --cwd app build:web
 ```
 
-每个 PR 和推送到 `main` 的提交都会触发 [GitHub Actions CI](../../.github/workflows/ci.yml)。`lint`、`typecheck`、`build-web`、`cluster` 和 4 组测试并行运行。Bun 按文件分组，组内沿用默认执行方式。每组在独立的 Runner 上安装根目录、[Cluster](../../packages/opensandbox-cluster/UPSTREAM.md) 和[本地启动器](../../packages/local-workbench-launcher/README.md#独立验证)的依赖，迁移各自的 PostgreSQL 16 测试库。所有组都通过后，汇总检查 `test` 才会通过。
+[GitHub Actions CI](../../.github/workflows/ci.yml) 仅在创建 PR、重新打开 PR 或更新 PR 分支的提交时触发。`lint`、`typecheck`、`build-web`、`cluster` 和 4 组测试并行运行。Bun 按文件分组，组内沿用默认执行方式。每组在独立的 Runner 上安装根目录、[Cluster](../../packages/opensandbox-cluster/UPSTREAM.md) 和[本地启动器](../../packages/local-workbench-launcher/README.md#独立验证)的依赖，迁移各自的 PostgreSQL 16 测试库。所有组都通过后，汇总检查 `test` 才会通过。
 
-本地 `bun run test` 仍运行完整套件。复现第 1 组可运行 `bun run test --shard=1/4`，其他组替换分子即可。并行复现时每组要用独立的测试库，避免共享数据干扰。需要额外外部服务的可选用例仍按下文单独运行。
+CI 中所有 Bun 测试的单条默认超时为 30 秒，包括 `typecheck` 和 `cluster` 中的测试。用例单独设置的超时优先。本地 `bun run test` 仍按 Bun 默认时限运行完整套件。复现 CI 第 1 组可运行 `bun run test --shard=1/4 --timeout=30000`，其他组替换分子即可。并行复现时每组要用独立的测试库，避免共享数据干扰。需要额外外部服务的可选用例仍按下文单独运行。
 
 `bun run lint` 用 Oxlint 检查应用、功能包、部署脚本和示例，任何警告或错误都会使检查失败。可在本地运行 `bun run lint --fix` 应用安全修复，再检查差异并运行相关测试。CI 只检查，不改写代码。Cluster 使用独立的 `bun run precheck` 覆盖 Biome、类型检查、测试和构建。
 
