@@ -2,6 +2,8 @@
 
 在一台 Linux 服务器上运行完整的 Mothership。Docker Compose 启动控制台、API、模型网关、数据库和两个沙盒节点。下面假设 HTTPS 反向代理也运行在这台服务器上。控制层运行单实例，MCP 会话保存在进程内。
 
+**控制层可以不使用 Redis，生产环境强烈建议启用。** 启用后，控制层重启时，原工作台页面可凭有效会话自动重连。本文使用的仓库 Compose 方案已将 Redis 设为必需服务。自行部署控制层时可选择内存模式，详见[工作台会话恢复](#workbench-session-redis)。
+
 部署企业包前阅读[控制台扩展的安装与恢复](console-extensions.md)。升级须同时核对 SDK、权限展开、归档和配置密钥，保留可恢复的成套备份。控制台按钮触发的重启默认关闭。确认单实例能由外部监督进程自动拉起后，再按[重启说明](console-extensions.md#restart)启用。
 
 ## 权限配置与初始化
@@ -163,7 +165,12 @@ curl -fsS https://console.example.com/health
 
 仓库 Compose 使用独立的 `workbench-redis` 服务，开启 AOF 并使用持久卷。**旧部署升级前**先备份私有配置，执行 `./scripts/stack configure`，补齐随机生成的 `WORKBENCH_REDIS_PASSWORD` 和回环端口 `WORKBENCH_REDIS_PORT`（默认 16379）。缺少密码时 Compose 拒绝启动。不要公开 Redis 端口或与知识库共用凭据。保持 `BETTER_AUTH_SECRET`、工作台域名和 Redis 数据卷稳定。首次升级无法迁移旧进程内会话，已打开页面需重新连接一次。
 
-自管部署应给控制层设置 `MOTHERSHIP_WORKBENCH_REDIS_URL`，指向独立 Redis 7 服务，支持 `redis://` 和 `rediss://`。跨主机优先使用 TLS。连接账号需能读写工作台会话键并执行 Lua 脚本。未配置时沿用内存会话，控制层重启后需重新连接。回退到旧版也需重新连接。
+自行部署控制层时，可选择以下两种方式。
+
+- **Redis 模式（生产环境强烈推荐）**。设置 `MOTHERSHIP_WORKBENCH_REDIS_URL`，指向独立 Redis 7 服务，支持 `redis://` 和 `rediss://`。跨主机优先使用 TLS。连接账号需能读写工作台会话键并执行 Lua 脚本。
+- **内存模式（无需 Redis）**。不设置 `MOTHERSHIP_WORKBENCH_REDIS_URL` 或将其留空即可。控制层重启后，用户需重新连接工作台。从 Redis 模式回退到内存模式或旧版时也需重新连接。
+
+启用 Redis 后，按以下说明检查会话恢复和故障处理。
 
 - 云端及本地中转的已建立会话最多 2048 个，固定 12 小时到期。发布仍会断开 WebSocket。服务恢复后，原页面可在 180 秒重试窗口内自动重连，也可直接刷新。原登录被撤销或会话已过期时，返回控制台重新授权。本机直连、正在交接的页面和临时上传证明需重新发起。
 - Redis 暂时不可用时，已在本进程缓存的会话仍检查原登录和资源归属。新会话写入失败或重启后读取失败会返回 503，连接检查使用 `WORKBENCH_LOOKUP_FAILED`。检查服务健康、密码、磁盘和时钟，恢复后重试。撤销访问应撤销原登录，清理 Redis 不会清除进程内缓存。
