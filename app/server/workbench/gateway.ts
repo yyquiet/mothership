@@ -7,7 +7,6 @@ import { Elysia, t } from "elysia";
 import { dshAppExportMethod, dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, isWorkbenchApiPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
 import type { DshViewerContext } from "@mothership/dsh-integration";
 import { IdentityError, type Actor, type createIdentityModule, type WorkbenchLoginAnchor } from "@mothership/identity";
-import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
 import { pluginBinding, readPluginEnvelope } from "./plugin-author";
@@ -76,6 +75,7 @@ export function createWorkbench(options: {
   plugins?: {
     browser: PluginBrowserHandler;
     exports?: PluginBrowserHandler;
+    canSubmit?(identity: PluginWorkspaceIdentity): Promise<boolean>;
     canExport?(identity: PluginWorkspaceIdentity): Promise<boolean>;
     actorSession: ReturnType<typeof createIdentityModule>["actorSession"];
     lockMemberSession: ReturnType<typeof createIdentityModule>["lockWorkbenchMemberSession"];
@@ -599,6 +599,8 @@ export function createWorkbench(options: {
             pluginRpcBinding = { userId: context.actor.userId, workspaceId: context.workspaceId, ...context.scope, instanceId: target.instanceId };
             if (envelope.binding !== pluginBinding(pluginRpcBinding))
               return viewerError(401, "工作台身份已变化，请重新打开插件页。");
+            if (envelope.draft && !await options.plugins.canSubmit?.(pluginRpcBinding))
+              return new Response(null, { status: 403 });
             if (exportRpc && !await options.plugins.canExport?.(pluginRpcBinding))
               return new Response(null, { status: 403 });
             if (exportRpc) server.timeout(request, 180);

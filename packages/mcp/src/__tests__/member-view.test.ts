@@ -21,7 +21,7 @@ test("member MCP projection redacts the configured host across text and schemas 
   const serialized = JSON.stringify(projected);
   expect(projected.description).toContain("检索服务");
   expect(projected.tools[0]?.inputSchema).toMatchObject({ type: "object", properties: { query: { type: "string" } } });
-  expect((projected.tools[0]?.inputSchema.allOf as unknown[])[0]).toEqual({ $ref: externalRef });
+  expect(projected.tools[0]?.inputSchema.allOf).toHaveProperty("0", { $ref: externalRef });
   expect(serialized.replace(externalRef, "")).not.toMatch(/endpoint(?:\.|%2e)internal\.test|private-config/i);
   expect(serialized).not.toContain("private-path");
   expect(definition).toEqual(original);

@@ -1,3 +1,31 @@
+.console-ext-bindings,
+.console-ext-service {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.console-ext-service {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ms-divider);
+  gap: 8px;
+}
+.console-ext-route .ant-select {
+  min-width: 0;
+  width: 100%;
+}
+.console-ext-route {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 8px;
+  align-items: center;
+}
+@media (max-width: 560px) {
+  .console-ext-route {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .console-ext-toolbar,
 .console-ext-row,
 .console-ext-ops,

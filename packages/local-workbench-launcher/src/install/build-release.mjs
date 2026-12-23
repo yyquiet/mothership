@@ -153,7 +153,11 @@ async function build() {
     const targets = nodeTargets.map(({ os, arch, node }) => ({ os, arch, node, launcher: os === "windows" ? windows : posix, lockfile }));
     const release = { format: 1, releaseId, launcherVersion: pkg.version, dshVersion,
       pnpmVersion: pkg.dependencies.pnpm, nodeVersion, npmRegistry, targets, runtime };
-    const installer = (await readFile(join(root, "src/install/bootstrap-install.mjs"))).toString("base64");
+    const [installer, shTemplate, psTemplate] = await Promise.all([
+      readFile(join(root, "src/install/bootstrap-install.mjs"), "base64"),
+      readFile(join(root, "bootstrap/bootstrap.sh"), "utf8"),
+      readFile(join(root, "bootstrap/bootstrap.ps1"), "utf8"),
+    ]);
     const shTargets = nodeTargets.filter(({ os }) => os !== "windows").map(({ os, arch, node }) =>
       "    " + os + "-" + arch + ") url='" + node.url + "'; bytes=" + node.bytes + "; hash='" + node.sha256 + "' ;;").join("\n");
     const psTargets = nodeTargets.filter(({ os }) => os === "windows").map(({ arch, node }) =>
@@ -163,8 +167,8 @@ async function build() {
     await Promise.all([
       writeFile(join(current, "release.json"), manifest),
       writeFile(join(artifacts, "release.json"), manifest),
-      writeFile(join(current, "bootstrap.sh"), substitute(await readFile(join(root, "bootstrap/bootstrap.sh"), "utf8"), shTargets, installer)),
-      writeFile(join(current, "bootstrap.ps1"), "\ufeff" + substitute(await readFile(join(root, "bootstrap/bootstrap.ps1"), "utf8"), psTargets, installer)),
+      writeFile(join(current, "bootstrap.sh"), substitute(shTemplate, shTargets, installer)),
+      writeFile(join(current, "bootstrap.ps1"), "\ufeff" + substitute(psTemplate, psTargets, installer)),
     ]);
     await rename(result, out);
   } finally { await rm(stage, { recursive: true, force: true }); }

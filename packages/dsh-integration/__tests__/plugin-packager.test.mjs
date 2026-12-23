@@ -317,6 +317,55 @@ test("creator self-check and export inspect the submitted bytes without touching
     expect(JSON.stringify(blocked)).not.toMatch(/internal|\.env|weekly\//);
     expect(sent).toHaveLength(0);
   }));
+test("creator self-check and submission follow the selected session, including a home project", () =>
+  fixture(async ({ root, project }) => {
+    const { createPackager } = await import("../image/plugin-packager.mjs");
+    const { checkProject } = await import("../image/plugin-check.mjs");
+    const home = join(root, "workspace");
+    const workspace = join(root, "default");
+    await mkdir(workspace);
+    const pack = createPackager({ home, workspace, installed: async () => [] });
+    expect(await checkProject(pack, { projectId: "workspace/weekly" }, undefined, home))
+      .toMatchObject({ status: "passed", name: "weekly-probe" });
+    const id = pack.sessionProject("workspace", project);
+    expect(id).toMatch(/^directory\//);
+    expect(pack.sessionProject("workspace/weekly", home)).toBe(id);
+    expect((await pack.preview(id)).packageName).toBe("weekly-probe");
+    expect((await checkProject(pack, { projectId: "workspace/weekly" }, undefined, workspace)).error.code)
+      .toBe("unknown-project");
+    for (const cwd of [root, join(home, ".private"), join(home, "node_modules")]) {
+      expect(() => pack.sessionProject("workspace", cwd)).toThrow("unknown-project");
+    }
+    expect(() => pack.sessionProject("workspace/../weekly", project)).toThrow("unknown-project");
+    await symlink(project, join(home, "alias"));
+    expect((await checkProject(pack, { projectId: "workspace/alias" }, undefined, home)).status).not.toBe("passed");
+  }));
+
+test("tool paths follow the session folder, preserve real directory names and reject unsafe references", () =>
+  fixture(async ({ root, project }) => {
+    const { createPackager } = await import("../image/plugin-packager.mjs");
+    const { checkProject } = await import("../image/plugin-check.mjs");
+    const workspace = join(root, "workspace");
+    const home = join(root, "home");
+    await mkdir(home);
+    const pack = createPackager({ home, workspace, installed: async () => [] });
+    const results = await Promise.all(["weekly", "./weekly", project, "."].map((path, i) =>
+      checkProject(pack, { path }, undefined, [workspace, workspace, home, project][i])));
+    expect(results.every(row => row.status === "passed" && row.name === "weekly-probe")).toBe(true);
+    expect(new Set(results.map(row => row.sha256)).size).toBe(1);
+    expect(JSON.stringify(results)).not.toContain(root);
+    expect(pack.projectPath("workspace", workspace)).toBe(pack.projectPath("./workspace", workspace));
+    expect(pack.projectPath("workspace/weekly", workspace)).not.toBe(pack.projectPath("weekly", workspace));
+    expect(pack.projectPath("demo", home)).toBe(pack.projectPath(join(home, "demo"), workspace));
+    expect(pack.projectPath("demo", home)).not.toBe(pack.projectPath("demo", workspace));
+    for (const path of ["", "../outside", join(root, "workspace-other"), "/etc", ".git", "node_modules/foo", "bad\\name"]) {
+      expect((await checkProject(pack, { path }, undefined, workspace)).error.code).toBe("unknown-project");
+    }
+    expect((await checkProject(pack, { path: project, projectId: "workspace" }, undefined, home)).status).toBe("unverified");
+    await symlink(project, join(home, "alias"));
+    expect((await checkProject(pack, { path: join(home, "alias") }, undefined, workspace)).status).not.toBe("passed");
+  }));
+
 test("creator self-check rejects arbitrary paths and reports unavailable limits without raw errors", () =>
   fixture(
     async ({ pack, project }) => {

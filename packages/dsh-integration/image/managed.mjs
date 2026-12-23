@@ -75,6 +75,7 @@ export async function readManifest(origin, credential, signal, local = false) {
   return { manifest, digest };
 }
 function artifactPath(path) {
+  // oxlint-disable-next-line no-control-regex -- 拒绝托管文件路径中的控制字符。
   if (typeof path !== "string" || !path || Buffer.byteLength(path) > 1024 || /[\x00-\x1f\x7f\\:*?"<>|]/.test(path) ||
       Buffer.from(path, "utf8").toString("utf8") !== path ||
       path.split("/").some((part) => !part || Buffer.byteLength(part) > 255 || /[. ]$/.test(part) ||

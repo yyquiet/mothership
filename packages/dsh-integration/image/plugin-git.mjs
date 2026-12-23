@@ -7,6 +7,7 @@ import { sourceRepository } from "@mothership/plugins/source-code";
 
 const execute = promisify(execFile);
 const inside = (root, path) => path === root || path.startsWith(root + sep);
+// oxlint-disable-next-line no-control-regex -- 过滤 Git 输出中的控制字符。
 const finite = (value, max) => value && value.length <= max && !/[\x00-\x1f\x7f]/.test(value) ? value : null;
 
 /** Observes local Git and its chosen upstream without modifying refs or running interactive credential flows. */
@@ -48,7 +49,7 @@ export async function readPluginGit(directory, {
     if (!rawUrl) { result.push = "not-configured"; return result; }
     result.repository = sourceRepository(rawUrl);
     const merge = result.branch ? await git("config", "--get", "branch." + result.branch + ".merge").catch(() => "refs/heads/" + result.branch) : null;
-    if (!merge || !/^refs\/heads\/[^\x00-\x20~^:?*\[\\]+$/.test(merge)) return result;
+    if (!merge || !/^refs\/heads\/[^\0-\x20~^:?*[\\]+$/.test(merge)) return result;
     result.remote = remote + "/" + merge.slice(11);
     if (!result.commit) return result;
     // Local bare remotes are useful too, but must remain inside this member's workbench.

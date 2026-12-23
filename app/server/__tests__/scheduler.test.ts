@@ -144,7 +144,7 @@ async function withTasks(tasks: Provider["tasks"], check: (fixture: {
   const { client } = openDatabase(url!);
   await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
   await using isolated = await temporaryDatabase(url!, client);
-  const permissions = { "scheduler.read": "all", "scheduler.manage": "all" } as const;
+  const permissions = { "scheduler.read": "all", "scheduler.manage": "all", "scheduler.run": "all" } as const;
   const identity = { actor: async () => ({ userId: "operator", permissions }) };
   const scheduler = createScheduler({ db: isolated.db, identity, origin, enabled: true });
   await using close = { [Symbol.asyncDispose]: scheduler.close };
@@ -153,6 +153,144 @@ async function withTasks(tasks: Provider["tasks"], check: (fixture: {
   const overview = async () => (await (await app.handle(new Request(origin + "/api/scheduler/tasks"))).json()).data as Overview;
   await check({ scheduler, overview, app, db: isolated.db });
 }
+
+test.skipIf(!url)("计划依赖受限、手动预检后撤权均记录为跳过，预检拒绝不生成运行记录", async () => {
+  let executions = 0, manualAllowed = false;
+  await withTasks([{ key: "report", title: "报表", cron: "* * * * *",
+    async admit(_, actor) {
+      if (actor !== "operator" || !manualAllowed) return false;
+      manualAllowed = false;
+      return true;
+    },
+    execute() { executions++; },
+  }], async ({ scheduler, app, overview }) => {
+    const [task] = (await overview()).tasks;
+    const run = async () => app.handle(new Request(`${origin}/api/scheduler/tasks/${task.id}/run`, { method: "POST",
+      headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ revision: task.revision }) }));
+    await scheduler.tick(Date.parse(task.next!));
+    await waitForIdle(overview);
+    expect((await (await run()).json()).error.code).toBe("SCHEDULER_DEPENDENCY_BLOCKED");
+    manualAllowed = true;
+    expect((await run()).status).toBe(200);
+    await waitForIdle(overview);
+    const history = await (await app.handle(new Request(origin + "/api/scheduler/runs"))).json();
+    expect(history.data.map((row: Run) => row.reasonCode)).toEqual(["SCHEDULER_DEPENDENCY_BLOCKED", "SCHEDULER_DEPENDENCY_BLOCKED"]);
+    expect(executions).toBe(0);
+  });
+});
+
+test.skipIf(!url)("手动预检期间修改超时，旧确认返回冲突且不派发，重新确认后可执行", async () => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<boolean>();
+  let executions = 0;
+  await withTasks([{ key: "report", title: "报表", cron: "0 8 * * *", timeoutSeconds: 10,
+    async admit() { entered.resolve(); return release.promise; }, execute() { executions++; },
+  }], async ({ app, overview }) => {
+    const [task] = (await overview()).tasks;
+    const path = `${origin}/api/scheduler/tasks/${task.id}`;
+    const headers = { origin, "content-type": "application/json" };
+    const run = (revision: number) => app.handle(new Request(path + "/run", { method: "POST", headers, body: JSON.stringify({ revision }) }));
+    const pending = run(task.revision);
+    try {
+      await entered.promise;
+      const save = await app.handle(new Request(path, { method: "PUT", headers,
+        body: JSON.stringify({ ...task.overrides, revision: task.revision, timeoutSeconds: 90 }) }));
+      expect(save.status).toBe(200);
+    } finally { release.resolve(true); }
+    const stale = await pending;
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).error.code).toBe("SCHEDULER_TASK_CHANGED");
+    const [updated] = (await overview()).tasks;
+    expect(updated).toMatchObject({ timeoutSeconds: 90, last: null, active: null });
+    expect(executions).toBe(0);
+    expect((await run(updated.revision)).status).toBe(200);
+    await waitForIdle(overview);
+    expect(executions).toBe(1);
+  });
+});
+
+test.skipIf(!url)("慢检查不会让出已分配的位置，下一轮优先派发上轮满载跳过的任务，取消后不进处理器", async () => {
+  const pending = Promise.withResolvers<boolean>();
+  const started = Promise.withResolvers<AbortSignal>();
+  const ran: string[] = [];
+  await withTasks(["a", "b", "c", "d", "e"].map(key => ({ key, title: key, cron: "* * * * *",
+    async admit(_, __, signal) {
+      if (key !== "a") return true;
+      started.resolve(signal);
+      return pending.promise;
+    },
+    execute() { ran.push(key); },
+  })), async ({ scheduler, overview, app }) => {
+    const start = Date.parse((await overview()).tasks[0].next!);
+    try {
+      await scheduler.tick(start);
+      const signal = await started.promise;
+      const task = (await overview()).tasks.find(task => task.key === "a")!;
+      const response = await app.handle(new Request(`${origin}/api/scheduler/tasks/${task.id}/stop`, { method: "POST",
+        headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ runId: task.active!.id }) }));
+      expect(response.status).toBe(200);
+      expect(signal.aborted).toBe(true);
+      // 不等不支持取消的查询返回，取消记录和执行位置就应结清。
+      await waitForIdle(overview);
+      expect((await overview()).tasks.find(t => t.id === task.id)?.last?.status).toBe("cancelled");
+    } finally { pending.resolve(true); }
+    await waitForIdle(overview);
+    expect(ran.sort()).toEqual(["b", "c", "d"]);
+    ran.length = 0;
+    await scheduler.tick(start + 60_000);
+    await waitForIdle(overview);
+    expect(ran.sort()).toEqual(["a", "b", "c", "e"]);
+  });
+});
+
+test.skipIf(!url)("准入超时后同一任务可再次运行，迟到的准入结果不能派发", async () => {
+  const pending = Promise.withResolvers<boolean>();
+  const timedOut = Promise.withResolvers<void>();
+  const ran: string[] = [];
+  let first = true;
+  await withTasks([{ key: "slow", title: "报表", cron: "* * * * *", timeoutSeconds: 1,
+    async admit(_, __, signal) {
+      if (!first) return true;
+      first = false;
+      signal.addEventListener("abort", () => timedOut.resolve(), { once: true });
+      return pending.promise;
+    },
+    execute({ runId }) { ran.push(runId); },
+  }], async ({ scheduler, overview }) => {
+    const start = Date.parse((await overview()).tasks[0].next!);
+    try {
+      await scheduler.tick(start);
+      await timedOut.promise;
+      await waitForIdle(overview);
+      expect((await overview()).tasks[0].last?.reasonCode).toBe("SCHEDULER_TIMEOUT");
+      await scheduler.tick(start + 60_000);
+      await waitForIdle(overview);
+    } finally { pending.resolve(true); }
+    const last = (await overview()).tasks[0].last;
+    expect(last?.status).toBe("success");
+    expect(ran).toEqual([last!.id]);
+  });
+});
+
+test.skipIf(!url)("手动任务保留提交时间和审计编号，运行时间从预检通过后开始", async () => {
+  const submitted = Date.now();
+  const started = submitted + 30_000;
+  const checks: string[] = [];
+  await withTasks([{ key: "manual", title: "手动报表", cron: "0 8 * * *",
+    async admit(id) { checks.push(id); setSystemTime(started); return true; }, execute() {},
+  }], async ({ app, overview }) => {
+    const [task] = (await overview()).tasks;
+    try {
+      setSystemTime(submitted);
+      const response = await app.handle(new Request(`${origin}/api/scheduler/tasks/${task.id}/run`, { method: "POST",
+        headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ revision: task.revision }) }));
+      expect(response.status).toBe(200);
+      await waitForIdle(overview);
+      const { last } = (await overview()).tasks[0];
+      expect(last).toMatchObject({ scheduledAt: new Date(submitted).toISOString(), startedAt: new Date(started).toISOString(), status: "success" });
+      expect(checks).toEqual([last!.id, last!.id]);
+    } finally { setSystemTime(); }
+  });
+});
 
 test.skipIf(!url)("混合周期连续竞争四个位置时，双分钟任务不会饿死", async () => {
   const keys = ["A", "B", "C", "D", "E"];

@@ -39,6 +39,7 @@ function indexPaths(maxNodes: number) {
   const roots = new Map<string, PathNode>();
   return (name: string, directory: boolean) => {
     if (directory && name.endsWith("/")) name = name.slice(0, -1);
+    // oxlint-disable-next-line no-control-regex -- 拒绝归档路径中的控制字符。
     if (name.length > 4096 || /[\\:\x00-\x1f\x7f\uFFFD]/u.test(name)) reject("archive-path");
     const parts = name.split("/");
     if (

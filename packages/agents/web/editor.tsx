@@ -144,7 +144,8 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
     extensionResources: { ...baseline.definition.previousPins?.extensionResources } };
   const updating = refreshDependencies || !!baseline.definition.previousPins;
   for (const { kind, resourceId, versionId } of refreshDependencies ? dependencyUpdates(existing, catalog) : []) {
-    previousPins[kind][resourceId] ??= existing[kind]?.[resourceId]!;
+    const previous = existing[kind]?.[resourceId];
+    if (previous !== undefined) previousPins[kind][resourceId] ??= previous;
     pins[kind][resourceId] = versionId;
   }
   const selected = selectedAgentPins(fields, pins, catalog);

@@ -23,6 +23,7 @@ const validPart = (name) =>
   typeof name === "string" &&
   name.length <= 255 &&
   ![".", "..", ""].includes(name) &&
+  // oxlint-disable-next-line no-control-regex -- 拒绝包名中的控制字符。
   !/[\\/:\x00-\x1f\x7f]/.test(name);
 const fail = (code) => {
   throw Object.assign(new Error(code), { code });
@@ -228,8 +229,17 @@ export function createPackager({
     if (!ref) fail('unknown-project');
     return ref;
   }
-  function openSelected(ref, fn) {
-    return atDirectory(ref.root, (dir, check) => descend(dir, check, ref.parts, fn));
+  async function openSelected(ref, fn) {
+    let opened = false;
+    try {
+      return await atDirectory(ref.root, (dir, check) => descend(dir, check, ref.parts, (...args) => {
+        opened = true;
+        return fn(...args);
+      }));
+    } catch (error) {
+      if (!opened && error.code === "ENOENT") fail("unknown-project");
+      throw error;
+    }
   }
   function issueProject(path, ref, preferred) {
     let id = projectIds.get(path);
@@ -239,6 +249,27 @@ export function createPackager({
       projectIds.set(path, id); projectRefs.set(id, ref);
     }
     return id;
+  }
+  // Resolve the native session's cwd on the Host. Only an opaque picker reference crosses into the browser.
+  // Reopen each component below a trusted root without following links, just as for a manual selection.
+  function projectPath(path, cwd = workspace) {
+    if (typeof path !== "string" || !path.trim() || path.length > 4096 || !isAbsolute(cwd) ||
+        path.split(/[\\/]/).includes("..") || /^[A-Za-z]:(?![\\/])/.test(path)) fail("unknown-project");
+    const target = resolve(cwd, path);
+    const root = [workspace, home].find(base => target === base || within(base, target));
+    if (!root) fail("unknown-project");
+    const parts = target === root ? [] : relative(root, target).split(sep);
+    if (parts.length > 48 || parts.some(part => !allowedFolder(part) || part.startsWith("."))) fail("unknown-project");
+    return issueProject(target, { root, parts });
+  }
+  // Keep legacy tool calls separate so paths named "workspace" or "installed" stay literal.
+  function sessionProject(id, cwd = workspace) {
+    if (typeof id !== "string" || id.length > 1024 || !/^(workspace($|\/)|installed\/)/.test(id))
+      fail("unknown-project");
+    if (id.startsWith("installed/")) return id;
+    const parts = id.split("/").slice(1);
+    if (parts.some(part => !validPart(part))) fail("unknown-project");
+    return projectPath(parts.length ? parts.join(sep) : ".", cwd);
   }
   async function projectReference(path) {
     for (const root of [home, workspace]) {
@@ -417,7 +448,7 @@ export function createPackager({
   }
   async function provenance(input, signal) {
     if (!Array.isArray(input) || input.length > 32 || input.some(row => !row || typeof row.projectId !== "string" || row.projectId.length > 300 || !validName(row.packageName))) fail("unknown-project");
-    const observed = new Array(input.length), cache = new Map();
+    const observed = [], cache = new Map();
     const deadline = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(8000)]);
     const bundles = await native();
     let next = 0;
@@ -449,7 +480,7 @@ export function createPackager({
     }));
     return observed;
   }
-  async function build(id, signal = AbortSignal.timeout(120_000), sourceOnly = false, applicationRows) {
+  async function build(id, signal = AbortSignal.timeout(120_000), sourceOnly = false, applicationRows, authorize = authorizeRead) {
     signal.throwIfAborted();
     const limits = await effectiveLimits(signal);
     const job = join(scratch, randomUUID()),
@@ -458,7 +489,7 @@ export function createPackager({
     try {
       const identity = await withProject(id, async (dir, check) => {
         const path = await realpath(dir);
-        if (authorizeRead) await authorizeRead(path, signal);
+        if (authorize) await authorize(path, signal);
         const name = id.startsWith("installed/") && id.slice(10);
         const proveLink = await storeProof(path, name).catch(() => undefined);
         return snapshot(dir, stage, check, signal, limits, proveLink);
@@ -518,7 +549,7 @@ export function createPackager({
       await rm(job, { recursive: true, force: true });
     }
   }
-  async function composition(input, signal = AbortSignal.timeout(120_000)) {
+  async function composition(input, signal = AbortSignal.timeout(120_000), authorize) {
     if (!input || !Array.isArray(input.sources) || !input.sources.length || input.sources.length > 32 ||
       !validName(input.target?.packageName) || !validVersion(input.target?.packageVersion) ||
       (input.target.description !== undefined && (typeof input.target.description !== "string" || input.target.description.length > 4000))) fail("manifest");
@@ -532,7 +563,7 @@ export function createPackager({
     for (const row of compositionInput.sources) {
       signal.throwIfAborted();
       try {
-        const built = await build(row.projectId, signal, true);
+        const built = await build(row.projectId, signal, true, undefined, authorize);
         compressed += built.bytes.length;
         if (compressed > limits.compressedBytes) fail("archive-limit");
         sources.push({ ...row, bytes: built.bytes });
@@ -578,12 +609,14 @@ export function createPackager({
     return { submissionId: result.id };
   }
   return {
+    projectPath,
+    sessionProject,
     projects,
     directories,
     findProjects,
     provenance,
-    source: async (id, signal) => (await build(id, signal, true)).preview,
-    compose: async (input, signal) => (await composition(input, signal)).preview,
+    source: async (id, signal, authorize) => (await build(id, signal, true, undefined, authorize)).preview,
+    compose: async (input, signal, authorize) => (await composition(input, signal, authorize)).preview,
     async uploadComposition(input, expected, auth, signal) {
       const { bytes, preview } = await composition(input, signal);
       if (preview.sha256 !== expected?.sha256 || preview.size !== expected?.size) return { changed: preview };
@@ -610,7 +643,7 @@ export function createPackager({
       }
       return build(id, signal, false, applicationRows);
     },
-    preview: async (id, signal) => (await build(id, signal)).preview,
+    preview: async (id, signal, authorize) => (await build(id, signal, false, undefined, authorize)).preview,
     async upload(id, expected, auth, signal) {
       const { bytes, preview } = await build(id, signal);
       if (preview.sha256 !== expected?.sha256 || preview.size !== expected?.size) return { changed: preview };

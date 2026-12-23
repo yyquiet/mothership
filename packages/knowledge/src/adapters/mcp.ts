@@ -59,7 +59,7 @@ export function createWeKnoraMcp(config: WeKnoraConfig | null): KnowledgeMcp | n
     listTools: signal => run(async (client, abort) => {
       const tools: Tool[] = [], cursors = new Set<string>(); let cursor: string | undefined;
       for (let page = 0; page < 10; page++) {
-        const result = await client.listTools({ ...(cursor ? { cursor } : {}) }, { signal: abort });
+        const result = await client.listTools(cursor ? { cursor } : {}, { signal: abort });
         tools.push(...result.tools);
         if (tools.length > 100) throw unavailable();
         if (!result.nextCursor) return tools;

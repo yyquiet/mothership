@@ -136,6 +136,8 @@ export class ExtensionWorker {
     });
     const timeout = setTimeout(() => fail(new ExtensionError(503, "激活失败，扩展进程启动超时", "EXTENSION_ACTIVATION_TIMEOUT")), this.policy.startup);
     const exited = proc.exited.then(() => {
+      // IPC 断开可能晚于进程退出。旧连接不能再覆盖熔断状态或新进程的健康状态。
+      lost = true;
       clearTimeout(force);
       clearInterval(heartbeat);
       channel.disconnect();

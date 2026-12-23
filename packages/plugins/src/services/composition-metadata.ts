@@ -12,6 +12,7 @@ export function validCompositionProjectId(value: unknown): value is string {
   if (/^directory\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)) return true;
   if (value.startsWith("installed/")) return validName(value.slice(10));
   const part = value.startsWith("workspace/") ? value.slice(10) : "";
+  // oxlint-disable-next-line no-control-regex -- 组成项目的路径段不允许控制字符。
   return !!part && part.length <= 255 && !part.startsWith(".") && part !== "node_modules" && !/[\\/:\x00-\x1f\x7f]/.test(part);
 }
 

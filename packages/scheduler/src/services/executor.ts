@@ -4,6 +4,7 @@ import type { Reinstall, Repository } from "../repositories/schedules";
 
 export interface Execution {
   runId: string;
+  actorId?: string;
   trigger: Trigger;
   scheduledAt: string;
   signal: AbortSignal;
@@ -19,6 +20,8 @@ export interface Provider {
   onRegistered?(release: () => Promise<void>): void;
   tasks: {
     key: string; title: string; cron: string; enabled?: boolean; timeoutSeconds?: number;
+    /** 手动提交前可预检；受理后在同一执行位置及取消期限内复核。 */
+    admit?(runId: string, actorId: string | undefined, signal: AbortSignal): Promise<boolean>;
     execute(context: Execution): Promise<void> | void;
   }[];
 }
@@ -32,7 +35,9 @@ type Slot = {
   settled: boolean;
 };
 
-/** 先占槽再等待数据库。取消只撤销能力，不提前释放槽，防止未响应取消的处理器重入。 */
+const capacity = 4;
+
+/** 按派发顺序同步占位。同一个槽覆盖入库、依赖检查及执行，取消后仍等处理器退出。 */
 export function executor(repo: Pick<Repository, "insert" | "finish">) {
   const slots = new Map<string, Slot>();
   let closed = false;
@@ -62,12 +67,13 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
   async function execute(slot: Slot, seconds: number, handler: Provider["tasks"][number]["execute"]) {
     const { run, controller } = slot;
     const timer = setTimeout(() => cancel(slot, "timeout"), seconds * 1000);
-    let failed = false;
+    let failure: RunResult | undefined;
     try {
       controller.signal.throwIfAborted();
-      await handler({ runId: run.id, trigger: run.trigger, scheduledAt: run.scheduledAt, signal: controller.signal });
-    } catch {
-      failed = true;
+      await handler({ runId: run.id, ...(run.actorId && { actorId: run.actorId }), trigger: run.trigger, scheduledAt: run.scheduledAt, signal: controller.signal });
+    } catch (error) {
+      failure = error instanceof SchedulerError && error.code === "SCHEDULER_DEPENDENCY_BLOCKED"
+        ? outcome(error.code) : outcome("SCHEDULER_FAILED");
     } finally {
       clearTimeout(timer);
       slot.settled = true;
@@ -77,7 +83,7 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
     await slot.cancelling;
     const final: RunResult = slot.outcome === "timeout" ? outcome("SCHEDULER_TIMEOUT")
       : slot.outcome === "cancelled" ? outcome("SCHEDULER_CANCELLED")
-      : failed ? outcome("SCHEDULER_FAILED") : { status: "success", reasonCode: null };
+      : failure ?? { status: "success", reasonCode: null };
     const result: Pending["result"] = [run.id, final, finishedAt];
     try {
       await repo.finish(...result);
@@ -96,7 +102,7 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
     },
     async launch(run: Run, seconds: number, handler: Provider["tasks"][number]["execute"]) {
       if (closed) throw new SchedulerError(409, "调度中心正在关闭", "SCHEDULER_CLOSING");
-      if (slots.has(run.taskId) || slots.size >= 4) {
+      if (slots.has(run.taskId) || slots.size >= capacity) {
         const busy = slots.has(run.taskId);
         const conflict = outcome(busy ? "SCHEDULER_TASK_BUSY" : "SCHEDULER_CONCURRENCY_LIMIT");
         if (run.trigger === "manual")

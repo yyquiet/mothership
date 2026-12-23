@@ -1,3 +1,4 @@
+import { versionNotice } from "../submission-prepare.mjs";
 import { msg, displayLocale } from "../../locale.mjs";
 import { createElement as h } from "react";
 import { Button, Empty, Notice } from "../view.mjs";
@@ -93,5 +94,5 @@ export function AuthorReview({ chosen, target, name, mode, notes, setNotes, newe
     h(SourceCodePanel, { sources: sourceCode, refreshing: gitBusy, error: gitError, refresh: refreshGit }),
     h(BundleContents, { definition: chosen }), h(BundleChanges, { before: target?.new ? { complete: true, items: [] } : target?.definition?.components, after: chosen.components }), h(FrozenBundleDetails, { definition: chosen }),
     h("label", { className: "mp-field" }, h("span", { className: "mp-required" }, msg("releaseNotes")), h("textarea", { value: notes, onChange: e => setNotes(e.target.value), placeholder: msg("describeFeatureChangesAddedOrRemovedComponents") }), h("small", null, draftRecord ? msg("previousNotesRestoredUpdateThemBasedOn") : msg("enterNewNotesForThisVersionPrevious"))),
-    !newer && h("p", { role: "alert", className: "mp-error-text" }, msg("versionMustExceedTheHighestPublishedVersion")));
+    !newer && h("p", { role: "alert", className: "mp-error-text" }, msg(versionNotice(chosen) ?? "versionMustExceedTheHighestPublishedVersion")));
 }

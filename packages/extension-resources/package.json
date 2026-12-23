@@ -4,6 +4,7 @@
   "type": "module",
   "description": "控制台扩展的资源发布、工作台调用与 Agent 工具",
   "dependencies": {
+    "@mothership/api": "workspace:*",
     "@mothership/authorization": "workspace:*",
     "@mothership/publications": "workspace:*",
     "@mothership/ui": "workspace:*",

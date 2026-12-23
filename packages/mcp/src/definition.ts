@@ -91,7 +91,7 @@ export function prepareConfig(input: McpConfigInput, previous: McpConfig | undef
     const url = parseUrl(input.url?.trim() || prior?.url);
     const headers = merge(prior?.headers, prior?.ordinaryHeaders, input.headers, key => key.toLowerCase(), (key, value) => {
       if (!fieldPattern.test(key) || reservedHeaders.has(key.toLowerCase()) || key.toLowerCase().startsWith("x-forwarded-") ||
-          (value !== null && /[^\x09\x20-\x7e\x80-\xff]/.test(value))) throw new McpOperationError(422, "MCP_HEADER_INVALID");
+          (value !== null && /[^\t\x20-\x7e\x80-\xff]/.test(value))) throw new McpOperationError(422, "MCP_HEADER_INVALID");
     });
     const storedAuth = previous?.transport === "http" ? previous.auth : undefined;
     // A legacy client's first save records "none"; its next save may explicitly add credentials without a mode.
@@ -100,11 +100,12 @@ export function prepareConfig(input: McpConfigInput, previous: McpConfig | undef
     const requested = input.auth ?? (input.bearer ? "bearer" : addedCredential ? "headers" : input.bearer === null ? "none" : storedAuth);
     const auth = httpAuthMode(requested, !!prior?.bearer, Object.keys(headers.values));
     const bearer = auth === "bearer" && input.bearer !== null ? input.bearer?.trim() || prior?.bearer : undefined;
-    if (bearer && !/^[A-Za-z0-9._~+\/-]+=*$/.test(bearer)) throw new McpOperationError(422, "MCP_BEARER_INVALID");
+    if (bearer && !/^[A-Za-z0-9._~+/-]+=*$/.test(bearer)) throw new McpOperationError(422, "MCP_BEARER_INVALID");
     if (bearer && Object.keys(headers.values).some(key => key.toLowerCase() === "authorization")) throw new McpOperationError(422, "MCP_AUTH_CONFLICT");
     // Classified clients edit URL parameters separately. Preserve repeated query parameters from legacy endpoints.
     const params = input.query !== undefined && !url.search && prior ? new URL(prior.url).searchParams : url.searchParams;
     const query = merge(Object.fromEntries(params), prior?.ordinaryQuery, input.query, key => key, (key) => {
+      // oxlint-disable-next-line no-control-regex -- 拒绝查询参数名中的控制字符。
       if (!key.trim() || key.length > 128 || /[\x00-\x1f\x7f]/.test(key)) throw new McpOperationError(422, "MCP_QUERY_INVALID");
     });
     const next = new URLSearchParams(params);
@@ -125,6 +126,7 @@ export function prepareConfig(input: McpConfigInput, previous: McpConfig | undef
   const image = input.environment === "default" ? defaultImage : input.image?.trim() || (prior?.environment === "custom" ? prior.image : "");
   const command = input.command.trim();
   if (!imagePattern.test(image) || image.includes("://")) throw new McpOperationError(422, "MCP_IMAGE_INVALID");
+  // oxlint-disable-next-line no-control-regex -- 拒绝启动命令中的控制字符。
   if (!command || /[\x00-\x1f\x7f]/.test(command)) throw new McpOperationError(422, "MCP_COMMAND_INVALID");
   const env = merge(prior?.env, prior?.ordinaryEnv, input.env, key => key, key => {
     if (!envPattern.test(key)) throw new McpOperationError(422, "MCP_ENV_INVALID");

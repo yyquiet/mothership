@@ -68,6 +68,7 @@ export function localFile(files: ArchiveIndex, root: string, target: unknown) {
   if (
     typeof target !== "string" ||
     !target ||
+    // oxlint-disable-next-line no-control-regex -- 拒绝模块路径中的 C0 控制字符。
     /[\\:%?#\x00-\x1f]/u.test(target) ||
     target.startsWith("/") ||
     target.split("/").some((p) => p === ".." || p === "node_modules")
@@ -209,6 +210,7 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
       if (target.startsWith("./")) return localFile(files, pkg.root, target);
       ref = target;
     }
+    // oxlint-disable-next-line no-control-regex -- 拒绝依赖引用中的 C0 控制字符。
     if (/[\\%?#\x00-\x1f]/u.test(ref)) reject("open-dependency");
     if (ref.startsWith("./") || ref.startsWith("../")) {
       const path = posix.join(posix.dirname(from), ref);

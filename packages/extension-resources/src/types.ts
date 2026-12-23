@@ -3,6 +3,7 @@ import type { ResourceDependencyImpact, ResourceReference, ResourceImpactProposa
 import { z } from "zod";
 import type { ResourceDeclaration, ResourceNavigation } from "../contracts";
 
+// oxlint-disable-next-line no-control-regex -- 资源文本不允许 C0 控制字符。
 const text = (length: number) => z.string().trim().min(1).max(length).regex(/^[^\u0000-\u001f]+$/);
 const identifier = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/).refine(key => !Object.hasOwn(Object.prototype, key) && key !== "prototype");
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
@@ -27,14 +28,22 @@ export type ResourceRegistration = ResourceDeclaration & ResourceNavigation & {
   installationId: string;
   packageKey: string;
   generation: string;
-  run(args: { definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal }): string | Promise<string>;
+  /** 仅执行解析可返回失联的注册项。发布鉴权通过后记录拒绝，不派发处理器。 */
+  recordUnavailable?(actorId: string, requestId: string): Promise<void>;
+  run(args: {
+    definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal;
+    /** 仅宿主记录拒绝事件使用，不作为执行授权或 Worker 入参。 */
+    actorId: string; requestId: string;
+    /** 宿主完成异步准备后、发送给资源处理器之前调用。不得向 Worker 暴露此回调。 */
+    authorize(): Promise<void>;
+  }): string | Promise<string>;
 };
 
 type Actor = SystemPublicationContext<unknown>["actor"];
 type Connection = SystemPublicationDependencies["db"];
 
-/** Administrative callers pass an actor to enforce any custom page visibility requirements. */
-export type ResourceRegistry = (connection?: Connection, actor?: Actor) => Promise<readonly ResourceRegistration[]>;
+/** 管理端传入账号以检查页面权限。只有执行已发布资源时才保留因服务失联而隐藏的登记。 */
+export type ResourceRegistry = (connection?: Connection, actor?: Actor, mode?: "invocation") => Promise<readonly ResourceRegistration[]>;
 
 /** Trusted control-plane readers for the runtime and publication hooks. */
 export type ExtensionResourceDependencies = SystemPublicationDependencies & {

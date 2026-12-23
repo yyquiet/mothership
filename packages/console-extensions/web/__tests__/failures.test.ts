@@ -23,6 +23,25 @@ test("两个大小限制按当前语言和实际字节数展示，旧记录保�
   } finally { selectLanguage(previous); }
 });
 
+test("服务诊断随语言切换显示候选、方法和版本，缺参回退且不回显原始异常", () => {
+  const previous = currentLanguage();
+  const diagnostic = (reason: string, method?: string) => failureMessage({ code: "EXTENSION_SERVICE_REQUIRED",
+    details: { params: { reason, contract: "notifications.send", declared: "^1", services: "alpha, beta", current: "1.0.0", method, token: "secret" } } });
+  try {
+    for (const locale of ["zh-CN", "en-US"]) {
+      selectLanguage(locale);
+      const ambiguous = diagnostic("AMBIGUOUS");
+      for (const part of ["alpha", "beta", "notifications.send", "^1", locale === "zh-CN" ? "未指定" : "none was selected"])
+        expect(ambiguous).toContain(part);
+      expect(diagnostic("INPUT", "notify")).toContain("notify");
+      expect(diagnostic("VERSION")).toContain("1.0.0");
+      for (const reason of ["INPUT", "MISSING", "REMOVED", "PERMISSION", "PROVIDER", "BAD"]) {
+        expect(diagnostic(reason)).not.toMatch(/secret|\{\{/);
+      }
+    }
+  } finally { selectLanguage(previous); }
+});
+
 test("扩展上传和历史加载按 SDK 原因切换语言", () => {
   const previous = currentLanguage();
   try {

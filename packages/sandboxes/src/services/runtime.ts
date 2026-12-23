@@ -383,6 +383,7 @@ export function createRuntimeService(
         if (
           !name ||
           !root ||
+          // oxlint-disable-next-line no-control-regex -- 挂载路径的每一段都不允许 C0 控制字符。
           !/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+$/.test(root) ||
           root.split("/").some((s) => s === "." || s === "..")
         )
@@ -407,6 +408,7 @@ export function createRuntimeService(
         }
         if (
           (!n && !input.apiKey) ||
+          // oxlint-disable-next-line no-control-regex -- 拒绝凭据中的 C0 控制字符。
           (input.apiKey !== undefined && (!input.apiKey.trim() || /[\x00-\x1f]/.test(input.apiKey)))
         )
           bad("节点凭据无效。", "SANDBOX_NODE_CREDENTIAL_INVALID");

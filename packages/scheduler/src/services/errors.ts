@@ -3,6 +3,7 @@ import type { Run, Status } from "../../contracts";
 // 每条原因只对应一种状态。处理器返回值和抛出的异常都不属于公开诊断。
 const reasonStatus = {
   SCHEDULER_TASK_BUSY: "skipped",
+  SCHEDULER_DEPENDENCY_BLOCKED: "skipped",
   SCHEDULER_CONCURRENCY_LIMIT: "skipped",
   SCHEDULER_CANCELLING: "cancelling",
   SCHEDULER_TIMEOUT_PENDING: "cancelling",

@@ -1,5 +1,6 @@
 import { SdkError } from "./errors";
 import { Cron } from "croner";
+import { featureDependencies } from "./features";
 import { z } from "zod";
 import { satisfies } from "semver";
 import { key, label, version, definitions, checkDefinitions } from "./definitions";
@@ -46,7 +47,7 @@ export const manifestSchema = z.strictObject({
   schedules: z.array(z.strictObject({
     key, title: label, feature, storage: key.optional(), enabled: z.boolean().optional(), timeoutSeconds: z.int().min(1).max(3600).optional(),
     cron: z.string().trim().max(128).refine(pattern => {
-      if (!/^[\d*/, \-]+$/.test(pattern)) return false;
+      if (!/^[\d*/, -]+$/.test(pattern)) return false;
       try { return !!new Cron(pattern, { mode: "5-part", timezone: "Asia/Shanghai", domAndDow: false }).nextRun(); }
       catch { return false; }
     }, "需要有效的五段数字 Cron"),
@@ -154,6 +155,7 @@ export function validateManifest(input: unknown, server?: string, web?: string):
   const m = parsed.data;
   if (!satisfies(contractVersion, m.host))
     throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE", { declared: m.host, current: contractVersion });
+  if (!!m.capabilities?.scheduler !== !!m.schedules) throw new ContractError("schedules", "调度能力与任务必须同时提供", "SDK_SCHEDULE_REQUIRED");
   checkDefinitions(m);
   try { validateGroupSet([m]); }
   catch (error) {
@@ -168,7 +170,10 @@ export function validateManifest(input: unknown, server?: string, web?: string):
       if (item.feature && !Object.hasOwn(m.features ?? {}, item.feature)) throw new ContractError(`${kind}.${item.key}.feature`, "功能未声明");
     }
   }
-  if (!!m.capabilities?.scheduler !== !!m.schedules) throw new ContractError("schedules", "调度能力与任务必须同时提供", "SDK_SCHEDULE_REQUIRED");
+  for (const [alias, service] of Object.entries(m.services?.provides ?? {})) {
+    if (service.feature && !Object.hasOwn(m.features ?? {}, service.feature))
+      throw new ContractError(`services.provides.${alias}.feature`, "功能未声明");
+  }
   if (m.capabilities?.models && !m.schedules && !m.operations.some(op => op.method === "POST"))
     throw new ContractError("capabilities.models", "模型需要 POST 操作或定时任务", "SDK_MODELS_REQUIRED");
   if (m.capabilities?.storage && !m.schedules && !m.operations.length) throw new ContractError("capabilities.storage", "文件需要服务端操作或定时任务", "SDK_STORAGE_REQUIRED");
@@ -181,9 +186,29 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     if (op.method === "PUT" && (op.access ?? "platform") !== "platform") throw new ContractError(path + ".access", "PUT 配置操作仅支持平台权限", "SDK_PUT_ACCESS");
     if (op.contract !== "operations." + op.key) throw new ContractError(path + ".contract", "操作契约引用不匹配");
   }
+  // 没有功能的普通操作不获得任何受控代理。模型和消费服务必须能从具体执行入口到达。
+  const graph = featureDependencies(m.features);
+  const used = new Set<string>();
+  function associate(entry: { feature?: string }, models: boolean, services: boolean) {
+    const keys = new Set(entry.feature ? graph[entry.feature].map(dep => dep.key) : []);
+    for (const dep of keys) if ((models && dep.startsWith("models.")) || (services && dep.startsWith("services."))) used.add(dep);
+    return keys;
+  }
+  for (const item of [...m.operations, ...(m.schedules ?? [])]) {
+    const job = "cron" in item;
+    const keys = associate(item, job || item.method === "POST", job || !item.stream);
+    if (job && !keys.has("scheduler")) throw new ContractError(`schedules.${item.key}.feature`, "任务功能必须声明调度依赖");
+    if (item.storage && !keys.has("storage." + item.storage)) throw new ContractError(item.key + ".feature", "功能未声明文件空间");
+  }
+  for (const service of Object.values(m.services?.provides ?? {})) associate(service, false, true);
+  // 资源工具只接收定义、输入和取消信号。可依赖服务健康，但不能单独证明存在可调用该服务的入口。
+  for (const key of Object.keys(m.capabilities?.models ?? {})) if (!used.has("models." + key))
+    throw new ContractError("capabilities.models." + key, "请将模型用途关联到操作或任务功能");
+  for (const alias of Object.keys(m.services?.consumes ?? {})) if (!used.has("services." + alias))
+    throw new ContractError("services.consumes." + alias, "请将消费服务关联到功能");
   if (m.knowledgePolicy && !m.directory) throw new ContractError("knowledgePolicy", "策略缺少目录来源", "SDK_DIRECTORY_REQUIRED");
   const needsServer = !!(m.operations.length || m.resources.length || m.schedules || Object.keys(m.services?.provides ?? {}).length);
-  if (needsServer !== !!server || !!m.entry.server !== !!server || !!(m.pages.length || m.slots.length) !== !!web ||
+  if ((!server && Object.keys(m.services?.consumes ?? {}).length) || needsServer !== !!server || !!m.entry.server !== !!server || !!(m.pages.length || m.slots.length) !== !!web ||
     !!m.entry.web !== !!web || !(server || web || m.appearance || m.directory)) throw new ContractError("entry", "清单与入口文件不匹配", "SDK_ENTRY_MISMATCH");
   return m;
 }

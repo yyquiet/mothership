@@ -20,6 +20,7 @@ export type ManifestSources = {
   knowledge?: CurrentResources;
   extensionResources?: CurrentResources;
   agents: Pick<ReturnType<typeof createAgentsModule>, "roster">;
+  canSubmit?: (scope: ResourceScope) => Promise<boolean>;
   preferences?: Pick<DshResourcePreferences, "list">;
 };
 
@@ -32,13 +33,13 @@ function unique<T extends { id: string }>(rows: T[]) {
 }
 
 /** Compiles the workspace's direct grants and immutable Agent configurations. */
-export function createManifestService({ models, skills, mcp, knowledge, extensionResources, agents, preferences }: ManifestSources) {
+export function createManifestService({ models, skills, mcp, knowledge, extensionResources, agents, preferences, canSubmit }: ManifestSources) {
   return async (workspace: DshPreferenceScope, request?: Request) => {
     const scope = { organizationId: workspace.organizationId, memberId: workspace.memberId };
     const supportsExtensions = request?.headers.get(dshExtensionResourcesHeader) === "1" && !!extensionResources;
-    const [modelList, skillList, mcpList, available, knowledgeList, choices, extensionList] = await Promise.all([
+    const [modelList, skillList, mcpList, available, knowledgeList, choices, extensionList, submission] = await Promise.all([
       models.current(scope), skills.current(scope), mcp.current(scope), agents.roster(scope), knowledge?.current(scope) ?? [],
-      preferences?.list(workspace) ?? new Map(), supportsExtensions ? extensionResources.current(scope) : [],
+      preferences?.list(workspace) ?? new Map(), supportsExtensions ? extensionResources.current(scope) : [], canSubmit?.(scope),
     ]);
     const roster = available.filter(item => supportsExtensions ||
       !(item.version.definition.extensionResources?.length || item.extensionResources?.length));
@@ -54,6 +55,7 @@ export function createManifestService({ models, skills, mcp, knowledge, extensio
     const credential = request && modelRows.length && models.runtime ? (await models.runtime(scope, request)).key : undefined;
     return {
       format: 1,
+      ...(submission ? { pluginSubmission: true } : {}),
       defaultModel: [...modelList].sort((a, b) => a.resource.key.localeCompare(b.resource.key, "en"))[0]?.version.id ?? null,
       models: modelRows.map((row) => credential === undefined ? row : { ...row, credential }),
       directSkillIds: unique(ordinarySkills.map(record)).map(({ id }) => id),

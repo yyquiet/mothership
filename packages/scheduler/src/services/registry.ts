@@ -5,7 +5,7 @@ import { invalidTimeout, SchedulerError } from "./errors";
 import { executor, type Provider } from "./executor";
 
 function calendar(pattern: string) {
-  if (pattern.length <= 128 && /^[\d*/, \-]+$/.test(pattern)) {
+  if (pattern.length <= 128 && /^[\d*/, -]+$/.test(pattern)) {
     try {
       const cron = new Cron(pattern, { mode: "5-part", timezone: "Asia/Shanghai", domAndDow: false });
       if (cron.nextRun()) return cron;
@@ -61,14 +61,40 @@ export function registry(repo: Repository) {
     });
     for (const entry of candidates) entries.set(entry.settings.id, entry);
   }
-  function launch(entry: Entry, scheduledAt: Date, actorId: string | null) {
+  async function launch(entry: Entry, scheduledAt: Date, manual?: { actorId: string; signal: AbortSignal }) {
     const { task, settings, provider } = entry;
+    const actorId = manual?.actorId ?? null;
+    // 预检拒绝也需要审计编号，但尚未占槽，不能计入运行耗时。
+    const id = crypto.randomUUID();
+    const admit = task.admit;
+    const check = admit && (async (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      // 只中断准入等待。底层查询可能稍后才返回，已开始的处理器仍由执行器等待退出。
+      const aborted = Promise.withResolvers<never>();
+      const stop = () => aborted.reject(signal.reason);
+      signal.addEventListener("abort", stop, { once: true });
+      try {
+        const allowed = await Promise.race([admit(id, actorId ?? undefined, signal), aborted.promise]);
+        signal.throwIfAborted();
+        if (!allowed) throw new SchedulerError(409, "Task dependencies unavailable.", "SCHEDULER_DEPENDENCY_BLOCKED");
+      } finally { signal.removeEventListener("abort", stop); }
+    });
+    if (manual && check) {
+      await check(manual.signal);
+      manual.signal.throwIfAborted();
+      if (find(settings.id, settings.revision) !== entry) throw stale();
+    }
     const run: Run = {
-      id: crypto.randomUUID(), taskId: settings.id, source: provider.source, ownerId: provider.ownerId, owner: provider.owner,
+      id, taskId: settings.id, source: provider.source, ownerId: provider.ownerId, owner: provider.owner,
       version: provider.version, key: task.key, title: task.title, trigger: actorId ? "manual" : "scheduled", actorId,
       scheduledAt: scheduledAt.toISOString(), startedAt: new Date().toISOString(), finishedAt: null, status: "running", reasonCode: null,
     };
-    return workers.launch(run, entry.timeoutSeconds, task.execute);
+    if (!check) return workers.launch(run, entry.timeoutSeconds, task.execute);
+    return workers.launch(run, entry.timeoutSeconds, async context => {
+      await check(context.signal);
+      context.signal.throwIfAborted();
+      return task.execute(context);
+    });
   }
   return {
     async start(providers: Provider[]) {
@@ -109,7 +135,7 @@ export function registry(repo: Repository) {
       due.sort((a, b) => a.entry.lastGranted - b.entry.lastGranted);
       await Promise.all(due.map(async ({ entry, scheduled }) => {
         const order = ++grantOrder;
-        if (await launch(entry, scheduled, null)) entry.lastGranted = order;
+        if (await launch(entry, scheduled)) entry.lastGranted = order;
       }));
     },
     async overview(): Promise<Overview> {
@@ -139,8 +165,12 @@ export function registry(repo: Repository) {
       Object.assign(entry, updated, { settings, next });
       return { revision: settings.revision };
     },
-    manual(id: string, revision: number, actor: string) {
-      return launch(find(id, revision), new Date(), actor);
+    extensionEnabled(ownerId: string, key: string) {
+      for (const { provider, task, enabled } of entries.values())
+        if (provider.source === "extension" && provider.ownerId === ownerId && task.key === key) return enabled;
+    },
+    manual(id: string, revision: number, actor: string, signal: AbortSignal) {
+      return launch(find(id, revision), new Date(), { actorId: actor, signal });
     },
     history: repo.history,
     stop: workers.stop,

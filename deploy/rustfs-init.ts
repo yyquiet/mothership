@@ -85,7 +85,8 @@ function parseJSON(value: string): unknown {
 function adminClient(settings: Settings) {
   const { endpoint, root, region } = settings;
   const signer = new SignatureV4({ credentials: root, region, service: 's3', sha256: Hash.bind(null, 'sha256') });
-  return async (method: 'GET' | 'PUT', operation: string, query: Record<string, string>, body?: string) => {
+  return async (method: 'GET' | 'PUT', operation: string, query: Record<string, string>, payload?: string) => {
+    const body = method === 'PUT' ? payload : undefined;
     const url = new URL(`/rustfs/admin/v3/${operation}`, endpoint);
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
     const headers: Record<string, string> = { host: url.host };
@@ -96,7 +97,7 @@ function adminClient(settings: Settings) {
         path: url.pathname, query, headers, body,
       }));
       return await fetch(url, {
-        method, headers: signed.headers, body, redirect: 'error', signal: AbortSignal.timeout(10_000),
+        method, headers: signed.headers, ...(body !== undefined && { body }), redirect: 'error', signal: AbortSignal.timeout(10_000),
       });
     } catch {
       throw new BootstrapError('RUSTFS_ADMIN_REQUEST_FAILED', 'RustFS admin request failed');

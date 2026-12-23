@@ -47,6 +47,58 @@ export function intent(row: Installation) {
   return !row.desired ? translate("extensions.pendingDisable") : row.running ? translate("extensions.pendingVersionChange") : translate("extensions.pendingEnable");
 }
 
+type FilePermission = NonNullable<NonNullable<Manifest["capabilities"]>["storage"]>[string]["permissions"][number];
+
+/** 与宿主一致：按入口绑定空间，GET 只能读。相同空间的不同入口可能获得不同的新增权限。 */
+export function addedStoragePermissions(previous: Manifest | undefined, next: Manifest) {
+  function bindings(m?: Manifest) {
+    const result = new Map<string, { space: string; permissions: FilePermission[] }>();
+    if (!m) return result;
+    for (const area of ["operations", "schedules"] as const) for (const entry of m[area] ?? []) {
+      if (!entry.storage) continue;
+      const permissions = m.capabilities?.storage?.[entry.storage]?.permissions ?? [];
+      result.set(area + "." + entry.key, { space: entry.storage,
+        permissions: "method" in entry && entry.method === "GET" ? permissions.filter(p => p === "read") : permissions });
+    }
+    return result;
+  }
+  const before = bindings(previous);
+  const changes = new Map<string, { space: string; added: FilePermission[]; entries: string[] }>();
+  for (const [entry, { space, permissions }] of bindings(next)) {
+    const old = before.get(entry);
+    const added = permissions.filter(p => old?.space !== space || !old.permissions.includes(p));
+    if (!added.length) continue;
+    const key = space + ":" + added.join(",");
+    const group = changes.get(key);
+    if (group) group.entries.push(entry);
+    else changes.set(key, { space, added, entries: [entry] });
+  }
+  // 空间声明新增但尚无入口可用的权限也要提示，不能误列在只读入口下。
+  const result = [...changes.values()];
+  for (const [space, storage] of Object.entries(next.capabilities?.storage ?? {})) {
+    const old = previous?.capabilities?.storage?.[space]?.permissions;
+    const added = storage.permissions.filter(p => !old?.includes(p) && !result.some(row => row.space === space && row.added.includes(p)));
+    if (added.length) result.push({ space, added, entries: [] });
+  }
+  return result;
+}
+
+/** 同名操作改变调用方式后，即便功能声明不变，也可能首次得到模型、配置写入或跨包代理。 */
+export function expandedOperations(previous: Manifest | undefined, next: Manifest) {
+  if (!previous) return [];
+  const before = new Map(previous.operations.map(op => [op.key, op]));
+  return next.operations.flatMap(op => {
+    const old = before.get(op.key);
+    if (!old) return [];
+    const feature = op.feature ? next.features?.[op.feature] : undefined;
+    const added = [...(feature?.requires ?? []), ...(feature?.optional ?? [])].filter(key =>
+      (key.startsWith("models.") && old.method !== "POST" && op.method === "POST") ||
+      (key.startsWith("services.") && old.stream && !op.stream));
+    if (old.method !== "PUT" && op.method === "PUT") added.push("config.update");
+    return added.length ? [{ entry: "operations." + op.key, added }] : [];
+  });
+}
+
 /** Compare by stable declaration key. A move preserves the URL and the installation identity. */
 export function destinations(manifest?: Manifest) {
   const items = new Map<string, string>();
@@ -90,6 +142,7 @@ export function navigationChanges(from?: Manifest, to?: Manifest) {
 export function restartTicket(data: Summary) {
   return {
     bootId: data.restart.bootId,
+    serviceRevision: data.serviceRevision,
     requestId: newRequestId(),
     at: Date.now(),
     targets: data.items.filter((i) => !i.uninstalled).map(({ key, desired }) => ({ key, desired })),
@@ -99,7 +152,8 @@ export function restartTicket(data: Summary) {
 /** An unchanged boot identifier is not proof of success, even if health checks pass. */
 export function compareRestart(ticket: ReturnType<typeof restartTicket>, data: Summary) {
   if (ticket.bootId === data.restart.bootId) return undefined;
-  const failures: string[] = [];
+  if (data.serviceChanges || ticket.serviceRevision !== data.serviceRevision) return "bindings" as const;
+  const failures = [...(data.serviceFailures ?? [])];
   for (const target of ticket.targets) {
     const item = data.items.find(row => row.key === target.key);
     if (!item || item.uninstalled || item.failure || item.worker === "tripped" || item.runtimeCleanup?.failure ||

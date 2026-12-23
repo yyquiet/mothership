@@ -140,15 +140,13 @@ export function ExportPage({ api }) {
       action.current = false;
     }
   }
-  const projectsFor = async (signal, names) => {
+  const projectsFor = async (signal, names = []) => {
     const request = ++inventory.current;
     const rows = await api.host("projects", {}, signal);
     if (request !== inventory.current) return;
     if (!Array.isArray(rows)) throw { invalid: true };
     setProjects(rows);
-    setSelected(
-      rows.filter((row) => !row.unavailable && (names ? names.includes(row.name) : row.enabled)).map((row) => row.name),
-    );
+    setSelected(rows.filter((row) => !row.unavailable && names.includes(row.name)).map((row) => row.name));
   };
   async function load(signal) {
     const next = await api.list(signal);
@@ -336,7 +334,7 @@ export function ExportPage({ api }) {
               busy: busy || !!active,
               checking: busy,
               preview,
-              refresh: () => run(() => projectsFor(undefined, projects ? selected : undefined)),
+              refresh: () => run(() => projectsFor(undefined, selected)),
             })),
 
     error && (!data || !projects) && h(Button, { onClick: () => run(load), disabled: busy }, msg("retry")),

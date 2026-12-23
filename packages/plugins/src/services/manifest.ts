@@ -63,6 +63,7 @@ function checkExports(files: ArchiveIndex, pkg: PackageInfo) {
       if (
         !target.startsWith("./") ||
         target.split("/").some((part) => part === ".." || part === "node_modules") ||
+        // oxlint-disable-next-line no-control-regex -- 拒绝模块路径中的 C0 控制字符。
         /[\\:%?#\x00-\x1f]/u.test(target)
       )
         reject("missing-entry");

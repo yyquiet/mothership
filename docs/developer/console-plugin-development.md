@@ -26,8 +26,29 @@ export default defineExtension({
 - `key` 是安装标识对应的稳定包键，`version` 是包版本，`host` 是宿主契约 semver 范围。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
 - `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。宿主通过 `entry.server` 识别服务端入口，统一在独立 Worker 中执行。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
 - 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.params.location` 只返回声明区段、文件或已声明的字段路径，不含输入值。
-- `features` 按键声明名称、`requires` 与 `optional`，引用如 `features.search`、`models.answer`、`storage.docs`、`scheduler`、`services.audit`，禁止重复、未知引用和环。入口用 `feature` 引用功能。`services.provides` 声明本包命名空间或平台契约、精确版本及方法输入输出；`consumes` 声明契约、版本范围、方法名和可选性。仅支持声明校验，不代表已授权；服务绑定尚未开放，含服务的包在宿主预检时拒绝。功能开关、按用途绑定及计费不由本构建工具提供。
+- `features` 按键声明名称、`requires` 与 `optional`，只允许直接引用已声明的 `models.answer`、`storage.docs`、`scheduler`、`services.audit` 等能力。不能重复或引用其他功能。入口用 `feature` 关联功能。将可选服务列为某功能的 `requires` 时，服务不可用只限制该功能。声明不是授权。
 - `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
+
+### 功能和能力范围
+
+纯展示页面不必声明功能。使用受控能力时，用 `feature` 将操作、任务或服务提供方关联到对应功能。以下为声明片段，假定已声明模型用途 `answer` 和调度用途：
+
+```ts
+features: {
+  browse: { name: "文档浏览" },
+  ask: { name: "问答", requires: ["models.answer"] },
+  search: { name: "搜索", optional: ["models.answer"] },
+  daily: { name: "日报", requires: ["models.answer", "scheduler"] },
+}
+```
+
+未授权时浏览可用、搜索降级、问答和日报受限。多个功能使用同一能力时分别声明。每个模型用途和消费服务必须关联到能使用它的入口。只有声明流式模型用途的功能可调用模型流。任务必须关联含 `scheduler` 的功能。操作和任务指定的文件空间也要列入该功能的依赖。
+
+功能状态不是执行保证。服务已绑定且运行正常，不代表其内部依赖全部可用。操作和任务开始时只检查本地模型授权及预算配置，不预扣额度。实际请求仍可能因余额耗尽或下游拒绝而失败。依赖模型结果的写入应在调用成功后执行；可选能力失败时由处理器提供降级路径。
+
+资源工具只接收资源定义、输入和取消信号。关联功能可用于判断服务是否可用，但不会给资源处理器提供服务代理。每个消费服务必须另有非流式操作、任务或服务提供方关联；只在资源上引用会被打包和加载检查拒绝。服务调用最多经过 8 跳，同一安装不能出现在同一调用链的不同位置。
+
+页面在组件内调用 `useFeature("ask")`，读取 `status`（`available`、`degraded`、`blocked`、`unconfirmed`）。`unconfirmed` 表示未能及时确认状态，不等于停用或已授权；保留入口，可由用户主动尝试。已查明的依赖受限或降级优先显示。只对账号可访问的页面、挂载点和操作返回状态；未暴露的功能按受限处理。`api.canCall(key)` 还检查操作权限。整页受限由宿主提示；局部功能由插件按状态禁用或提供降级路径。目录每分钟、窗口重新聚焦及调用失败时刷新，不自动重放请求。前端判断不能替代服务端授权。
 
 ## 错误与兼容
 
@@ -37,16 +58,30 @@ export default defineExtension({
 
 ## 稳定键、入口与信任
 
-- `activate({installationId})` 只登记服务端处理器，返回 `{handlers,resources,schedules,dispose}` 中需要的部分。名称与声明一一对应。初始化不要写业务数据。停用会取消请求与任务，处理器退出后调用可选的 `dispose()` 关闭外部连接，共用 5 秒退出期限。强制退出或崩溃时不保证执行，宿主重试清理不会重放 `dispose()`。无需手动登记平台资源。异步初始化和普通操作限时 10 秒，声明 models 的非流式 POST 操作限时 60 秒，流式操作另计，调用外部服务要传递 signal，限制目标与返回体。请求超时取消当前调用。若处理器未在取消后 5 秒内退出，或同步死循环导致心跳失联，宿主会终止该安装的整个扩展进程，不会重放请求。
+- `activate({installationId})` 只登记服务端处理器，返回 `{handlers,resources,schedules,services,dispose}` 中需要的部分。名称与声明一一对应。初始化不要写业务数据。停用会取消请求与任务，处理器退出后调用可选的 `dispose()` 关闭外部连接，共用 5 秒退出期限。强制退出或崩溃时不保证执行，宿主重试清理不会重放 `dispose()`。无需手动登记平台资源。异步初始化和普通操作限时 10 秒，声明 models 的非流式 POST 操作限时 60 秒，流式操作另计，调用外部服务要传递 signal，限制目标与返回体。请求超时取消当前调用。若处理器未在取消后 5 秒内退出，或同步死循环导致心跳失联，宿主会终止该安装的整个扩展进程，不会重放请求。
 - 每个带服务端入口的安装使用独立 Bun 子进程，不继承宿主部署环境变量，但仍有操作系统账号的文件和网络访问能力。页面具有登录用户的同源访问能力。SDK 提供调用约定，不能隔离恶意包。禁止在清单、浏览器、工具参数、日志或成员沙盒中放密钥。敏感字段通过管理操作写入。先在独立测试实例审查代码和依赖。
 
 每个安装最多同时执行 32 个服务端调用、16 个向宿主发起的能力请求。每次调用最多同时打开 4 个模型流。超限会拒绝新请求（普通 HTTP 操作返回 429），不排队。按需控制并发，退出流时归还迭代器。
 
 服务端 `config.read()` 和 `secrets.get(key)` 都是异步调用。使用 `const { values } = await config.read()` 和 `const token = await secrets.get("token")`。每次读取都由宿主复核权限；一次操作或任务的配置和密钥取自同一作用域的同一修订。即使中途更新，当前调用仍读原快照，新调用才读取新修订。写入仍须通过数据库修订检查。返回结果前等待所有业务操作完成，不在处理器外保留代理。流按消费速度推进。不要依赖 `console` 文本传递业务数据：宿主仅记录日志级别、调用标识和耗时，不接收原始参数或异常栈。
 
+## 服务契约与调用
+
+参照 [提供方](../../examples/console-extensions/greeting/extension.ts) 和 [消费方](../../examples/console-extensions/greeting-client/extension.ts)，分别打包上传。示例不创建菜单：`preview` 操作调用 `services.greeting.render(input, { timeoutMs: 2000 })`，再由提供方通过 SDK 的 `sessionContract` 读取当前用户 ID。服务端入口使用 `Activate<typeof extension>`，在 `activate` 的返回对象中以 `services.别名.方法` 实现服务。不要在初始化时取代理或跨请求缓存它。
+
+- 共享源码定义 `contract` 和 `methods`，方法用严格对象声明 `input` 和 `output`。两端各自打包，宿主对比每个申请方法的签名，不加载第三方校验代码。提供方 `services.provides` 声明精确 SemVer；同一包可同时提供不同主版本，同一主版本只允许一次。实现其他命名空间要标记 `implements: true`。`mothership.*` 仅允许平台明确开放的替换。
+- `services.consumes` 声明版本范围及方法白名单，别名不能与本包提供的方法组同名。本安装提供的服务不参与自身依赖的候选选择；包内复用直接调用本地函数。`optional: true` 时代理可能不存在。多实现由管理员选择；切换不改变消费方源码。方法只返回一次 JSON 对象，不能返回流。最多嵌套 8 层，子调用只能缩短剩余期限，取消向下传递，不自动重试。
+- 服务组用 `access` 和 `requires` 约束用户权限，不同权限的方法拆组。后台方法另列入 `background`，不得要求组织身份或用户权限，且需管理员逐个授予。`actor.kind` 为 `user` 或 `service`，后者仅代表任务安装实例，不冒用手动触发者。只按宿主传入的身份选取数据；扩展自有数据的资源归属由实现验证。服务处理器不获得发起方的配置、文件、模型或密钥。
+- 将最低 `access`、`requires` 和允许后台调用的方法 `background` 写进双方共用的契约，禁止后台调用时写 `background: []`。替换实现不能放宽共享契约、契约所有者和已生效绑定的限制。平台与组织权限不能互换。替换平台服务时，宿主仍在调用和结果交付前执行原模块的资源授权。
+- 普通 HTTP 操作交付前重新检查成功调用涉及的权限和内置资源 ACL，包括嵌套调用和原模块授权。每项 ACL 以该项复核时的授权为准，撤权不会追溯取消已通过该项交付复核的结果。授权函数必须只读、可重复执行，不修改入参。
+- 每次操作最多派发 256 次服务调用，授权入参按 JSON 的 UTF-8 字节累计最多 4 MiB，含并发和嵌套调用。已派发后失败也计入额度，未取得调用槽不计入。超限在派发前拒绝（`EXTENSION_SERVICE_RECHECK_LIMIT`，HTTP 422）。
+- 只有静态确定的必选依赖才保证有代理。动态依赖数组或不确定的功能选择须先判空。流式操作没有跨插件 RPC 能力，仍可使用已声明且获授权的模型和文件能力。定时任务不使用 HTTP 交付额度。
+- 动态方法表与后台名单可能重叠时，先检查 `actor.kind`，并按方法判断 `services.notice?.send`。只检查 `services.notice` 不够：管理员可能只授权了同组的其他方法。当前绑定授权后，新任务立即获得对应方法。撤权后旧代理不能再调用该方法，重新授权也不会恢复旧代理。处理器应处理调用失败，不要缓存代理或自动重试。
+- 内置模块在控制台扩展装配前用 `life.expose(exposeServices(模块键, 声明, 实现, 授权函数))` 登记，授权函数必须核实具体资源和 ACL。调用方也须登记消费声明，按请求使用 `await extensions.clients(该登记对象, request, organizationId)`。不要向扩展直接暴露内部服务对象。
+
 ## 定时任务
 
-声明 `capabilities.scheduler: { purpose: "生成日报" }`，`contributes.schedules` 最多 10 项，例如 `[{"key":"daily-summary","title":"生成每日摘要","cron":"0 8 * * *","timeoutSeconds":600,"enabled":false}]`。服务端入口的处理器必须与声明一一对应。下面的示例还需要声明文件空间并在任务上指定 `storage: "default"`，不需要业务页面或 POST 操作。
+声明 `capabilities.scheduler: { purpose: "生成日报" }`，`contributes.schedules` 最多 10 项，例如 `[{"key":"daily-summary","feature":"daily","title":"生成每日摘要","cron":"0 8 * * *","timeoutSeconds":600,"enabled":false}]`。服务端入口的处理器必须与声明一一对应。下面的示例还需要声明文件空间并在任务上指定 `storage: "default"`，功能声明为 `features: { daily: { name: "日报", requires: ["scheduler", "storage.default"] } }`，不需要业务页面或 POST 操作。
 
 ```js
 export function activate() {
@@ -63,7 +98,7 @@ export function activate() {
 - `cron` 为五段数字表达式（分、时、日、月、周），北京时间，最小间隔一分钟。默认启用，超时默认 600 秒，允许 1–3600 秒。稳定键在同一安装内唯一，改名不改键。管理员覆盖优先，未覆盖的字段随版本更新。
 - 卸载后重新安装时，重装包声明的所有任务均暂停自动调度，包括新任务。后续普通升级首次新增的任务仍按清单默认值生效。
 - 任务上下文含 `installationId`、`scheduleKey`、`runId`、`trigger`（`scheduled` 或 `manual`）、`scheduledAt` 和 `signal`，没有 `actor` 和业务输入。`await config.read()` 只读，`await secrets.get(key)` 只提供本包声明的秘密字段。声明 `models` 后使用与 POST 相同的受控模型和预算。计划不是用户授权，不能代替用户执行个人操作。
-- 必须等待所有异步工作完成，把 `signal` 传给外部调用，循环中检查取消。不要私建计时器，不返回业务数据；已发生的写入不回滚。不同任务可能并行，按业务键保证幂等。不要依赖补跑。调度关闭时普通操作仍可使用。
+- 必须等待所有异步工作完成，把 `signal` 传给外部调用，循环中检查取消。取消后，调度器等任务和下游服务处理器结束或对应 Worker 退出后，才允许同一任务再次执行。不要私建计时器，不返回业务数据；已发生的写入不回滚。不同任务可能并行，按业务键保证幂等。不要依赖补跑。调度关闭时普通操作仍可使用。
 - 内置模块通过公开入口提供 `@mothership/scheduler` 的 `Provider`，`source` 取 `builtin`，`ownerId` 取稳定模块键，`owner` 和 `version` 用于展示。由应用在装配时将来源一起传给 `start`。不可停用的系统维护仍用宿主生命周期。
 
 ## 扩展文件存储
