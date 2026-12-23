@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createS3ObjectStore } from "@mothership/oss";
 import { storageFor } from "../storage";
+import { fileTickets } from "../file-tickets";
 
 // 通过真实 S3 适配器的传输边界验证大小、取消和错误分类，不写入运行环境。
 function storageFixture() {
@@ -27,11 +28,14 @@ function storageFixture() {
   });
   const id = crypto.randomUUID();
   const index = new Map<string, string | null>();
+  const versions = new Map<string, number>();
   const files: Parameters<typeof storageFor>[1] = {
     async lookup(_, path) { return index.get(path); },
+    async version(_, path) { return versions.get(path)?.toString() ?? null; },
     async replace(_, path, objectId) {
       const previous = index.get(path);
       index.set(path, objectId);
+      if (previous !== objectId) versions.set(path, (versions.get(path) ?? 0) + 1);
       return previous;
     },
     async list(_, prefix) {
@@ -112,6 +116,26 @@ test("二进制、空文件与缺失文件有不同语义，越界写入不能�
   await storage.delete(path);
   expect(await storage.exists(path)).toBe(false);
   expect(await storage.readBytes(path)).toBeNull();
+});
+
+test("文件凭证绑定安装与代次，上传不能重放，下载到期后不可重试", () => {
+  let clock = 1000;
+  const tickets = fileTickets(() => clock);
+  const issue = tickets.issuer({ kind: "operation", id: "one", generation: "first", userId: "a", key: "upload" });
+  const upload = issue({ method: "PUT", path: "file", size: 3, expectedVersion: null }).url.split("/").pop()!;
+  const resolve = () => tickets.resolve(upload, "PUT", "one", "first");
+  const ticket = resolve();
+  expect(() => tickets.resolve(upload, "GET", "one", "first")).toThrow();
+  expect(() => tickets.resolve(upload, "PUT", "two", "first")).toThrow();
+  expect(() => tickets.resolve(upload, "PUT", "one", "second")).toThrow();
+  tickets.consume(upload, ticket);
+  expect(resolve).toThrow();
+  expect(() => tickets.consume(upload, ticket)).toThrow();
+  const download = issue({ method: "GET", path: "file", object: "version", size: 3 });
+  const read = () => tickets.resolve(download.url.split("/").pop()!, "GET", "one", "first");
+  expect(read().transfer).toMatchObject({ object: "version" });
+  clock = download.expiresAt;
+  expect(read).toThrow();
 });
 
 test("拒绝绝对路径、跨目录和编码别名，操作结束后不能复用存储", async () => {

@@ -46,7 +46,7 @@ features: {
 
 功能状态不是执行保证。服务已绑定且运行正常，不代表其内部依赖全部可用。操作和任务开始时只检查本地模型授权及预算配置，不预扣额度。实际请求仍可能因余额耗尽或下游拒绝而失败。依赖模型结果的写入应在调用成功后执行；可选能力失败时由处理器提供降级路径。
 
-资源工具只接收资源定义、输入和取消信号。关联功能可用于判断服务是否可用，但不会给资源处理器提供服务代理。每个消费服务必须另有非流式操作、任务或服务提供方关联；只在资源上引用会被打包和加载检查拒绝。服务调用最多经过 8 跳，同一安装不能出现在同一调用链的不同位置。
+资源工具默认只接收资源定义、输入和取消信号。MCP 工具可另行声明[只读文件](#扩展文件存储)。关联功能可用于判断服务是否可用，但不会给资源处理器提供服务代理。每个消费服务必须另有非流式操作、任务或服务提供方关联；只在资源上引用会被打包和加载检查拒绝。服务调用最多经过 8 跳，同一安装不能出现在同一调用链的不同位置。
 
 页面在组件内调用 `useFeature("ask")`，读取 `status`（`available`、`degraded`、`blocked`、`unconfirmed`）。`unconfirmed` 表示未能及时确认状态，不等于停用或已授权；保留入口，可由用户主动尝试。已查明的依赖受限或降级优先显示。只对账号可访问的页面、挂载点和操作返回状态；未暴露的功能按受限处理。`api.canCall(key)` 还检查操作权限。整页受限由宿主提示；局部功能由插件按状态禁用或提供降级路径。目录每分钟、窗口重新聚焦及调用失败时刷新，不自动重放请求。前端判断不能替代服务端授权。
 
@@ -103,7 +103,7 @@ export function activate() {
 
 ## 扩展文件存储
 
-在 `capabilities.storage` 按空间键声明用途和 `permissions`（read、write、delete），在操作或任务中用 `storage` 选择一个空间。`default` 继承原安装文件，其余空间相互隔离。宿主只在已授权的服务端操作和定时任务中提供 `storage`，不向页面提供存储地址或凭据。GET 只能读；写入和删除使用 POST 或 PUT。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
+在 `capabilities.storage` 按空间键声明用途和 `permissions`（read、write、delete），在操作或任务中用 `storage` 选择一个空间。`default` 继承原安装文件，其余空间相互隔离。宿主不向页面提供对象存储地址或凭据。GET 只能读；写入和删除使用 POST 或 PUT。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
 
 ```js
 // 管理操作中保存文本和二进制。写入同名文件会覆盖原内容。
@@ -116,9 +116,35 @@ if (await storage.exists("index/v1/data.bin")) await storage.delete("index/v1/da
 ```
 
 - `read` 按 UTF-8 解码，`readBytes` 返回 `Uint8Array`，文件不存在时两者都返回 `null`。重复删除不报错。`list()` 递归列出全部文件，指定目录时末尾 `/` 可省略。返回相对于安装根的完整路径。
-- 单文件最多 16 MiB，按字节计，暂无总容量限制。使用原始相对路径，不得含空段、`.` 或 `..` 路径段、反斜杠、冒号、百分号或控制字符。文件大小不改变操作输入和输出的长度限制。
+- `read`、`readBytes`、`write` 单文件最多 16 MiB，按字节计，暂无总容量限制。使用原始相对路径，不得含空段、`.` 或 `..` 路径段、反斜杠、冒号、百分号或控制字符。文件大小不改变操作输入和输出的长度限制。
 - 同一安装实例的所有用户、组织和版本共用文件空间。需要按用户或组织隔离时，扩展须用宿主核验的 `actor` 判权和分区。SDK 隔离不同安装的路径，但独立 Worker 不是安全沙箱，不能用业务文件代替密钥配置。
 - 建议使用带发布者前缀的稳定 `key`（如 `acme-guide`）。相同标识和版本不能换内容。升级、回退和兼容重装沿用原文件；宿主不迁移、也不回滚文件格式。扩展自行管理兼容性，例如原文共享、索引分放 `index/v1/` 和 `index/v2/`。
+
+### 大文件传输（宿主契约 2.1）
+
+新包建议声明 `host: "^2.1.0"`。假设 `capabilities.storage.docs` 已声明 `read`、`write`，功能 `files` 在 `requires` 中包含 `storage.docs`。管理员操作示例：
+
+```ts
+const ticket = z.strictObject({ url: z.string(), size: z.int(), expiresAt: z.int() });
+const upload = { key: "upload", method: "POST", feature: "files", storage: "docs", transfers: true,
+  requires: ["extension.manage"], input: z.strictObject({ size: z.int().min(1) }), output: ticket };
+// 服务端 handlers.upload：先检查业务条件，由扩展选择路径。
+async function prepare({ storage, input }) {
+  return storage.createUploadTicket("releases/tool.zip", input.size);
+}
+```
+
+页面用 `api.call("upload", { size: file.size })` 取得票据，再 `fetch(url, { method: "PUT", body: file, credentials: "same-origin" })`。只使用宿主返回的同源相对地址，不改参数、不跟随外站链接。请求体是文件本身，非表单或 JSON。每张上传票据仅可提交一次，接受 1 字节至 256 MiB；成功按普通 API 返回 `{ size }` 数据。失败须重新申请。宿主将完整流写入私有存储，复核身份和权限后再替换文件索引。
+
+上传票据绑定申请时的文件版本。同一路径的两次上传如果基于同一版本，只有先提交的会生效。申请后文件被创建、覆盖或删除，旧票据提交时返回 `409 EXTENSION_FILE_VERSION_CONFLICT`。请先核对当前文件，再决定是否重新申请上传，不要自动重试。普通 `storage.write()` 覆盖语义不变。
+
+声明 `transfers: true` 的操作还可用 `storage.stat(path)` 获取 `{ size }` 或 `null`，用 `storage.createDownloadTicket(path)` 申请下载。申请下载需要读权限，申请上传需要写权限且操作不能是 GET。定时任务不签票。旧包无需重新打包，不会自动获得新接口。
+
+MCP 工具在 `resources[]` 声明 `feature: "files", fields: { archive: "文件路径" }, storage: { space: "docs", pathField: "archive" }`，由管理员在发布时填写 `releases/tool.zip`。仅 MCP 入口提供 `storage.read()`、`readBytes()`、`stat()` 和 `createDownloadTicket()`，均不接受路径。不能列目录、写入、删除或申请上传。处理器可返回 `JSON.stringify(await storage.createDownloadTicket())`，不要返回文件正文。文件空间和路径字段属于发布协议，不可为保留的资源版本更换映射。
+
+- 控制台：`PUT`、`GET /api/v1/extensions/:id/files/:ticket`。携带原账号的登录会话，保留返回地址中的组织参数。
+- 工作台：`GET /api/v1/runtime/extension-resources/:id/files/:ticket`。向受信的控制层发送同一工作台的有效运行凭据；Agent 调用还须携带原 `X-Mothership-Agent-Version`。不向模型传递凭据。
+- 票据 5 分钟有效，`expiresAt` 为 Unix 毫秒。重启后重新申请。下载返回完整二进制文件，不支持断点续传；重试或携带 Range 仍重新鉴权。覆盖、删除后旧链接不能读取新内容。错误使用统一 JSON 结构。
 
 ## 服务端文本对话
 

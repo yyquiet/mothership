@@ -45,6 +45,7 @@ export function classify(path: string, method: string) {
     if (/^\/api\/(?:v1\/workbench\/)?app-exports\/[^/]+\/download\/?$/.test(path)) return "binary";
     if (/^\/api\/scheduler\/runs\/?$/.test(path)) return "page";
     if (/^\/api\/v1\/extensions\/[^/]+\/assets\/[^/]+\/?$/.test(path)) return "binary";
+    if (/^\/api\/v1\/(?:extensions|runtime\/extension-resources)\/[^/]+\/files\/[^/]+\/?$/.test(path)) return "binary";
     if (/^\/api\/knowledge\/[^/]+\/documents\/?$/.test(path)) return "page";
     if (/^\/api\/(v1\/runtime\/)?skills\/.*\/(file|archive)\/?$/.test(path) ||
         /^\/api\/v1\/runtime\/plugins\/catalog\/[^/]+\/versions\/[^/]+\/download\/?$/.test(path)) return "binary";

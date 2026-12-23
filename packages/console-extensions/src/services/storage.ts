@@ -1,4 +1,4 @@
-import type { ExtensionStorage } from "@mothership/console-sdk/server";
+import type { ExtensionStorage, FileTicket } from "@mothership/console-sdk/server";
 import type { Manifest } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import { loadError } from "../errors";
@@ -17,24 +17,94 @@ function relativePath(path: string) {
   return path;
 }
 
+const transferLimit = 256 * 1024 * 1024;
+type Files = ReturnType<typeof fileIndex>;
+type Installation = Pick<Row, "id" | "generation">;
+export type Transfer = { path: string; size: number } & (
+  | { method: "PUT"; expectedVersion: string | null }
+  | { method: "GET"; object: string }
+);
+export type IssueTicket = (transfer: Transfer) => FileTicket;
+const blob = (id: string, objectId: string) => `console-extension-blobs/${id}/${objectId}`;
+function objectKey(id: string, path: string, ref: string | null | undefined) {
+  if (ref === undefined && path.startsWith(`console-extension-data/${id}/`)) return path;
+  return ref ? blob(id, ref) : null;
+}
+
+async function publish(store: ObjectStore, files: Files, row: Installation, signal: AbortSignal, path: string,
+  objectId: string | null, expectedVersion?: string | null) {
+  const previous = await files.replace(row, path, objectId, signal, expectedVersion);
+  // 只在提交得到确认后回收旧对象。提交回执丢失时不能误删可能刚生效的新内容。
+  const old = objectKey(row.id, path, previous);
+  if (old) await store.delete(old, signal).catch(() => console.warn("扩展旧文件待回收", row.id));
+}
+
+export const invalidTicket = () => new ExtensionError(403, "文件凭证不可用", "EXTENSION_FILE_TICKET_INVALID");
+const incomplete = () => new ExtensionError(422, "上传长度不匹配", "EXTENSION_FILE_LENGTH_INVALID");
+
+/** 只接收宿主票据里的完整索引键。对象存储流核对实际字节数，发布前再次复核当前身份。 */
+export async function transferFile(store: ObjectStore, files: Files, row: Installation, transfer: Transfer,
+  request: Request, authorize: () => Promise<void>) {
+  const { size, path } = transfer;
+  const { signal } = request;
+  try {
+    if (transfer.method === "PUT") {
+      const length = request.headers.get("content-length");
+      if (!request.body || (length !== null && length !== String(size))) throw incomplete();
+      const objectId = crypto.randomUUID();
+      const name = blob(row.id, objectId);
+      let publishing = false;
+      try {
+        await store.put(name, request.body, { size, contentType: "application/octet-stream", signal });
+        await authorize();
+        signal.throwIfAborted();
+        publishing = true;
+        await publish(store, files, row, signal, path, objectId, transfer.expectedVersion);
+      } catch (error) {
+        // 版本冲突和停用在写索引前拒绝；其他提交异常可能只是回执丢失，不能误删已生效对象。
+        if (!publishing || (error instanceof ExtensionError &&
+          (error.code === "EXTENSION_FILE_VERSION_CONFLICT" || error.code === "EXTENSION_DISABLED")))
+          await store.delete(name).catch(() => console.warn("扩展上传对象待回收", row.id));
+        throw error;
+      }
+      return { size };
+    }
+    // 不走 readCurrent 的覆盖重试，旧凭证绝不能跟随同名文件的指针。
+    if (objectKey(row.id, path, await files.lookup(row.id, path)) !== transfer.object) throw invalidTicket();
+    const { body, metadata } = await store.read(transfer.object, signal);
+    try {
+      if (metadata.size !== size) throw invalidTicket();
+      await authorize();
+      signal.throwIfAborted();
+      return new Response(body, { headers: {
+        "Content-Type": "application/octet-stream", "Content-Length": String(size), "Content-Disposition": "attachment",
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Accept-Ranges": "none",
+      } });
+    } catch (error) {
+      await body.cancel().catch(() => {});
+      throw error;
+    }
+  } catch (error) {
+    if (!(error instanceof ObjectStoreError)) throw error;
+    if (error.code === "missing") throw invalidTicket();
+    if (error.code === "invalid" && transfer.method === "PUT") throw incomplete();
+    throw new ExtensionError(503, "文件传输失败", "EXTENSION_FILE_TRANSFER_FAILED");
+  }
+}
+
 /** 扩展无法指定桶、安装 ID 或版本。所有操作共用本次调用的取消信号。 */
-export function storageFor(store: ObjectStore | null, files: ReturnType<typeof fileIndex>, row: Pick<Row, "id" | "generation">,
-  signal: AbortSignal, writable: boolean, manifest: Pick<Manifest, "capabilities">, space?: string): ExtensionStorage | undefined {
+export function storageFor(store: ObjectStore | null, files: Files, row: Installation,
+  signal: AbortSignal, writable: boolean, manifest: Pick<Manifest, "capabilities">, space?: string, issue?: IssueTicket): ExtensionStorage | undefined {
   if (!space) return;
   const declaration = manifest.capabilities?.storage?.[space];
   if (!declaration) throw new ExtensionError(403, "未声明文件空间", "EXTENSION_FILE_ACCESS_DENIED");
   if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
   const { id } = row;
-  const blob = (objectId: string) => `console-extension-blobs/${id}/${objectId}`;
   // 稳定版只有默认空间使用原路径。命名空间只读已提交的文件索引。
   const useLegacyPaths = space === "default";
   const root = useLegacyPaths ? `console-extension-data/${id}/` : `console-extension-spaces/${id}/${space}/`;
   const { permissions } = declaration;
-  function objectKey(path: string, ref: string | null | undefined) {
-    if (ref === undefined && useLegacyPaths) return path;
-    return ref ? blob(ref) : null;
-  }
-  const resolve = async (path: string) => objectKey(path, await files.lookup(id, path));
+  const resolve = async (path: string) => objectKey(id, path, await files.lookup(id, path));
   // GET/HEAD 与发布不共用事务。只有旧对象已回收且指针确实前移时才重读，不重试真实缺失或传输错误。
   async function readCurrent<T>(path: string, fetch: (name: string) => Promise<T | null>): Promise<T | null> {
     let name = await resolve(path);
@@ -53,12 +123,6 @@ export function storageFor(store: ObjectStore | null, files: ReturnType<typeof f
     }
     return null;
   }
-  const publish = async (path: string, objectId: string | null) => {
-    const previous = await files.replace(row, path, objectId, signal);
-    // 只在提交得到确认后回收旧对象。提交回执丢失时不能误删可能刚生效的新内容。
-    const old = objectKey(path, previous);
-    if (old) await store.delete(old, signal).catch(() => console.warn("扩展旧文件待回收", id));
-  };
 
   function check(action: "read" | "write" | "delete") {
     signal.throwIfAborted();
@@ -84,6 +148,30 @@ export function storageFor(store: ObjectStore | null, files: ReturnType<typeof f
   };
 
   return {
+    ...(issue && {
+      async stat(path: string) {
+        const head = await readCurrent(key(path), name => store.head(name, signal));
+        return head && { size: head.size };
+      },
+      async createDownloadTicket(path: string) {
+        const index = key(path);
+        const ref = await readCurrent(index, async object => {
+          const head = await store.head(object, signal);
+          return head && { object, size: head.size };
+        });
+        signal.throwIfAborted();
+        if (!ref) throw invalidTicket();
+        return issue({ method: "GET", path: index, ...ref });
+      },
+      async createUploadTicket(path: string, size: number) {
+        const index = key(path, "write");
+        if (!Number.isSafeInteger(size) || size <= 0) throw incomplete();
+        if (size > transferLimit) throw new ExtensionError(413, "上传文件过大", "EXTENSION_FILE_SIZE_LIMIT", { maxBytes: transferLimit });
+        const expectedVersion = await files.version(id, index);
+        signal.throwIfAborted();
+        return issue({ method: "PUT", path: index, size, expectedVersion });
+      },
+    }),
     readBytes,
     async read(path) {
       const bytes = await readBytes(path);
@@ -99,8 +187,8 @@ export function storageFor(store: ObjectStore | null, files: ReturnType<typeof f
       if (size > maxFileBytes) throw tooLarge();
       const contentType = text ? "text/plain; charset=utf-8" : "application/octet-stream";
       const objectId = crypto.randomUUID();
-      await store.put(blob(objectId), text ? Buffer.from(data) : data, { size, contentType, signal });
-      await publish(name, objectId);
+      await store.put(blob(id, objectId), text ? Buffer.from(data) : data, { size, contentType, signal });
+      await publish(store, files, row, signal, name, objectId);
     },
     async exists(path) {
       return await readCurrent(key(path), name => store.head(name, signal)) !== null;
@@ -125,7 +213,7 @@ export function storageFor(store: ObjectStore | null, files: ReturnType<typeof f
       });
     },
     async delete(path) {
-      await publish(key(path, "delete"), null);
+      await publish(store, files, row, signal, key(path, "delete"), null);
     },
   };
 }

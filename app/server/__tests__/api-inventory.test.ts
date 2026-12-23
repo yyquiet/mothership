@@ -128,6 +128,9 @@ test("assembled feature routes have a documented transport and version", async (
       "GET /api/organizations/:organizationId/models/catalog",
     ]);
     expect(seen).toContain("GET /api/v1/runtime/manifest");
+    expect(seen).toContain("PUT /api/v1/extensions/:id/files/:ticket");
+    expect(seen).toContain("GET /api/v1/extensions/:id/files/:ticket");
+    expect(seen).toContain("GET /api/v1/runtime/extension-resources/:id/files/:ticket");
     expect(seen).toContain("GET /api/app-exports/:id/download");
     expect(seen).toContain("POST /api/v1/runtime/app-exports/claims");
     expect(seen).toContain("PUT /api/v1/runtime/app-exports/:id/uploads/:part");

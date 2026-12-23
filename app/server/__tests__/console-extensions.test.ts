@@ -11,7 +11,7 @@ import type { Overview } from "@mothership/scheduler/contracts";
 import { extensionBudget, gatewayModel } from "../../../packages/models/db/schema";
 import { artifact, extensionEvent, extensionFile, installation } from "../../../packages/console-extensions/db/schema";
 import { pack, unpack, z, defineExtension } from "@mothership/console-sdk";
-import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
+import { createS3ObjectStore, ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import type { Permissions } from "@mothership/authorization";
 import { readGrants, replaceGrants } from "@mothership/authorization/acl";
 import { createApp } from "../app";
@@ -84,8 +84,8 @@ async function packageHost(services: BuiltinServices[] = []) {
     } : null,
   };
   const deps = { db: isolated.db, secret: crypto.randomUUID(), identity, origin, objectStore };
-  async function boot(safe = false) {
-    const ext = createConsoleExtensions({ ...deps, services, safe });
+  async function boot(safe = false, models?: Parameters<typeof createConsoleExtensions>[0]["models"]) {
+    const ext = createConsoleExtensions({ ...deps, services, safe, models });
     try { await ext.start(); } catch (error) {
       await ext.close();
       throw error;
@@ -1490,6 +1490,321 @@ test.skipIf(!url)("停用回滚保留流与进程，提交后丢失回执仍关�
   expect((await status()).worker).toBe("running");
   expect((await status()).generation).not.toBe(initial.generation);
 });
+
+// 保留真实 S3 长度检查、取消和流转换，测试传输层只保存分块，不拼接大文件。
+function transferStore() {
+  const objects = new Map<string, { chunks: Uint8Array[]; size: number }>();
+  return createS3ObjectStore({ endpoint: new URL("http://localhost:1"), region: "test", bucket: "test",
+    accessKey: "test", secretKey: "test", forcePathStyle: true }, {
+    async send(command) {
+      const { Key, Body } = (command as { input: { Key: string; Body?: AsyncIterable<Uint8Array> | Uint8Array } }).input;
+      const ok = { $metadata: { httpStatusCode: 200 } };
+      if (command.constructor.name === "DeleteObjectCommand") {
+        objects.delete(Key);
+        return ok;
+      }
+      if (Body instanceof Uint8Array) {
+        objects.set(Key, { chunks: [Body], size: Body.byteLength });
+        return ok;
+      }
+      if (Body) {
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        for await (const chunk of Body) { chunks.push(chunk); size += chunk.length; }
+        objects.set(Key, { chunks, size });
+        return ok;
+      }
+      const stored = objects.get(Key);
+      if (!stored) throw { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } };
+      let index = 0;
+      return { ...ok, ContentLength: stored.size, Body: new ReadableStream({ pull(output) {
+        if (index === stored.chunks.length) output.close();
+        else output.enqueue(stored.chunks[index++]);
+      } }) };
+    },
+  });
+}
+
+async function transferHost(f: Awaited<ReturnType<typeof packageHost>>, models?: Parameters<typeof createConsoleExtensions>[0]["models"]) {
+  const ticket = z.strictObject({ url: z.string(), size: z.int(), expiresAt: z.int() });
+  const files = { storage: "docs", feature: "view", transfers: true as const, output: ticket };
+  const result = await f.upload(pack({ key: "archives", name: "下载", version: "1.0.0", host: "^2.1",
+    capabilities: { storage: { docs: { permissions: ["read", "write", "delete"], purpose: "归档" } },
+      ...(models && { models: { chat: { name: "对话", purpose: "提取摘要", type: "chat" as const, stream: false } } }) },
+    features: { view: { name: "查看", requires: models ? ["storage.docs", "models.chat"] : ["storage.docs"] } }, contributes: {
+      operations: [
+        { ...files, key: "upload", method: "POST", requires: ["extension.manage"], input: z.strictObject({ size: z.int() }) },
+        { ...files, key: "download", method: "GET", access: "organizationAdmin" },
+        { ...files, key: "bad", method: "GET" },
+        { key: "remove", feature: "view", storage: "docs", method: "POST", output: z.strictObject({}) },
+        { ...files, key: "legacy", method: "GET", transfers: undefined, output: z.strictObject({ value: z.string() }) },
+      ],
+      resources: [{ key: "file", feature: "view", title: "文件", protocol: 1, fields: { path: "路径" }, inputs: { query: "查询" },
+        tool: "download", description: "下载文件", storage: { space: "docs", pathField: "path" } }],
+    } }, `export function activate(){return {handlers:{
+      upload:async({storage,input})=>{
+        await storage.write('private','secret');
+        return storage.createUploadTicket('approved',input.size);
+      },
+      download:({storage})=>storage.createDownloadTicket('approved'),
+      bad:({storage})=>storage.createUploadTicket('approved',1),
+      remove:async({storage})=>{await storage.delete('approved');return {}},
+      legacy:async({storage})=>({value:storage.createDownloadTicket?'unexpected':await storage.read('approved')}),
+    },resources:{file:async({storage,input})=>{
+      if (!storage || storage.write || storage.delete || storage.createUploadTicket || storage.list) throw Error();
+      return JSON.stringify({file:await storage.stat(),ticket:await storage.createDownloadTicket(input.query)});
+    }}}}`));
+  expect(result.status, result.text).toBe(200);
+  await f.host.close();
+  f.host = await f.boot(false, models);
+  const [type] = await f.host.registry();
+  Object.assign(f.objectStore, transferStore());
+  const path = `/api/v1/extensions/${type.installationId}/operations/`;
+  const headers = { "X-Mothership-Generation": type.generation };
+  const upload = (size: number) => f.host.call(path + "upload", "POST", { size }, headers);
+  const get = (key: string) => f.host.call(path + key + "?organizationId=" + f.team, "GET", undefined, headers);
+  const put = (link: string, body: BodyInit) => f.host.handle(new Request(origin + link, { method: "PUT", body, headers: { origin } }));
+  const download = (link: string) => f.host.handle(new Request(origin + link));
+  const remove = () => f.host.call(path + "remove", "POST", {}, headers);
+  return { type, upload, put, get, download, remove };
+}
+
+test.skipIf(!url)("文件票据：200 MiB 流式往返、拒绝重放和撤权、中断不覆盖、旧版读写上限不变", async () => {
+  await using f = await packageHost();
+  const { upload, put, get, download } = await transferHost(f);
+  expect((await upload(0)).error.code).toBe("EXTENSION_FILE_LENGTH_INVALID");
+  expect((await upload(256 * 1024 * 1024 + 1)).error.code).toBe("EXTENSION_FILE_SIZE_LIMIT");
+  expect((await get("bad")).error.code).toBe("EXTENSION_FILE_READ_ONLY");
+  const size = 200 * 1024 * 1024;
+  const ticket = (await upload(size)).data;
+  delete f.permissions["extension.manage"];
+  expect((await put(ticket.url, "x")).status).toBe(403);
+  f.permissions["extension.manage"] = "all";
+  const expected = new Bun.CryptoHasher("sha256");
+  const chunks = [Buffer.alloc(1024 * 1024, 11), Buffer.alloc(1024 * 1024, 223)];
+  let index = 0;
+  const response = await put(ticket.url, new ReadableStream({ pull(output) {
+    if (index === 200) return output.close();
+    const chunk = chunks[index++ % 2];
+    expected.update(chunk);
+    output.enqueue(chunk);
+  } }));
+  expect(await response.json()).toMatchObject({ data: { size } });
+  expect((await put(ticket.url, "x")).status).toBe(403);
+  expect((await get("legacy")).error.code).toBe("EXTENSION_FILE_SIZE_LIMIT");
+  const link = (await get("download")).data.url;
+  f.session.loggedIn = false;
+  expect((await download(link)).status).toBe(401);
+  f.session.loggedIn = true;
+  f.session.teamAdmin = false;
+  expect((await download(link)).status).toBe(403);
+  f.session.teamAdmin = true;
+  expect((await download(link.split("?")[0])).status).toBe(403);
+  f.session.account = "another";
+  expect((await download(link)).status).toBe(403);
+  f.session.account = "owner";
+  const short = (await upload(5)).data.url;
+  expect((await put(short, new ReadableStream({ start(c) { c.enqueue(Buffer.from("abc")); c.close(); } }))).status).toBe(422);
+  const broken = (await upload(5)).data.url;
+  expect((await put(broken, new ReadableStream({ pull(c) { c.error(new Error("disconnected")); } }))).status).toBe(503);
+  const revoked = (await upload(3)).data.url;
+  expect((await put(revoked, new ReadableStream({ pull(c) {
+    delete f.permissions["extension.manage"];
+    c.enqueue(Buffer.from("new"));
+    c.close();
+  } }, { highWaterMark: 0 }))).status).toBe(403);
+  f.permissions["extension.manage"] = "all";
+  const file = await download(link);
+  expect(file.headers.get("content-length")).toBe(String(size));
+  expect(file.headers.get("x-request-id")).toBeTruthy();
+  const actual = new Bun.CryptoHasher("sha256");
+  for await (const chunk of file.body!) actual.update(chunk);
+  expect(actual.digest("hex")).toBe(expected.digest("hex"));
+  expect((await put((await upload(3)).data.url, "new")).status).toBe(200);
+  expect((await download(link)).status).toBe(403);
+  expect((await get("legacy")).data.value).toBe("new");
+}, 30_000);
+
+test.skipIf(!url)("文件票据：初次或最终模型准入期间撤权，不能开始传输、发布文件或交付内容", async () => {
+  await using f = await packageHost();
+  const { db } = f;
+  const { identity } = await enterpriseFixture(db);
+  const models = createModelsModule({ db, identity, access: async () => null, gateway: null,
+    management: { secret: crypto.randomUUID(), directory: identity.directory, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
+      runtimeReference: () => null, runtimeScope: async () => null } });
+  // 等指定的准入查询开始再撤权，不依赖请求延迟或定时器。
+  let remaining = 0;
+  const { upload, put, get, download } = await transferHost(f, { ...models.extensions,
+    async issues(_, preview) {
+      if (!preview && remaining > 0 && --remaining === 0) {
+        delete f.permissions["extension.manage"];
+        f.session.teamAdmin = false;
+      }
+      return [];
+    },
+  });
+  const restore = () => {
+    f.permissions["extension.manage"] = "all";
+    f.session.teamAdmin = true;
+  };
+  const initial = (await upload(3)).data.url;
+  remaining = 1;
+  expect((await put(initial, "bad")).status).toBe(403);
+  restore();
+  // 初次准入被拒绝时还未领取一次性票据。
+  expect((await put(initial, "old")).status).toBe(200);
+  const next = (await upload(3)).data.url;
+  remaining = 2;
+  expect((await put(next, "new")).status).toBe(403);
+  restore();
+  expect((await get("legacy")).data.value).toBe("old");
+
+  const link = (await get("download")).data.url;
+  const read = f.objectStore.read;
+  let reads = 0;
+  f.objectStore.read = (...args) => { reads++; return read(...args); };
+  remaining = 1;
+  expect((await download(link)).status).toBe(403);
+  expect(reads).toBe(0);
+  restore();
+  remaining = 2;
+  expect((await download(link)).status).toBe(403);
+  expect(reads).toBe(1);
+  restore();
+  expect(await (await download(link)).text()).toBe("old");
+});
+
+test.skipIf(!url)("文件票据：先提交者生效，迟到上传不覆盖新文件、不复活已删除文件并清理临时对象", async () => {
+  await using f = await packageHost();
+  const { upload, put, get, remove } = await transferHost(f);
+  const approve = async () => (await upload(3)).data.url as string;
+  const conflict = async (response: Response) => {
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "EXTENSION_FILE_VERSION_CONFLICT" },
+      requestId: response.headers.get("X-Request-Id") });
+  };
+  // 首次创建和已有文件的覆盖都在对象写完、索引尚未提交时暂停 A，让 B 先发布。
+  for (const winner of ["one", "two"]) {
+    const first = await approve();
+    const ready = Promise.withResolvers<string>();
+    const release = Promise.withResolvers<void>();
+    const store = f.objectStore, write = store.put;
+    store.put = async (key, body, options) => {
+      store.put = write;
+      const result = await write(key, body, options);
+      ready.resolve(key);
+      await release.promise;
+      return result;
+    };
+    const late = put(first, "old");
+    const temporary = await ready.promise;
+    try { expect((await put(await approve(), winner)).status).toBe(200); }
+    finally { release.resolve(); }
+    await conflict(await late);
+    expect(await store.head(temporary)).toBeNull();
+    expect((await get("legacy")).data.value).toBe(winner);
+  }
+  const beforeDelete = await approve();
+  expect((await remove()).status).toBe(200);
+  await conflict(await put(beforeDelete, "old"));
+  const afterDelete = await approve();
+  expect((await put(await approve(), "new")).status).toBe(200);
+  expect((await remove()).status).toBe(200);
+  await conflict(await put(afterDelete, "old"));
+  expect((await get("download")).error.code).toBe("EXTENSION_FILE_TICKET_INVALID");
+  expect((await put(await approve(), "end")).status).toBe(200);
+  expect((await get("legacy")).data.value).toBe("end");
+});
+
+test.skipIf(!url)("MCP 文件票据：绑定工作台、组织成员、Agent 和资源版本，每次下载重验权限", async () => {
+  await using f = await packageHost();
+  const { upload, put, type, get } = await transferHost(f);
+  expect((await put((await upload(8)).data.url, "approved")).status).toBe(200);
+  const { db } = f;
+  const { identity, cookie, request, scope, signInMember } = await enterpriseFixture(db);
+  const member = (await identity.actor(new Headers({ cookie: await signInMember() })))!;
+  const other = await enterpriseFixture(db);
+  const invitation = await request(identity.plugin, `/api/organizations/${scope.organizationId}/invitations`, {
+    cookie, body: { email: `peer-${crypto.randomUUID()}@example.test`, role: "member" },
+  });
+  const peer = await request(identity.plugin, "/api/invitations/accept", {
+    body: { token: (await invitation.json()).token, name: "Peer", password: "peer integration password" },
+  });
+  expect(peer.ok).toBe(true);
+  const bindings = new Map([["Bearer A", { instance: "one", scope }], ["Bearer B", { instance: "two", scope }],
+    ["Bearer C", { instance: "three", scope: other.scope }], ["Bearer D", { instance: "four", scope: { ...scope, memberId: (await peer.json()).id } }]]);
+  const binding = (req: Request) => bindings.get(req.headers.get("Authorization") ?? "");
+  const resources = createExtensionResourcesModule({ db, identity, registry: f.host.registry,
+    access: async req => binding(req)?.scope ?? null, runtimeReference: req => binding(req)?.instance,
+    authorizeAgent: (...args): Promise<boolean> => agents.canUseExtensionResource(...args) });
+  const agents = createAgentsModule({ db, identity, extensionResources: resources,
+    skills: createSystemPublications<object>({ db, identity, kind: "skill" }), mcp: createSystemPublications<object>({ db, identity, kind: "mcp" }) });
+  const app = createApp(identity.plugin, agents.plugin, resources.plugin);
+  const api = async (path: string, body?: object, method?: string) => {
+    const response = await request(app, path, { cookie, body, method });
+    expect(response.ok, await response.clone().text()).toBe(true);
+    return (await response.json()).data;
+  };
+  const change = async (path: string, action: string, body: object, method = "PATCH") =>
+    api(path + action, { revision: (await api(path)).revision, ...body }, method);
+  async function publish(path: string, definition: object) {
+    const { id } = await api(path, { name: "文件", key: crypto.randomUUID(), definition });
+    const root = `${path}/${id}`;
+    const version = await change(root, "/publish", {}, "POST");
+    await change(root, "/organizations", { organizationIds: null });
+    return { root, id: version.id, resourceId: id };
+  }
+  const definition = { type: "archives.file", generation: type.generation, installationId: type.installationId };
+  const version = await publish("/api/extension-resources", { ...definition, values: { path: "approved" } });
+  const second = await publish("/api/extension-resources", { ...definition, values: { path: "private" } });
+  const agent = await publish("/api/agents", { description: "下载", instructions: "下载", extensionResources: [version.resourceId] });
+  const pin = (id?: string): Record<string, string> => id ? { "X-Mothership-Agent-Version": id } : {};
+  const rpc = (bearer: string, id?: string) => request(app, `/api/v1/runtime/extension-resources/${version.id}`, {
+    bearer, headers: { Accept: "application/json, text/event-stream", ...pin(id) },
+    body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "download", arguments: { query: "private" } } },
+  });
+  async function issue(bearer: string, id?: string) {
+    const result = await (await rpc(bearer, id)).json();
+    const text = result.result.content[0].text;
+    expect(text).not.toContain("approved");
+    expect(JSON.parse(text).file).toEqual({ size: 8 });
+    return JSON.parse(text).ticket.url as string;
+  }
+  const download = (link: string, bearer?: string, id?: string) => request(app, link, { bearer, headers: { Range: "bytes=0-2", ...pin(id) } });
+  const link = await issue("A");
+  expect(await (await download(link, "A")).text()).toBe("approved");
+  expect((await download(link)).status).toBe(403);
+  for (const user of ["B", "C", "D"]) {
+    expect((await download(link, user)).status).toBe(403);
+    expect(await (await download(await issue(user), user)).text()).toBe("approved");
+  }
+  expect((await download(link.replace(version.id, second.id), "A")).status).toBe(403);
+  expect((await download(link.replace(/[^/]+$/, crypto.randomUUID()), "A")).status).toBe(403);
+  const consoleLink = (await get("download")).data.url;
+  expect((await download(link.replace(/[^/]+$/, consoleLink.split("?")[0].split("/").pop()), "A")).status).toBe(403);
+  const pinned = await issue("A", agent.id);
+  expect((await download(link, "A", agent.id)).status).toBe(403);
+  expect((await download(pinned, "A")).status).toBe(403);
+  expect(await (await download(pinned, "A", agent.id)).text()).toBe("approved");
+  await change(agent.root, "/enabled", { enabled: false });
+  expect((await download(pinned, "A", agent.id)).status).toBe(403);
+  bindings.delete("Bearer A");
+  expect((await download(link, "A")).status).toBe(403);
+  bindings.set("Bearer A", { instance: "new-generation", scope });
+  expect((await download(link, "A")).status).toBe(403);
+  const renewed = await issue("A");
+  await change(version.root, "/organizations", { organizationIds: [], userIds: [] });
+  expect((await download(renewed, "A")).status).toBe(403);
+  expect((await rpc("A")).status).toBe(403);
+  await change(version.root, "/organizations", { organizationIds: [], userIds: [member.userId] });
+  const restored = await issue("A");
+  await change(version.root, `/versions/${version.id}`, {}, "DELETE");
+  expect((await download(restored, "A")).status).toBe(403);
+  await change(version.root, `/versions/${version.id}/restore`, {}, "POST");
+  const active = await issue("A");
+  expect((await f.host.call(`${base}/${type.packageKey}/selection`, "PUT", { digest: null, revision: 1 })).status).toBe(200);
+  expect((await download(active, "A")).status).toBe(403);
+}, 30_000);
 
 async function fileOperations(f: Awaited<ReturnType<typeof packageHost>>) {
   const bytes = pack({ key: "late", name: "文件", version: "1.0.0", host: "^2",
