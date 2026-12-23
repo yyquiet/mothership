@@ -5,6 +5,7 @@ import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { session } from "@mothership/identity/db";
 import { eq } from "drizzle-orm";
+import { redisSessionStore } from "../workbench/session-store";
 import { createWorkbenchSessions } from "../workbench/sessions";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -111,18 +112,42 @@ test.skipIf(!database)("expired retained cookies do not consume slots or lose th
   expect((await send.sessions()).map(s => s.name).sort()).toEqual(["Account 0", "Account 1", "Account 2", "Account 4", "Account 5"]);
 });
 
+test.skipIf(!database)("workbench persistence keeps the active login and its refresh opt-out only", async () => {
+  const send = browser();
+  await send("/api/auth/sign-in/email", "POST", { ...users[0], rememberMe: false });
+  const cookie = await identity!.workbenchCookie(send.cookieHeader() + "; ignored=fixture");
+  expect(cookie.includes("dont_remember")).toBe(true);
+  expect(cookie.split("; ")).toHaveLength(2);
+  expect((await identity!.actor(new Headers({ Cookie: cookie })))?.userId).toBe((await send.me()).userId);
+  await expect(identity!.workbenchCookie("ignored=fixture")).rejects.toThrow("Missing or ambiguous");
+  await expect(identity!.workbenchCookie(cookie + "; " + cookie)).rejects.toThrow("Missing or ambiguous");
+});
+
 test.skipIf(!database)("an open workbench retains its original identity through switching and loses access after that session is revoked", async () => {
   const send = browser();
+  await send("/api/auth/sign-in/email", "POST", users[2]);
   await send("/api/auth/sign-in/email", "POST", users[0]);
   const original = await send.me();
-  const workbenches = createWorkbenchSessions();
-  const ticket = workbenches.issue({ workspaceId: "workspace-a", organizationId: "organization-a", identityCookie: send.cookieHeader() });
+  const redis = process.env.MOTHERSHIP_TEST_REDIS_URL;
+  const sessions = () => createWorkbenchSessions(Date.now, 1, redis ? redisSessionStore(redis, suffix, identity!.workbenchCookie) : undefined);
+  const workbenches = sessions();
+  const ticket = workbenches.issue({ workspaceId: "workspace-a", organizationId: "organization-a", userId: original.userId,
+    identityCookie: send.cookieHeader() + "; unrelated=fixture" });
   const { selector, proof } = workbenches.bind(ticket!, "workspace-a")!;
-  const connection = workbenches.redeem(selector, "workspace-a", proof)!;
-  const stored = workbenches.read(connection, "workspace-a")!;
+  const connection = (await workbenches.redeem(selector, "workspace-a", proof))!;
+  workbenches.close();
   await send("/api/auth/sign-in/email", "POST", users[1]);
   const accounts = await send.sessions();
-  const originalHeaders = new Headers({ Cookie: stored.identityCookie });
+  const restored = redis ? sessions() : workbenches;
+  try {
+    await restored.restore(connection, "workspace-a");
+  } finally { restored.close(); }
+  const originalHeaders = new Headers({ Cookie: restored.read(connection, "workspace-a")!.identityCookie });
+  if (redis) {
+    const cookie = originalHeaders.get("cookie")!;
+    expect(cookie.includes("_multi-")).toBe(false);
+    expect(cookie.includes("unrelated=")).toBe(false);
+  }
   expect((await identity!.actor(originalHeaders))?.userId).toBe(original.userId);
   await send(`/api/account-sessions/${accounts.find(a => a.userId === original.userId)!.id}`, "DELETE");
   expect(await identity!.actor(originalHeaders)).toBeNull();

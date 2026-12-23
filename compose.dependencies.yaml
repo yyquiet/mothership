@@ -1,6 +1,20 @@
 name: ${COMPOSE_PROJECT_NAME:-mothership}
 
 services:
+  workbench-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${WORKBENCH_REDIS_PASSWORD:?run scripts/stack configure}
+    command: [sh, -ec, 'exec docker-entrypoint.sh redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    ports: ["127.0.0.1:${WORKBENCH_REDIS_PORT:-16379}:6379"]
+    volumes: ["workbench-redis:/data"]
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   postgres:
     image: postgres:16
     restart: unless-stopped
@@ -181,6 +195,8 @@ networks:
     internal: true
 
 volumes:
+  workbench-redis:
+    name: ${WORKBENCH_REDIS_VOLUME:-${COMPOSE_PROJECT_NAME:-mothership}-workbench-redis}
   rustfs:
     external: ${RUSTFS_DATA_EXTERNAL_VOLUME:-false}
     name: ${RUSTFS_DATA_VOLUME:-${COMPOSE_PROJECT_NAME:-mothership}_rustfs}

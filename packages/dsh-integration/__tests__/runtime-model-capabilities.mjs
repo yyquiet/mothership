@@ -7,8 +7,14 @@ for (const supportsImages of [true, false, undefined]) {
     ...(supportsImages === undefined ? {} : { supportsImages }) };
   let adapter;
   registerModel({ llm: { registerAdapter(_providers, value) { adapter = value; } }, get: () => undefined },
-    row, "http://gateway.example.invalid", "fixture-token");
+    row, "http://gateway.example.invalid", () => "fixture-token");
   const provider = enterpriseId(row.id);
+  const policy = adapter.providerRetryPolicy(provider);
+  assert.equal(policy.mode, "normal");
+  assert.equal(policy.maxRetries, 10);
+  assert.equal(policy.maxDelayMs, 10_000);
+  for (const code of ["TRANSPORT", "SERVER", "TIMEOUT"]) assert(policy.retryableCodes.includes(code));
+  for (const code of ["AUTH", "HTTP_403", "QUOTA"]) assert(!policy.retryableCodes.includes(code));
   const inputModalities = supportsImages === true ? ["text", "image"] : ["text"];
   assert.deepEqual((await adapter.listModels(provider))[0].inputModalities, inputModalities);
   assert.deepEqual(await adapter.resolveModel(provider, row.key), {

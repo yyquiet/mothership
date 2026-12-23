@@ -91,6 +91,12 @@ for (const LANG of ["zh_CN.UTF-8", "en-US"]) {
     const config = await run([...bun, "app/server/main.ts"], { ...fixture, LANG, MOTHERSHIP_URL: "https://user:" + secret + "@example.invalid" });
     expect(config.err).toContain("MOTHERSHIP_URL");
     expect(config.err).toStartWith("[CONFIG_ORIGIN_INVALID]");
+    const redis = await run([...bun, "app/server/main.ts"], {
+      ...fixture, LANG, MOTHERSHIP_WORKBENCH_REDIS_URL: "https://user:" + secret + "@example.invalid",
+    });
+    expect(redis.code).toBe(1);
+    expect(redis.err).toStartWith("[CONFIG_WORKBENCH_REDIS_URL_INVALID]");
+    expect(redis.err).not.toContain(secret);
     const bucket = await run([...bun, "app/server/main.ts"], {
       ...fixture, LANG, LC_ALL: LANG, MOTHERSHIP_S3_ENDPOINT: "https://example.invalid",
       MOTHERSHIP_S3_ACCESS_KEY: secret, MOTHERSHIP_S3_SECRET_KEY: secret, MOTHERSHIP_S3_BUCKET: secret + "!",

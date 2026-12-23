@@ -2,6 +2,17 @@ import type { createAuthFactory } from "./better-auth";
 
 type Auth = ReturnType<ReturnType<typeof createAuthFactory>>;
 
+/** Keep only the current login and its refresh opt-out when persisting a workbench session. */
+export function createWorkbenchCookieReader(auth: Auth) {
+  return async (header: string) => {
+    const { sessionToken, dontRememberToken } = (await auth.$context).authCookies;
+    const pairs = header.split(/;\s*/);
+    const current = pairs.filter(pair => pair.startsWith(sessionToken.name + "="));
+    if (current.length !== 1) throw new Error("Missing or ambiguous workbench login");
+    return [...current, ...pairs.filter(pair => pair.startsWith(dontRememberToken.name + "="))].join("; ");
+  };
+}
+
 /** Keeps session Cookie updates with the HTTP request that triggered the identity read. */
 export function createSessionReader(auth: Auth) {
   const pending = new WeakMap<Headers, Map<string, string>>();

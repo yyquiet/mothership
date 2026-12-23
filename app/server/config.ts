@@ -8,7 +8,14 @@ export function deploymentConfig(input: Record<string, string | undefined>) {
   const policy = internalHttpPolicy(input);
   const origins = deploymentOrigins(input, policy);
   const knowledgeSettings = knowledgeConfig(input, policy);
-  return { ...origins, knowledgeSettings, knowledgeOidc: knowledgeOidcConfig(input, knowledgeSettings) };
+  const redisUrl = input.MOTHERSHIP_WORKBENCH_REDIS_URL || undefined;
+  if (redisUrl) {
+    const url = URL.parse(redisUrl);
+    if (!url || !["redis:", "rediss:"].includes(url.protocol) || !url.hostname || url.port === "0" ||
+        !/^\/?\d*$/.test(url.pathname) || /[?#\\\s\p{Cc}]/u.test(redisUrl))
+      throw new ConfigurationError("CONFIG_WORKBENCH_REDIS_URL_INVALID");
+  }
+  return { ...origins, redisUrl, knowledgeSettings, knowledgeOidc: knowledgeOidcConfig(input, knowledgeSettings) };
 }
 
 /** Reads the optional server-only object store connection before startup. */

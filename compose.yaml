@@ -26,6 +26,7 @@ services:
       HOST: 0.0.0.0
       PORT: 3000
       WORKBENCH_PORT: 3001
+      MOTHERSHIP_WORKBENCH_REDIS_URL: redis://:${WORKBENCH_REDIS_PASSWORD:?run scripts/stack configure}@workbench-redis:6379
       DATABASE_URL: postgres://mothership:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mothership}
       CLUSTER_URL: http://sandbox-cluster:8080
       LITELLM_URL: http://model-gateway:4000/v1/
@@ -39,6 +40,7 @@ services:
       - skill-artifacts:/data/skills
     restart: unless-stopped
     depends_on:
+      workbench-redis: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
       cluster-init: { condition: service_completed_successfully }
       model-gateway: { condition: service_healthy }

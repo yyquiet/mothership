@@ -14,6 +14,8 @@ export function registerModel(ctx, row, origin, readToken) {
     displayName: row.name + " · v" + row.number,
     apiKeyEnv: "MOTHERSHIP_RESOURCE_TOKEN", api: "openai-completions",
     baseURL: new URL("/api/v1/runtime/models/" + row.id, origin).href,
+    // Keep the current agent step alive across brief control-plane restarts.
+    retryPolicy: { mode: "normal", maxRetries: 10 },
     models: [{ id: row.key, name: row.name, contextWindow: row.contextWindow,
       input: row.supportsImages === true ? ["text", "image"] : ["text"] }],
   } });

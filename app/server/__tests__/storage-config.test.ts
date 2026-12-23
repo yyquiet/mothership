@@ -101,6 +101,12 @@ test.skipIf(!composeAvailable)("Compose reads the same literal S3 credentials fo
     });
     expect(result.exitCode).toBe(0);
     const { services } = JSON.parse(result.stdout.toString());
+    const redis = services["workbench-redis"];
+    expect(redis.ports[0].host_ip).toBe("127.0.0.1");
+    expect(services.mothership.depends_on["workbench-redis"].condition).toBe("service_healthy");
+    const endpoint = new URL(services.mothership.environment.MOTHERSHIP_WORKBENCH_REDIS_URL);
+    expect(endpoint.host).toBe("workbench-redis:6379");
+    expect(endpoint.password === redis.environment.REDIS_PASSWORD).toBe(true);
     // Config escapes dollar signs to preserve their literal value if the model is loaded again.
     const literal = (value: string) => value.replaceAll("$$", "$");
     expect(literal(services["rustfs-init"].environment.S3_ACCESS_KEY)).toBe(literalAccessKey);
@@ -152,6 +158,10 @@ test("configure generates and preserves distinct credentials and derives the sou
     const appPath = join(directory, "deploy/app.env");
     expect((await configure(directory)).code).toBe(0);
     const initial = await envValues(composePath);
+    expect(initial.WORKBENCH_REDIS_PASSWORD?.length).toBe(64);
+    const redis = new URL((await envValues(appPath)).MOTHERSHIP_WORKBENCH_REDIS_URL!);
+    expect(redis.host).toBe("127.0.0.1:16379");
+    expect(redis.password === initial.WORKBENCH_REDIS_PASSWORD).toBe(true);
     const credentials = ["RUSTFS_ROOT_ACCESS_KEY", "RUSTFS_ROOT_SECRET_KEY", "S3_ACCESS_KEY", "S3_SECRET_KEY"];
     expect(credentials.every(key => !!initial[key])).toBe(true);
     expect(new Set(credentials.map(key => initial[key])).size).toBe(4);
@@ -164,6 +174,7 @@ test("configure generates and preserves distinct credentials and derives the sou
     await writeFile(composePath, edited);
     expect((await configure(directory, "--update")).code).toBe(0);
     const updated = await envValues(composePath);
+    expect(updated.WORKBENCH_REDIS_PASSWORD === initial.WORKBENCH_REDIS_PASSWORD).toBe(true);
     for (const key of credentials) expect(updated[key] === initial[key]).toBe(true);
 
     const app = await envValues(appPath);

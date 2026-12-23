@@ -15,11 +15,14 @@ let failRead = false;
 let failMcp = true;
 let manifestReads = 0;
 let imageProbe = false;
+const retryProbe = process.argv.includes("--retry");
+let outageStarted;
 const hasImage = body => body.messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === "image_url"));
 const imagePath = "/data/workspace/mothership-image-capability-probe.png";
 const seen = { model: [], authorization: [], mcp: [] };
 
 const upstream = createServer(async (req, res) => {
+  if (outageStarted && Date.now() - outageStarted < 32_000) return res.writeHead(503).end();
   const json = (value) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
   const isModelRequest = req.url === "/api/v1/runtime/models/" + model + "/chat/completions";
   const credentials = isModelRequest ? [workspaceToken, ...virtualKeys] : [workspaceToken];
@@ -42,6 +45,14 @@ const upstream = createServer(async (req, res) => {
       function: { name: tool.name, arguments: JSON.stringify(imageProbe ? { file_path: imagePath } : {}) } }] } : { content: "Probe complete" };
     const response = { id: "chatcmpl-probe", model: body.model, created: 1,
       object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: call ? "tool_calls" : "stop" }] };
+    if (retryProbe && !outageStarted && body.messages.some(row => row.role === "tool")) {
+      response.choices[0] = { index: 0, delta: { content: "Interrupted" }, finish_reason: null };
+      res.writeHead(200, { "Content-Type": "text/event-stream" }).write("data: " + JSON.stringify(response) + "\n\n");
+      await sleep(200);
+      outageStarted = Date.now();
+      res.destroy();
+      return;
+    }
     return res.writeHead(200, { "Content-Type": "text/event-stream" }).end("data: " + JSON.stringify(response) + "\n\ndata: [DONE]\n\n");
   }
   if (req.url === "/api/v1/runtime/mcp/" + reservedMcp && failMcp) return res.writeHead(503).end();
@@ -67,8 +78,8 @@ const child = spawn("node", ["/opt/mothership/relay.mjs"], {
     MOTHERSHIP_RESOURCE_ORIGIN: "http://127.0.0.1:" + upstream.address().port, MOTHERSHIP_SYNC_INTERVAL_MS: "1000" },
 });
 const relay = "http://" + address + ":3080";
-async function until(read, matches, message) {
-  const end = Date.now() + 25_000;
+async function until(read, matches, message, timeout = 25_000) {
+  const end = Date.now() + timeout;
   let value;
   do {
     value = await read();
@@ -144,6 +155,21 @@ try {
   assert(request.includes("enterprise-hot-probe-v1"));
   assert(seen.mcp.includes("tools/call"));
   assert.deepEqual(new Set(seen.authorization), new Set(["Bearer " + workspaceToken]));
+
+  if (retryProbe) {
+    const events = await until(async () => {
+      const page = await rpc("session/events", { request: { address: { kind: "session", sessionId } } });
+      return page.records.map(row => row.event);
+    }, rows => rows.some(row => row.type === "turn/end"), "turn after model interruption", 65_000);
+    const retries = events.filter(row => row.type === "llm/retry");
+    console.log("Model retry codes", retries.map(row => row.data.failure.code));
+    assert(retries.length > 5);
+    assert(events.some(row => JSON.stringify(row.data).includes("Probe complete")));
+    assert.equal(events.filter(row => row.type === "turn/start").length, 1);
+    assert.equal(seen.mcp.filter(method => method === "tools/call").length, 1);
+    assert(seen.model.at(-1).messages.some(row => row.role === "tool"));
+    console.log("PASS: one prompt and one MCP call, recovered after", Date.now() - outageStarted, "ms");
+  }
 
   for (const [version, credential] of virtualKeys.entries()) {
     const reads = manifestReads;
