@@ -26,7 +26,7 @@ trap {
   throw $failure
 }
 $idPattern = '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z'
-if ($args.Count -or $Action -cnotin @("pair", "resume", "stop", "status")) { throw $failure }
+if ($args.Count -or $Action -cnotin @("pair", "resume", "stop", "status", "toggle-autostart")) { throw $failure }
 if ($Platform -cnotmatch '^https?://[a-z0-9.-]+(:[0-9]{1,5})?\z') { $failure = Message "平台地址无效。" "Invalid platform origin."; throw $failure }
 if ($Workbench -cnotmatch $idPattern) { $failure = Message "工作台 ID 无效。" "Invalid workbench ID."; throw $failure }
 if ($Action -eq "pair") {

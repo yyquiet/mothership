@@ -9,10 +9,12 @@ export async function runControl(options) {
   const { identity, call, signal, changed, failed } = options;
   const platform = identity.platformOrigin;
   let backoff = 1000;
+  let invalidProofs = 0;
   while (!signal.aborted) {
     try {
       const { ticket, expiresAt } = await call("/control-tickets", await proof(platform, call, "control", identity));
       if (!encoded(ticket, 32) || !(Date.parse(expiresAt) > Date.now())) throw new Error("Invalid platform control ticket.");
+      invalidProofs = 0;
       const outcome = await connect({ ...options, platform, ticket });
       if (outcome.reason === "revoked" || outcome.reason === "replaced") {
         changed({ revoked: outcome.reason === "revoked", connected: false });
@@ -25,7 +27,11 @@ export async function runControl(options) {
         changed({ revoked: true, connected: false }, error);
         return;
       }
+      // A machine replaced while offline receives INVALID_PROOF on a fresh login.
+      // Allow a challenge to expire, but don't leave an unattended process retrying a stale key.
+      invalidProofs = error instanceof PlatformError && error.status === 401 && error.code === "INVALID_PROOF" ? invalidProofs + 1 : 0;
       if (!signal.aborted) failed?.(error);
+      if (options.login && invalidProofs >= 3) return;
     }
     changed({ connected: false });
     if (signal.aborted) break;

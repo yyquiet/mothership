@@ -1,18 +1,20 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { applicationRoot, instancePath, pair, readIdentity, resumeIdentity } from "./instance/identity.mjs";
+import { configureAutostart } from "./instance/autostart.mjs";
+import { loginItem } from "./instance/login-items.mjs";
 import { readRecord } from "./instance/storage.mjs";
 import { localCommand } from "./supervisor/local-control.mjs";
 import { runtimeStartMs } from "./supervisor/startup-budget.mjs";
 import { localStatusText } from "./supervisor/startup-log.mjs";
 import { describe, errorText, LauncherError, statusText } from "./diagnostics.mjs";
 import { text } from "./messages.mjs";
-import { encoded } from "./transport/platform.mjs";
+import { encoded, uuid } from "./transport/platform.mjs";
 
 const program = fileURLToPath(import.meta.url);
 
@@ -29,7 +31,7 @@ async function readCode() {
 
 async function main() {
   const [action, ...args] = process.argv.slice(2);
-  if (!["pair", "resume", "status", "stop", "supervise", "self-check"].includes(action)) throw new LauncherError("ACTION");
+  if (!["pair", "resume", "status", "stop", "supervise", "self-check", "toggle-autostart", "login"].includes(action)) throw new LauncherError("ACTION");
   if (action === "self-check") {
     try { await import("./supervisor/run.mjs"); }
     catch { throw new LauncherError("SELF_CHECK"); }
@@ -38,13 +40,36 @@ async function main() {
   let values;
   try {
     ({ values } = parseArgs({ args, strict: true, options: {
+      ...(action === "login" ? { root: { type: "string" } } : {}),
+      ...(action === "login" || action === "supervise" ? { instance: { type: "string" } } : {}),
       platform: { type: "string" }, workbench: { type: "string" }, pairing: { type: "string" }, project: { type: "string" },
     } }));
   } catch { throw new LauncherError("ARGUMENTS"); }
+  if (action === "login") {
+    if (!isAbsolute(values.root ?? "") || !uuid(values.instance)) throw new LauncherError("ARGUMENTS");
+    // A login session need not inherit the environment of the installation terminal.
+    process.env.MOTHERSHIP_LOCAL_WORKBENCH_ROOT = values.root;
+    process.env.PATH = dirname(process.execPath) + delimiter + (process.env.PATH ?? "");
+  }
   const root = applicationRoot();
   const { platform, workbench, pairing, project } = values;
   const path = instancePath(root, platform, workbench);
   const controlPath = join(path, "run", "control.json");
+  const setup = { path, root, platform, workbench, program };
+  if (action === "toggle-autostart") {
+    console.log(text(await configureAutostart({ ...setup, toggle: true }, loginItem)));
+    return;
+  }
+  if (action === "login") {
+    const identity = await readIdentity(path, platform, workbench);
+    if (identity.instanceId !== values.instance) throw new LauncherError("BINDING");
+    // Do not run bootstrap, prompt, or wait for a network connection at sign-in.
+    const runner = spawn(process.execPath, [program, "supervise", "--platform", platform, "--workbench", workbench,
+      "--instance", values.instance], { detached: true, stdio: "ignore", windowsHide: true });
+    await once(runner, "spawn");
+    runner.unref();
+    return;
+  }
   const awaitStop = async () => {
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline) {
@@ -72,7 +97,9 @@ async function main() {
   }
   if (action === "supervise") {
     const { supervise } = await import("./supervisor/run.mjs");
-    await supervise(path, await readIdentity(path, platform, workbench), root);
+    const identity = await readIdentity(path, platform, workbench);
+    if (values.instance && identity.instanceId !== values.instance) throw new LauncherError("BINDING");
+    await supervise(path, identity, root, !!values.instance);
     return;
   }
   let desired;
@@ -120,6 +147,13 @@ async function main() {
     if (status?.revoked || (!status?.stopping && status?.dshState === "failed")) return failure(await localStatusText(root, status));
     if (status?.dshState === "ready" && status.connected) {
       console.log(text("CONNECTED"));
+      try {
+        const result = await configureAutostart({ ...setup, instanceId: desired.instanceId }, loginItem);
+        if (result) console.log(text(result));
+      } catch (error) {
+        // Pairing and the live workspace are independent of the optional login item.
+        console.error(errorText(error));
+      }
       return;
     }
     await sleep(350);

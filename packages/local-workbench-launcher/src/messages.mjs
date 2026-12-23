@@ -7,6 +7,13 @@ export function terminalLanguage(env = process.env) {
 
 // Each entry is a complete message. Device input never supplies interpolation options or text.
 export const messages = {
+  AUTOSTART_ASK: ["是否在登录电脑时启动此工作台？[Y/n] ", "Start this workspace when you sign in? [Y/n] "],
+  AUTOSTART_ON: ["已开启「登录时启动」，下次登录时生效。", "Start at sign-in is on. The workspace will start next time you sign in."],
+  AUTOSTART_OFF: ["已关闭「登录时启动」，下次登录时不会自动启动此工作台。", "Start at sign-in is off. The workspace will not start next time you sign in."],
+  AUTOSTART_BUSY: ["正在设置「登录时启动」，请等待操作完成。", "Another sign-in setting change is in progress. Wait for it to finish."],
+  AUTOSTART_READ: ["无法读取「登录时启动」的设置，未作更改。请检查系统权限和用户启动服务。", "Could not read Start at sign-in. Nothing changed. Check permissions and the user startup service."],
+  AUTOSTART_FAILED: ["未能设置「登录时启动」。请检查系统权限和用户启动服务，仍可手动启动。", "Could not configure Start at sign-in. Check permissions and the user startup service. You can still start manually."],
+  AUTOSTART_UNKNOWN: ["无法确认结果。请先检查系统登录启动项，避免重复切换。", "Could not confirm the result. Check the system login item before using the command again."],
   HANDOFF_TITLE: ["进入本地工作台", "Open local workspace"],
   HANDOFF_CONNECTING: ["正在连接工作台…", "Connecting to workspace…"],
   HANDOFF_REQUIRED: ["无法通过此链接登录。请在 Mothership 的「我的工作台」中点击「在本机打开」。", "You can’t sign in with this link. Go to My workspace in Mothership and select Open locally."],

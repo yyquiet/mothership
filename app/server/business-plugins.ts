@@ -190,6 +190,7 @@ export async function assembleBusiness(
                 },
               }
             : undefined,
+          launcherRelease: releases.launcher,
           runtimeRelease: releases.runtime,
           updateLocal: (request, binding, anchor) => workbench!.updateLocal(request, binding, anchor),
           connectLocal: (...args) => workbench!.connectLocal(...args),

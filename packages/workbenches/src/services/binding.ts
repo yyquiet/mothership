@@ -5,6 +5,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { BindingReceipt, LocalWorkbench, PairingIssuance, PairingPurpose, PairScope, TargetOS, WorkbenchPairing } from "../../contracts";
 import { repository, type Enrollment, type Owner, type PairingRow } from "../repositories/workbenches";
 import { operationRepository } from "../repositories/operations";
+import { launcherFeatures, type LauncherRelease } from "./releases";
 import type { createConnections } from "./connections";
 import { WorkbenchError, type LocalBinding } from "./types";
 
@@ -46,7 +47,7 @@ export const planLocalMemberWorkbenches: MemberLifecycle = async (tx, org, membe
 
 /** Holds membership locks ahead of enrollment locks, including before redeem or removal. */
 export function createBindingService(db: PostgresJsDatabase, identity: Identity, connections: ReturnType<typeof createConnections>,
-  onWorkspaceDeleted?: WorkspaceDeleted, runtimeEnabled = false) {
+  onWorkspaceDeleted?: WorkspaceDeleted, runtimeEnabled = false, launcherRelease?: LauncherRelease) {
   const repo = repository(db);
   async function member(actor: Actor, organizationId: string): Promise<Owner> {
     const current = await identity.membership(organizationId, actor.userId);
@@ -71,6 +72,7 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
       id: row.id, name: row.name, source: "local", targetOS: row.boundOS ?? row.targetOS, bindingGeneration: row.bindingGeneration,
       connectionState: pending ? "pending" : device ? "online" : "offline", dshState: state,
       lastSeenAt: row.lastSeenAt?.toISOString() ?? null, pairing: challenger ? pairingView(challenger) : null,
+      ...(!pending && launcherFeatures(launcherRelease, row.boundOS ?? row.targetOS, device?.launcherVersion)),
       ...(localOpenUnavailable && { localOpenUnavailable }),
       allowedActions: ["remove", pending ? "pair" : "rebind", ...(!pending && !device ? ["resume" as const] : []),
         ...(runtimeEnabled && device?.runtimeApi === 1 && device.runtimeSigned !== false ? ["update" as const] : []),

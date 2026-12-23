@@ -70,7 +70,7 @@ async function runtimeArchive(packageDir, sequence) {
   return bytes;
 }
 
-async function signRuntime(packageDir, artifacts, dshVersion, lockfile) {
+async function signRuntime(packageDir, artifacts, dshVersion) {
   const value = process.env.MOTHERSHIP_LOCAL_RUNTIME_SEQUENCE;
   if (signingKey === undefined && value === undefined) return;
   const sequence = Number(value);
@@ -85,7 +85,12 @@ async function signRuntime(packageDir, artifacts, dshVersion, lockfile) {
   const publicKey = createPublicKey(key);
   const bytes = await runtimeArchive(packageDir, sequence);
   const bootstrapApi = 1;
-  const baseSha256 = sha256(JSON.stringify({ bootstrapApi, nodeVersion, dshVersion, lockSha256: lockfile.sha256 }));
+  // Reproduce the original 1.0.0 base fingerprint across launcher-only releases.
+  // The published asset keeps its exact byte digest for download verification.
+  const lock = JSON.parse(await readFile(join(artifacts, "package-lock.json"), "utf8"));
+  lock.version = lock.packages[""].version = "1.0.0";
+  const lockSha256 = sha256(JSON.stringify(lock, null, 2) + "\n");
+  const baseSha256 = sha256(JSON.stringify({ bootstrapApi, nodeVersion, dshVersion, lockSha256 }));
   const release = { format: 1, bootstrapApi, dshVersion, sha256: sha256(bytes), bytes: bytes.length,
     baseSha256, keyId: fingerprint(publicKey), url: "/downloads/local-workbench/releases/" + releaseId + "/runtime.json.gz", sequence };
   release.signature = sign(null, signedFields(release), key).toString("base64url");
@@ -142,7 +147,7 @@ async function build() {
     const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
     const dshVersion = pkg.dependencies["@deepseek-ai/dsh"];
     const lockfile = await manifestEntry("package-lock.json");
-    const runtime = await signRuntime(packageDir, artifacts, dshVersion, lockfile);
+    const runtime = await signRuntime(packageDir, artifacts, dshVersion);
     await Promise.all([
       run("tar", ["-czf", join(artifacts, "launcher.tar.gz"), "-C", packageDir, "."], {
         env: { ...process.env, COPYFILE_DISABLE: "1", COPY_EXTENDED_ATTRIBUTES_DISABLE: "1" },
@@ -151,7 +156,7 @@ async function build() {
     ]);
     const [posix, windows] = await Promise.all(["launcher.tar.gz", "launcher.zip"].map(manifestEntry));
     const targets = nodeTargets.map(({ os, arch, node }) => ({ os, arch, node, launcher: os === "windows" ? windows : posix, lockfile }));
-    const release = { format: 1, releaseId, launcherVersion: pkg.version, dshVersion,
+    const release = { format: 1, releaseId, autostart: true, launcherVersion: pkg.version, dshVersion,
       pnpmVersion: pkg.dependencies.pnpm, nodeVersion, npmRegistry, targets, runtime };
     const [installer, shTemplate, psTemplate] = await Promise.all([
       readFile(join(root, "src/install/bootstrap-install.mjs"), "base64"),

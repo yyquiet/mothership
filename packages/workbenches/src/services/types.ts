@@ -28,6 +28,7 @@ export const workbenchErrorCodes = [
 export interface ActiveDevice extends LocalBinding {
   connectionId: string;
   dshState: DshState | "unknown";
+  launcherVersion?: string;
   runtimeApi?: 1;
   runtimeSigned?: boolean;
   /** Present after the fixed launcher negotiates direct access. Only a compatible live runtime supplies a port. */

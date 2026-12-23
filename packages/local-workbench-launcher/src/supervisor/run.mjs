@@ -15,7 +15,7 @@ const dshEntry = fileURLToPath(new URL("../../node_modules/@deepseek-ai/dsh/lib/
 const launcherPackage = fileURLToPath(new URL("../../package.json", import.meta.url));
 
 /** Runs one exclusive, detachable workbench supervisor and owns its cleanup. */
-export async function supervise(path, identity, root) {
+export async function supervise(path, identity, root, login = false) {
   const run = join(path, "run");
   const statusFile = join(run, "control.json");
   const credentialFile = join(run, "runtime.json");
@@ -106,7 +106,7 @@ export async function supervise(path, identity, root) {
         startup ??= dsh.start().catch(() => {});
       },
     });
-    control = runControl({ WebSocket, identity, call, dsh, launcherVersion: metadata.version,
+    control = runControl({ WebSocket, identity, call, login, dsh, launcherVersion: metadata.version,
       failed(error) {
         status.controlError = deviceDiagnostic(error) ?? { key: "CONTROL_RETRY" };
       },

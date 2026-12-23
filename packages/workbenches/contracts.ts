@@ -20,6 +20,7 @@ export type WorkbenchPairing = {
 export type LocalWorkbench = {
   id: string; name: string; source: "local"; targetOS: TargetOS; bindingGeneration: number;
   connectionState: "pending" | "offline" | "online"; dshState: DshState | "unknown";
+  canToggleAutostart?: true; launcherUpdateAvailable?: true;
   localOpenUnavailable?: "launcher" | "runtime" | "unavailable";
   lastSeenAt: string | null; pairing: WorkbenchPairing | null; allowedActions: WorkbenchAction[];
 };

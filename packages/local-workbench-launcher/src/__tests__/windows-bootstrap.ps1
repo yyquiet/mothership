@@ -44,7 +44,7 @@ function Set-Acl { throw "The bootstrap must not require SeSecurityPrivilege." }
 try {
   $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $before = $null
-  foreach ($action in @("status", "stop", "resume")) {
+  foreach ($action in @("status", "stop", "resume", "toggle-autostart")) {
     & $bootstrap -Action $action -Platform "http://localhost:5173" -Workbench "1d45cc50-4252-4f84-8b89-bdf9c7411ddb"
     $acl = Get-Acl -LiteralPath $root
     if (!$acl.AreAccessRulesProtected) { throw "Directory inherits access from its parent." }

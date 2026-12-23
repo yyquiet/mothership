@@ -3,7 +3,7 @@ import { readReleases, rootPath } from "../services/releases";
 
 /** Mounts only the published manifest and its named local artifacts, with no generic file server. */
 export async function releaseRoutes(configPath: string, platformOrigin: string) {
-  const { scripts, manifestText, etag, published, runtime } = await readReleases(configPath, platformOrigin);
+  const { scripts, manifestText, etag, published, launcher, runtime } = await readReleases(configPath, platformOrigin);
   const type = "Content-Type";
   const cache = "Cache-Control";
   const path = rootPath + "/v1";
@@ -28,5 +28,5 @@ export async function releaseRoutes(configPath: string, platformOrigin: string) 
       if (!match || start >= size || start > end) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
       return new Response(entry.file.slice(start, end + 1), { status: 206, headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}` } });
     });
-  return { plugin, runtime };
+  return { plugin, launcher, runtime };
 }

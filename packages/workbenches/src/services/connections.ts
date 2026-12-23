@@ -35,7 +35,7 @@ export function createConnections(verify: (device: ActiveDevice, at: Date, persi
       const current = entries.get(binding.workspaceId);
       if (current?.device.credentialEpoch === binding.credentialEpoch) remove(current, 1008, "revoked");
     },
-    async heartbeat(device: ActiveDevice, state: DshState, runtimeApi?: 1, runtimeSigned?: boolean, direct?: ActiveDevice["direct"]) {
+    async heartbeat(device: ActiveDevice, state: DshState, runtimeApi?: 1, runtimeSigned?: boolean, direct?: ActiveDevice["direct"], launcherVersion?: string) {
       const current = entries.get(device.workspaceId);
       if (current?.device !== device) return false;
       const at = new Date();
@@ -46,6 +46,7 @@ export function createConnections(verify: (device: ActiveDevice, at: Date, persi
       }
       if (entries.get(device.workspaceId) !== current) return false;
       device.dshState = state;
+      device.launcherVersion = launcherVersion;
       device.runtimeApi = runtimeApi;
       device.runtimeSigned = runtimeSigned;
       device.direct = direct;
