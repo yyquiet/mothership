@@ -576,10 +576,16 @@ test.skipIf(!url)("后台撤权立即拦截已取得的代理，保留其他方�
   expect(manual.status).toBe(409);
   expect((await manual.json()).error.code).toBe("SCHEDULER_DEPENDENCY_BLOCKED");
   await scheduler.tick(Date.parse(scheduled.next!));
+  // 概览先查运行记录再读活跃槽，槽位释放时这次查询可能仍返回运行中的旧快照。
+  const deadline = performance.now() + 3000;
   let finished = await task();
-  while (finished.active) finished = await task();
-  expect(finished.last).toMatchObject({ status: "skipped", reasonCode: "SCHEDULER_DEPENDENCY_BLOCKED" });
-  const blocked = finished.last!.id;
+  while (finished.active || !finished.last?.finishedAt || finished.last.scheduledAt !== scheduled.next) {
+    if (performance.now() >= deadline) throw new Error(`等待撤权任务 ${scheduled.next} 结束超时，最近状态为 ${finished.last?.status}`);
+    await Bun.sleep(10);
+    finished = await task();
+  }
+  expect(finished.last).toMatchObject({ trigger: "scheduled", status: "skipped", reasonCode: "SCHEDULER_DEPENDENCY_BLOCKED" });
+  const blocked = finished.last.id;
   const events = (await f.host.call(`${base}/${id}/events?action=denied`)).data.items;
   expect(events).toContainEqual(expect.objectContaining({ details: expect.objectContaining({ trace, code: "PERMISSION_DENIED" }) }));
   expect(events).toContainEqual(expect.objectContaining({ details: expect.objectContaining({ trace: blocked,
