@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: "1.4.3"
+  NODE_VERSION: "24.24.0"
+
+jobs:
+  checks:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: lint
+            directory: .
+            command: bun run lint
+          - check: typecheck
+            directory: .
+            command: bun run typecheck
+          - check: build-web
+            directory: .
+            command: bun run --cwd app build:web
+          - check: cluster
+            directory: packages/opensandbox-cluster
+            command: bun run precheck
+    defaults:
+      run:
+        working-directory: ${{ matrix.directory }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: ${{ matrix.command }}
+
+  test-shards:
+    name: test shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mothership
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: mothership_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mothership -d mothership_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MOTHERSHIP_TEST_DATABASE_URL: postgresql://mothership:ci@127.0.0.1:5432/mothership_test
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --cwd packages/opensandbox-cluster
+      - run: npm ci --workspaces=false --no-audit --no-fund
+        working-directory: packages/local-workbench-launcher
+      - run: bun run db:migrate
+        env:
+          DATABASE_URL: ${{ env.MOTHERSHIP_TEST_DATABASE_URL }}
+      - run: bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # Keep a single required check even when the number of shards changes.
+  test:
+    needs: test-shards
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all test shards to pass
+        run: test "${{ needs.test-shards.result }}" = success
