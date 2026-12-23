@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { checkFiles, sources } from "../install/runtime-format.mjs";
+import { checkFiles, sha256, sources } from "../install/runtime-format.mjs";
 
 const run = promisify(execFile);
 const builder = fileURLToPath(new URL("../install/build-release.mjs", import.meta.url));
@@ -76,6 +76,13 @@ test("published archives support authenticated upgrades, offline recovery, isola
     const first = await f.build("initial", 1);
     const again = await f.build("rebuild", 1);
     const initial = first.manifest.runtime;
+    // An existing signed 1.0.0 installation must accept a launcher-only version change.
+    const lock = JSON.parse(await readFile(join(first.assets, "package-lock.json"), "utf8"));
+    lock.version = lock.packages[""].version = "1.0.0";
+    const lockSha256 = sha256(JSON.stringify(lock, null, 2) + "\n");
+    const { nodeVersion, dshVersion } = first.manifest;
+    expect(initial.baseSha256).toBe(sha256(JSON.stringify({ bootstrapApi: 1, nodeVersion, dshVersion, lockSha256 })));
+    expect(first.manifest.targets[0].lockfile.sha256).toBe(sha256(await readFile(join(first.assets, "package-lock.json"))));
     expect(again.manifest.runtime.sha256).toBe(initial.sha256);
     const installed = join(f.root, "launcher");
     await mkdir(installed);

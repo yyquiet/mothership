@@ -98,6 +98,8 @@ test("CLI separates status and errors, accepts legacy status and never echoes in
       await expect("status", "NOT_INSTALLED");
       await expect("stop", "ALREADY_OFFLINE");
       await expect("resume", "BINDING", 1);
+      await expect("toggle-autostart", "BINDING", 1);
+      await expect("login", "BINDING", 1, ["--root", root, "--instance", randomUUID()]);
       await expect("supervise", "BINDING", 1);
       await expect(marker, "ACTION", 1);
       await expect("status", "ARGUMENTS", 1, ["--" + marker]);

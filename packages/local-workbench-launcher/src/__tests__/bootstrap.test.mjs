@@ -53,6 +53,9 @@ test("release CLI and both archives carry standalone launcher messages, never te
       assert.match(stdout, /src\/diagnostics\.mjs/);
       assert.doesNotMatch(stdout, /__tests__|build-release|signing\.pem/);
     }
+    const manifest = JSON.parse(await readFile(join(version, "release.json"), "utf8"));
+    assert.equal(manifest.autostart, true);
+    assert.equal(manifest.launcherVersion, JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8")).version);
     const sh = join(version, "bootstrap.sh");
     const ps = join(version, "bootstrap.ps1");
     const scripts = await Promise.all([sh, ps].map(path => readFile(path, "utf8")));
@@ -60,6 +63,7 @@ test("release CLI and both archives carry standalone launcher messages, never te
     const installer = (await readFile(new URL("../install/bootstrap-install.mjs", import.meta.url))).toString("base64");
     for (const script of scripts) {
       assert.ok(script.includes(installer));
+      assert.match(script, /toggle-autostart/);
       assert.doesNotMatch(script, /@(?:NODE_TARGETS|NODE_VERSION|INSTALLER_BASE64)@/);
     }
     await run("sh", ["-n", sh]);

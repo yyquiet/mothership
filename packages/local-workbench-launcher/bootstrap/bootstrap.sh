@@ -17,7 +17,7 @@ single_line() { case "$1" in *'
 '*) return 1 ;; esac; }
 uuid() { single_line "$1" && printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'; }
 action=${1:-}
-case "$action" in pair|resume|stop|status) shift ;; *) fail '启动器操作无效。' 'Invalid local workbench action.' ;; esac
+case "$action" in pair|resume|stop|status|toggle-autostart) shift ;; *) fail '启动器操作无效。' 'Invalid local workbench action.' ;; esac
 platform= workbench= pairing= code=
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || fail '缺少启动器参数。' 'Missing local workbench argument.'

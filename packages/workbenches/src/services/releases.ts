@@ -1,7 +1,8 @@
 import { isAbsolute, join } from "node:path";
 import { readdir, realpath } from "node:fs/promises";
 import { z } from "zod";
-import { targetOS } from "../../contracts";
+import { gt, valid } from "semver";
+import { targetOS, type TargetOS } from "../../contracts";
 
 export const rootPath = "/downloads/local-workbench";
 const fileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
@@ -16,11 +17,28 @@ const runtime = z.strictObject({
 /** Signed by the release builder. The launcher's pinned public key authenticates the complete descriptor. */
 export type LocalRuntimeRelease = z.infer<typeof runtime>;
 const release = z.object({
-  runtime: runtime.optional(),
+  runtime: runtime.optional(), autostart: z.boolean().optional(),
   format: z.literal(1), releaseId: z.string().regex(fileName), launcherVersion: z.string(), dshVersion: z.string(),
   nodeVersion: z.string(), pnpmVersion: z.string(), npmRegistry: z.string().url(),
   targets: z.array(z.object({ os: targetOS, arch: z.enum(["arm64", "x64"]), launcher: asset, node: asset, lockfile: asset })).min(1),
 });
+
+export interface LauncherRelease {
+  version: string;
+  systems: TargetOS[];
+  autostart: boolean;
+}
+
+/** Only compare known launcher versions. Runtime-only builds also rotate releaseId. */
+export function launcherFeatures(release: LauncherRelease | undefined, os: TargetOS, current?: string) {
+  if (!release?.systems.includes(os)) return {};
+  const installed = valid(current);
+  const published = valid(release.version);
+  return {
+    ...(release.autostart && { canToggleAutostart: true as const }),
+    ...(installed && published && gt(published, installed) && { launcherUpdateAvailable: true as const }),
+  };
+}
 
 /** Verify release metadata and build an allowlist of immutable local artifacts at startup. */
 export async function readReleases(configPath: string, platformOrigin: string) {
@@ -80,5 +98,7 @@ export async function readReleases(configPath: string, platformOrigin: string) {
     if (previous.info.releaseId !== entry.name) throw new Error("Release manifest ID does not match its directory");
     await addAssets(previous.info);
   }
-  return { manifestText, etag, scripts, published, runtime: info.runtime };
+  const launcher: LauncherRelease = { version: info.launcherVersion, systems: info.targets.map(target => target.os),
+    autostart: info.autostart === true };
+  return { manifestText, etag, scripts, published, launcher, runtime: info.runtime };
 }

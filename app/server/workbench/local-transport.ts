@@ -24,7 +24,7 @@ type Connections = {
   current(workspaceId: string): ActiveDevice | null;
   attach(binding: LocalBinding, peer: { send: Send; close(code: number, reason: string): void }): ActiveDevice;
   detach(device: ActiveDevice): void;
-  heartbeat(device: ActiveDevice, state: "starting" | "ready" | "failed", runtimeApi?: 1, runtimeSigned?: boolean, direct?: ActiveDevice["direct"]): Promise<boolean>;
+  heartbeat(device: ActiveDevice, state: "starting" | "ready" | "failed", runtimeApi?: 1, runtimeSigned?: boolean, direct?: ActiveDevice["direct"], launcherVersion?: string): Promise<boolean>;
 };
 type Acknowledgement = { operationId: string; result: "accepted" | "ready" | "failed"; diagnosticCode?: string };
 export type LocalDeviceTransportOptions = {
@@ -271,6 +271,7 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
             (input.dshState === "starting" || input.dshState === "ready" || input.dshState === "failed") &&
             typeof input.launcherVersion === "string" && typeof input.dshVersion === "string") {
           const dshState = input.dshState;
+          const launcherVersion = input.launcherVersion.length <= 256 ? input.launcherVersion : undefined;
           const port = input.directPort;
           if (port !== undefined && (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535)) {
             socket.close(1008);
@@ -278,7 +279,7 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
           }
           const direct = options.direct && input.directApi === 2 ? { port, unavailable: input.directUnavailable === true } : undefined;
           task = () => options.connections.heartbeat!(active, dshState, input.runtimeApi === 1 ? 1 : undefined,
-            input.runtimeSigned === undefined ? undefined : input.runtimeSigned === true, direct);
+            input.runtimeSigned === undefined ? undefined : input.runtimeSigned === true, direct, launcherVersion);
         } else if (input.type === "direct" && options.direct && typeof input.nonce === "string" && uuid.test(input.nonce) &&
             typeof input.token === "string" && /^[A-Za-z0-9_-]{32}$/.test(input.token) &&
             (input.action === "redeem" || input.action === "confirm" || input.action === "check" || input.action === "proxy")) {

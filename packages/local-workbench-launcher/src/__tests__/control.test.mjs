@@ -224,3 +224,17 @@ test("device responses require a trace and mutually exclusive data and error", a
     await expect(call("/control-tickets", {})).rejects.toMatchObject({ status: 409, code: undefined });
   }
 });
+
+test("automatic sign-in tolerates one expired challenge but exits after repeated invalid proofs", async () => {
+  const origin = "https://platform.example";
+  let attempts = 0;
+  const call = platformClient(origin, async () => {
+    attempts++;
+    return Response.json({ requestId: crypto.randomUUID(), error: { code: "INVALID_PROOF", message: "Invalid proof" } },
+      { status: 401 });
+  });
+  const signal = AbortSignal.timeout(5000);
+  await runControl({ identity: { platformOrigin: origin }, call, signal, login: true, changed: () => {} });
+  expect(signal.aborted).toBe(false);
+  expect(attempts).toBe(3);
+}, 6500);

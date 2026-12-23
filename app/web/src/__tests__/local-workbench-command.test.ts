@@ -41,3 +41,15 @@ test("an explicitly served HTTP console generates lifecycle commands for shell a
     }
   }
 });
+
+test("one sign-in command works for all systems without secrets or arbitrary actions", () => {
+  for (const os of ["windows", "macos", "linux"] as const) {
+    const input = { platform, workbench, os, action: "toggle-autostart" } as const;
+    const cmd = localWorkbenchCommand(input);
+    expect(cmd).toContain(os === "windows" ? "-Action toggle-autostart " : "-- toggle-autostart ");
+    expect(cmd).not.toMatch(/code|pairing/i);
+    expect(cmd).toContain(workbench);
+    expect(() => localWorkbenchCommand({ ...input, action: "invalid" as "resume" })).toThrow();
+    expect(() => localWorkbenchCommand({ ...input, os: "invalid" as "linux" })).toThrow();
+  }
+});

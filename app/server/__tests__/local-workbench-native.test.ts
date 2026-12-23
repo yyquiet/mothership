@@ -86,7 +86,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   const platform = `${scheme}://127.0.0.1:${address.port}`;
   const releases = mode === "unsigned" ? null : await releaseRoutes(join(directory, "next"), platform);
   const local = createWorkbenchesModule({ db: isolated.db, identity, platformOrigin: platform,
-    runtimeRelease: releases?.runtime,
+    launcherRelease: releases?.launcher, runtimeRelease: releases?.runtime,
     updateLocal: (request, binding, anchor) => gateway.updateLocal(request, binding, anchor),
     connectLocal: (...args) => gateway.connectLocal(...args),
     localHandoff: (...args) => gateway.localHandoff(...args),
@@ -142,7 +142,13 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       upstream.pipe(socket).pipe(upstream);
     });
   });
+  let droppedChallenges = 0;
   server.on("request", async (request, response) => {
+    if (droppedChallenges > 0 && request.url === "/api/v1/local-workbenches/challenges") {
+      droppedChallenges--;
+      response.destroy();
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
     const bytes = Buffer.concat(chunks);
@@ -252,6 +258,11 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   async function open() {
     const deadline = Date.now() + 20_000;
     while (local.connections.current(id!)?.dshState !== "ready" && Date.now() < deadline) await Bun.sleep(100);
+    expect(local.connections.current(id!)?.launcherVersion).toBe((await Bun.file(join(root, "package.json")).json()).version);
+    const listing = (await (await member(base, "GET")).json()).data;
+    const row = listing.find((entry: { id: string }) => entry.id === id);
+    expect(row.canToggleAutostart).toBe(releases ? true : undefined);
+    expect(row.launcherUpdateAvailable).toBeUndefined();
     const connected = await member(base + "/" + id + "/connect", "POST", {});
     if (!connected.ok) throw new Error(`Connect status ${connected.status}: ${await connected.text()}`);
     const { url: handoff, input } = await prepareHandoff(transport, (await connected.json()).data, platform);
@@ -335,6 +346,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       expect(await openDirect()).toBe(localPort);
       expect(grants).toBe(2);
     }
+    const loginInstance = local.connections.current(id)!.originId;
     await run("stop");
     for (let i = 0; i < 100 && local.connections.current(id); i++) await Bun.sleep(50);
     expect(local.connections.current(id)).toBeNull();
@@ -347,7 +359,21 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       await symlink(join(source, "node_modules"), join(latest, "node_modules"), "junction");
       launcher = join(latest, "src/cli.mjs");
     }
-    expect(await run("resume")).toContain(connected);
+    if (mode === "unsigned" && scheme === "http") {
+      // Execute exactly what a login item runs, without changing the test machine's system settings.
+      await expect(run("login", ["--root", data, "--instance", crypto.randomUUID()])).rejects.toThrow();
+      expect(local.connections.current(id)).toBeNull();
+      const args = ["--root", data, "--instance", loginInstance];
+      // Wi-Fi or VPN may take longer than the sign-in session to come online.
+      droppedChallenges = 2;
+      expect(await run("login", args)).toBe("");
+      await open();
+      expect(droppedChallenges).toBe(0);
+      const active = local.connections.current(id);
+      await run("login", args);
+      await Bun.sleep(300);
+      expect(local.connections.current(id)).toBe(active);
+    } else expect(await run("resume")).toContain(connected);
     expect(await open()).toBe(original);
     if (releases) expect((await diagnostic()).runningSha256).toBe(expected);
     await openDirect(true);

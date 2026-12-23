@@ -39,6 +39,8 @@ const item = (name, targetOS, state) => ({
 const offline = item("外出 Linux", "linux", "unknown");
 const ready = item("办公室 Mac", "macos", "ready");
 ready.allowedActions.push("openLocal");
+ready.canToggleAutostart = true;
+ready.launcherUpdateAvailable = true;
 const failing = item("待修复 Windows", "windows", "failed");
 const items = [ready, offline, failing];
 const cloud = { id: crypto.randomUUID(), memberId: accountId, state: "ready", operation: null, error: null,
@@ -155,6 +157,18 @@ try {
       Math.abs(first.getBoundingClientRect().bottom - second.getBoundingClientRect().bottom) < 1;
   })()`);
   assert.equal(pairedCards.stdout.trim(), "true");
+  async function checkLauncherAlignment() {
+    const offset = await browser("eval", `(() => {
+      const card = document.querySelector('.workbench-card[aria-label="办公室 Mac"]');
+      const button = card.querySelector('.workbench-card-feedback button.ant-btn-link');
+      const text = document.createRange();
+      text.selectNodeContents(button.querySelector('span'));
+      if (text.getBoundingClientRect().right > card.getBoundingClientRect().right) return "overflow";
+      return text.getBoundingClientRect().left - card.querySelector('.workbench-card-detail').getBoundingClientRect().left;
+    })()`);
+    assert.ok(Math.abs(Number(offset.stdout.trim())) < 1, "Launcher notice offset in px: " + offset.stdout.trim());
+  }
+  await checkLauncherAlignment();
   if (process.env.MOTHERSHIP_WORKBENCH_GRID_SCREENSHOT) {
     await browser("set", "media", "dark", "reduced-motion");
     await browser("eval", `(() => {
@@ -332,12 +346,47 @@ try {
   await drawerClosed();
   console.log("PASS removing a registration and rebinding target only the selected card");
 
+  await click("有新版启动器可用，查看更新步骤");
+  await wait("管理本地工作台");
+  await wait("在原电脑上先执行停止命令，再执行启动命令");
+  await browser("wait", 'textarea[aria-label="停止命令"]');
+  await click("登录时启动");
+  const login = (await browser("get", "value", 'textarea[aria-label="登录时启动命令"]')).stdout.trim();
+  assert(login.includes("sh -s -- toggle-autostart") && login.includes(ready.id));
+  await browser("wait", "--fn", `(() => {
+    const panel = document.querySelector('textarea[aria-label="登录时启动命令"]')?.closest(".ant-collapse-item");
+    return !!panel && !panel.getAnimations({ subtree: true }).length;
+  })()`);
+  await browser("eval", `Object.defineProperty(navigator, "clipboard", {
+    configurable: true, value: { writeText: async text => { window.copiedCommand = text; } }
+  }); true`);
+  await click("复制命令");
+  await wait("已复制");
+  assert.equal((await browser("eval", 'window.copiedCommand === document.querySelector(\'textarea[aria-label="登录时启动命令"]\').value')).stdout.trim(), "true");
+  await browser("eval", "delete window.copiedCommand; delete navigator.clipboard");
+  await switchLanguage("en-US");
+  await wait("Start at sign-in");
+  await wait("On the original computer, run the stop command and then the start command");
+  await browser("set", "viewport", "320", "640");
+  await checkLauncherAlignment();
+  assert.equal((await browser("get", "value", 'textarea[aria-label="Start at sign-in command"]')).stdout.trim(), login);
+  assert.equal((await browser("eval", "document.querySelector('.ms-work-drawer .ant-drawer-body').scrollWidth <= document.querySelector('.ms-work-drawer .ant-drawer-body').clientWidth")).stdout.trim(), "true");
+  await switchLanguage("zh-CN");
+  await click("返回工作台");
+  await drawerClosed();
+  await browser("set", "viewport", "1440", "900");
+  console.log("PASS launcher update opens existing commands, sign-in command survives language and viewport changes");
   await browser("set", "viewport", "390", "844");
   await browser("set", "media", "dark", "reduced-motion");
+  await checkLauncherAlignment();
   assert.equal((await browser("eval", "getComputedStyle(document.querySelector('.workbench-grid')).gridTemplateColumns.split(' ').length")).stdout.trim(), "1");
   await click("管理「办公室 Mac」");
   await wait("管理本地工作台");
   assert.equal((await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim(), "true");
+  await click("登录时启动");
+  await wait("已关闭时会开启");
+  assert.equal((await browser("get", "value", 'textarea[aria-label="登录时启动命令"]')).stdout.trim(), login);
+  await click("登录时启动");
   await click("卸载本地 DSH");
   await wait("~/Library/Application Support/Mothership/LocalWorkbenches");
   assert.equal((await browser("eval", "document.querySelector('.ms-work-drawer .ant-drawer-body').scrollWidth <= document.querySelector('.ms-work-drawer .ant-drawer-body').clientWidth")).stdout.trim(), "true");

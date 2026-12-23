@@ -19,7 +19,7 @@ export type { ActiveDevice, LocalBinding } from "./services/types";
 export function createWorkbenchesModule(deps: WorkbenchesDependencies) {
   const connections = createConnections(async (device, at, persist): Promise<boolean> =>
     await catalog.bindingCurrent(device) && (!persist || await repository(deps.db).touch(device, at)));
-  const binding = createBindingService(deps.db, deps.identity, connections, deps.onWorkspaceDeleted, !!deps.runtimeRelease && !!deps.updateLocal);
+  const binding = createBindingService(deps.db, deps.identity, connections, deps.onWorkspaceDeleted, !!deps.runtimeRelease && !!deps.updateLocal, deps.launcherRelease);
   const catalog = createCatalog(deps, binding, connections);
   const auth = createDeviceAuth(deps.db, deps.platformOrigin, binding);
   const operations = createOperations(deps.db, binding, connections);
