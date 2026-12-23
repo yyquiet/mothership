@@ -127,7 +127,7 @@ if (await storage.exists("index/v1/data.bin")) await storage.delete("index/v1/da
 ```ts
 const ticket = z.strictObject({ url: z.string(), size: z.int(), expiresAt: z.int() });
 const upload = { key: "upload", method: "POST", feature: "files", storage: "docs", transfers: true,
-  requires: ["extension.manage"], input: z.strictObject({ size: z.int().positive() }), output: ticket };
+  requires: ["extension.manage"], input: z.strictObject({ size: z.int().min(1) }), output: ticket };
 // 服务端 handlers.upload：先检查业务条件，由扩展选择路径。
 async function prepare({ storage, input }) {
   return storage.createUploadTicket("releases/tool.zip", input.size);

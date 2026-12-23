@@ -749,18 +749,25 @@ export function createRuntime(deps: Dependencies) {
       const { subject, transfer } = ticket;
       if (subject.kind !== "operation" || !executable(row, item) || !deps.objectStore) throw invalidTicket();
       const op = item.manifest.operations.find(o => o.key === subject.key && o.transfers);
+      if (!op) throw invalidTicket();
       const { userId, member } = subject;
-      const authorize = async (current: ExtensionActor) => {
-        if (!op || current.userId !== userId || !permitted(current, op) || (member &&
+      const checkPrincipal = (current: ExtensionActor) => {
+        if (current.userId !== userId || !permitted(current, op) || (member &&
           (current.member?.id !== member.id || current.member.organizationId !== member.organizationId || current.member.generation !== member.generation)))
           throw invalidTicket();
+      };
+      // 先拒绝冒用票据的请求，避免以签发者身份触发依赖检查和审计。
+      checkPrincipal(actor);
+      const authorize = async () => {
         await admit(item, op.feature, userId, requestIdFor(request), "operations." + op.key, { background: false }, request.signal);
         if (!await repo.active(id, item.generation)) throw invalidTicket();
+        // 依赖检查可能等待模型授权或预算查询，开始传输和最终交付都不能复用等待前的权限。
+        checkPrincipal(await principal());
       };
-      await authorize(actor);
+      await authorize();
       if (transfer.method === "PUT") tickets.consume(token, ticket);
       return transferFile(deps.objectStore, repo.files, row, transfer, request, async () => {
-        await authorize(await principal());
+        await authorize();
         if (transfer.method === "GET") tickets.resolve(token, request.method, id, item.generation);
       });
     },

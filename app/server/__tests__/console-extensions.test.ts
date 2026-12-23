@@ -84,8 +84,8 @@ async function packageHost(services: BuiltinServices[] = []) {
     } : null,
   };
   const deps = { db: isolated.db, secret: crypto.randomUUID(), identity, origin, objectStore };
-  async function boot(safe = false) {
-    const ext = createConsoleExtensions({ ...deps, services, safe });
+  async function boot(safe = false, models?: Parameters<typeof createConsoleExtensions>[0]["models"]) {
+    const ext = createConsoleExtensions({ ...deps, services, safe, models });
     try { await ext.start(); } catch (error) {
       await ext.close();
       throw error;
@@ -1525,12 +1525,13 @@ function transferStore() {
   });
 }
 
-async function transferHost(f: Awaited<ReturnType<typeof packageHost>>) {
+async function transferHost(f: Awaited<ReturnType<typeof packageHost>>, models?: Parameters<typeof createConsoleExtensions>[0]["models"]) {
   const ticket = z.strictObject({ url: z.string(), size: z.int(), expiresAt: z.int() });
   const files = { storage: "docs", feature: "view", transfers: true as const, output: ticket };
   const result = await f.upload(pack({ key: "archives", name: "下载", version: "1.0.0", host: "^2.1",
-    capabilities: { storage: { docs: { permissions: ["read", "write", "delete"], purpose: "归档" } } },
-    features: { view: { name: "查看", requires: ["storage.docs"] } }, contributes: {
+    capabilities: { storage: { docs: { permissions: ["read", "write", "delete"], purpose: "归档" } },
+      ...(models && { models: { chat: { name: "对话", purpose: "提取摘要", type: "chat" as const, stream: false } } }) },
+    features: { view: { name: "查看", requires: models ? ["storage.docs", "models.chat"] : ["storage.docs"] } }, contributes: {
       operations: [
         { ...files, key: "upload", method: "POST", requires: ["extension.manage"], input: z.strictObject({ size: z.int() }) },
         { ...files, key: "download", method: "GET", access: "organizationAdmin" },
@@ -1555,7 +1556,7 @@ async function transferHost(f: Awaited<ReturnType<typeof packageHost>>) {
     }}}}`));
   expect(result.status, result.text).toBe(200);
   await f.host.close();
-  f.host = await f.boot();
+  f.host = await f.boot(false, models);
   const [type] = await f.host.registry();
   Object.assign(f.objectStore, transferStore());
   const path = `/api/v1/extensions/${type.installationId}/operations/`;
@@ -1623,6 +1624,55 @@ test.skipIf(!url)("文件票据：200 MiB 流式往返、拒绝重放和撤权�
   expect((await download(link)).status).toBe(403);
   expect((await get("legacy")).data.value).toBe("new");
 }, 30_000);
+
+test.skipIf(!url)("文件票据：初次或最终模型准入期间撤权，不能开始传输、发布文件或交付内容", async () => {
+  await using f = await packageHost();
+  const { db } = f;
+  const { identity } = await enterpriseFixture(db);
+  const models = createModelsModule({ db, identity, access: async () => null, gateway: null,
+    management: { secret: crypto.randomUUID(), directory: identity.directory, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
+      runtimeReference: () => null, runtimeScope: async () => null } });
+  // 等指定的准入查询开始再撤权，不依赖请求延迟或定时器。
+  let remaining = 0;
+  const { upload, put, get, download } = await transferHost(f, { ...models.extensions,
+    async issues(_, preview) {
+      if (!preview && remaining > 0 && --remaining === 0) {
+        delete f.permissions["extension.manage"];
+        f.session.teamAdmin = false;
+      }
+      return [];
+    },
+  });
+  const restore = () => {
+    f.permissions["extension.manage"] = "all";
+    f.session.teamAdmin = true;
+  };
+  const initial = (await upload(3)).data.url;
+  remaining = 1;
+  expect((await put(initial, "bad")).status).toBe(403);
+  restore();
+  // 初次准入被拒绝时还未领取一次性票据。
+  expect((await put(initial, "old")).status).toBe(200);
+  const next = (await upload(3)).data.url;
+  remaining = 2;
+  expect((await put(next, "new")).status).toBe(403);
+  restore();
+  expect((await get("legacy")).data.value).toBe("old");
+
+  const link = (await get("download")).data.url;
+  const read = f.objectStore.read;
+  let reads = 0;
+  f.objectStore.read = (...args) => { reads++; return read(...args); };
+  remaining = 1;
+  expect((await download(link)).status).toBe(403);
+  expect(reads).toBe(0);
+  restore();
+  remaining = 2;
+  expect((await download(link)).status).toBe(403);
+  expect(reads).toBe(1);
+  restore();
+  expect(await (await download(link)).text()).toBe("old");
+});
 
 test.skipIf(!url)("文件票据：先提交者生效，迟到上传不覆盖新文件、不复活已删除文件并清理临时对象", async () => {
   await using f = await packageHost();
