@@ -13,6 +13,8 @@ concurrency:
 env:
   BUN_VERSION: "1.4.3"
   NODE_VERSION: "24.24.0"
+  # Include Bun tests run indirectly by typecheck and the Cluster precheck.
+  BUN_OPTIONS: "--timeout=30000"
 
 jobs:
   checks:

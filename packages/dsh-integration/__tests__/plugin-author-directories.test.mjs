@@ -100,7 +100,7 @@ test("moving a native link cannot redirect a previously selected directory to an
     await readyProject(local, "@team/renamed", "renamed A");
     expect((await pack.preview(id)).packageName).toBe("@team/renamed");
     expect((await pack.provenance([{ projectId: id, packageName: "@team/renamed" }]))[0]).toMatchObject({ packageName: "@team/renamed", git: "not-repository" });
-  }), 30_000);
+  }));
 
 
 test("source provenance is read separately from distribution and missing Git never requires packaging", () =>

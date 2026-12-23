@@ -125,7 +125,7 @@ test("only selected business bundles in native order, with immutable checked byt
     expect(builds).toBe(1);
     expect(delivered).toBe(second.input.plugins[0].sha256);
     await host.dispose();
-  }), 30_000);
+  }));
 
 async function withPreview(request, exercise) {
   await fixture(async ({ sources, scratch }) => {
