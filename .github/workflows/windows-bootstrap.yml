@@ -10,6 +10,7 @@ on:
       - packages/local-workbench-launcher/src/__tests__/autostart.test.mjs
       - packages/local-workbench-launcher/src/__tests__/login-items.test.mjs
       - packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
+      - packages/local-workbench-launcher/src/__tests__/windows-login-items.mjs
       - packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs
       - packages/local-workbench-launcher/src/__tests__/credential.test.mjs
       - packages/local-workbench-launcher/src/supervisor/credential.mjs
@@ -54,3 +55,5 @@ jobs:
           node --test src/__tests__/autostart.test.mjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node --test --test-name-pattern="Windows|win32" src/__tests__/login-items.test.mjs
+      - name: Windows Task Scheduler round trip
+        run: node packages/local-workbench-launcher/src/__tests__/windows-login-items.mjs

@@ -111,6 +111,14 @@ const scheduler = String.raw`
 $ErrorActionPreference = 'Stop'
 $user = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $user.User.Value
+# Task Scheduler may return a bare account name even when registered by SID.
+# Resolve each field independently. Never trust a short name by string alone.
+function Test-CurrentUser([string]$account) {
+  if ($account -eq $sid) { return $true }
+  if ([string]::IsNullOrWhiteSpace($account)) { return $false }
+  $resolved = [Security.Principal.NTAccount]::new($account).Translate([Security.Principal.SecurityIdentifier])
+  return $resolved.Value -eq $sid
+}
 $name = "$env:MS_LOGIN_NAME-$sid"
 $service = New-Object -ComObject Schedule.Service
 $service.Connect()
@@ -120,9 +128,9 @@ try { $task = $folder.GetTask($name) }
 catch { if ($_.Exception.GetBaseException().HResult -ne -2147024894) { throw } }
 if ($task) {
   $old = $task.Definition
-  if ($old.RegistrationInfo.Description -ne $name -or $old.Principal.UserId -notin @($sid,$user.Name) -or
+  if ($old.RegistrationInfo.Description -ne $name -or !(Test-CurrentUser $old.Principal.UserId) -or
       $old.Triggers.Count -ne 1 -or $old.Triggers.Item(1).Type -ne 9 -or
-      $old.Triggers.Item(1).UserId -notin @($sid,$user.Name)) { throw 'ownership' }
+      !(Test-CurrentUser $old.Triggers.Item(1).UserId)) { throw 'ownership' }
 }
 if ($env:MS_LOGIN_ACTION -eq 'read') {
   if ($task -and $task.Enabled -and $old.Triggers.Item(1).Enabled) { 'enabled' } else { 'disabled' }

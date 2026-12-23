@@ -57,4 +57,4 @@ node --test src/__tests__/autostart.test.mjs src/__tests__/login-items.test.mjs 
 bun test src/__tests__
 ```
 
-在 Windows 上分别用 Windows PowerShell 5.1 和 PowerShell 7 运行 `./src/__tests__/windows-bootstrap.ps1`，再用清单指定的 Node 运行 `node src/__tests__/windows-runtime.mjs`。发布前用隔离目录和测试平台核对三端实际引导命令、中英文输出、退出码、制品校验与自检。模拟设备及原生进程的结果仅覆盖协议和本机行为，真实平台接入需单独验收。
+在 Windows 上分别用 Windows PowerShell 5.1 和 PowerShell 7 运行 `./src/__tests__/windows-bootstrap.ps1`，再用清单指定的 Node 运行 `node src/__tests__/windows-runtime.mjs` 和 `node src/__tests__/windows-login-items.mjs`。后者会为当前用户创建随机命名的临时计划任务，校验读取、刷新和删除，任务仅指向空脚本。发布前用隔离目录和测试平台核对三端实际引导命令、中英文输出、退出码、制品校验与自检。Windows 中文终端还应核对首次提问及回答后的提示均可正常阅读。
