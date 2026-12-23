@@ -30,6 +30,7 @@ export type ToolSandboxRuntime = {
 };
 
 const segment = (value: string) => {
+  // oxlint-disable-next-line no-control-regex -- 资源路径段不允许 C0 控制字符。
   if (!value || [".", ".."].includes(value) || /[/\\\x00-\x1f]/.test(value)) throw new ClusterError(true, 400);
   return encodeURIComponent(value);
 };

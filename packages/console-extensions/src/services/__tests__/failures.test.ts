@@ -243,7 +243,7 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
   }
   row.desired = store("2.0.0", "process.exit(7)");
   row.running = store("1.0.0", "return {}");
-  let target: ExtensionWorker | undefined;
+  let exitTarget: (() => Promise<void>) | undefined;
   const exit = async (worker: ExtensionWorker) => {
     await expect(worker.channel.request({ kind: "operation", key: "read", input: {}, actor: { userId: actor.userId },
       requestId: crypto.randomUUID(), stream: false }, AbortSignal.timeout(2000))).rejects.toMatchObject({ code: "EXTENSION_WORKER_UNAVAILABLE" });
@@ -251,15 +251,15 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
   const start = ExtensionWorker.prototype.start;
   const launch = spyOn(ExtensionWorker.prototype, "start").mockImplementation(async function (this: ExtensionWorker) {
     await start.call(this);
-    if (target) return;
-    target = this;
-    if (phase === "握手后") await exit(this);
+    if (exitTarget) return;
+    exitTarget = () => exit(this);
+    if (phase === "握手后") await exitTarget();
   });
   const committed: string[] = [];
   const attempted: string[] = [];
   host.repo.publish = async (_, active, failures, _blocked, binding) => {
     attempted.push(...active.map(item => item.digest));
-    if (active[0]?.digest === row.desired && phase === "发布事务中") await exit(target!);
+    if (active[0]?.digest === row.desired && phase === "发布事务中") await exitTarget!();
     binding!.assertReady();
     expect(failures.get(row.id)?.code).toBe("EXTENSION_ACTIVATION_FAILED");
     committed.push(...active.map(item => item.digest));

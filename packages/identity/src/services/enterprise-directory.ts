@@ -7,6 +7,7 @@ import { activeDirectoryMembers, storeEnterpriseSnapshot } from "../repositories
 import { IdentityError, type Actor } from "../types";
 
 const relationLimit = 100_000;
+// oxlint-disable-next-line no-control-regex -- 外部目录标识不允许 C0 控制字符。
 const stableId = z.string().min(1).max(160).refine(value => value === value.trim() && !/[\u0000-\u001f]/.test(value));
 const ids = z.array(stableId).max(10000);
 const schema = z.strictObject({

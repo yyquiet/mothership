@@ -7,7 +7,6 @@ import { Elysia, t } from "elysia";
 import { dshAppExportMethod, dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, isWorkbenchApiPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
 import type { DshViewerContext } from "@mothership/dsh-integration";
 import { IdentityError, type Actor, type createIdentityModule, type WorkbenchLoginAnchor } from "@mothership/identity";
-import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
 import { pluginBinding, readPluginEnvelope } from "./plugin-author";

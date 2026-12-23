@@ -18,10 +18,12 @@ function parseMetadata(data) {
 
 /** Confines the data protocol to relative user-facing paths on the supervised DSH. */
 export function localTarget(origin, path) {
+  // oxlint-disable-next-line no-control-regex -- 在 URL 解析器规范化前拒绝控制字符。
   if (typeof path !== "string" || !/^\/(?!\/)/.test(path) || /[\\#\s\u0000-\u001f\u007f]/u.test(path))
     throw new Error("Invalid native route.");
   const url = new URL(path, origin);
   const pathname = decodeURIComponent(url.pathname);
+  // oxlint-disable-next-line no-control-regex -- 再次检查百分号解码后的路径。
   if (url.origin !== origin || /%(?:25)*(?:2f|5c)/i.test(url.pathname) || /[\\\u0000-\u001f\u007f]/u.test(pathname) || url.searchParams.has("token") ||
     /^\/(?:__mothership|_mothership|_handoff|api\/v1\/workbench)(?:\/|$)/i.test(pathname))
     throw new Error("Reserved native route.");

@@ -3,6 +3,7 @@ import type { ResourceDependencyImpact, ResourceReference, ResourceImpactProposa
 import { z } from "zod";
 import type { ResourceDeclaration, ResourceNavigation } from "../contracts";
 
+// oxlint-disable-next-line no-control-regex -- 资源文本不允许 C0 控制字符。
 const text = (length: number) => z.string().trim().min(1).max(length).regex(/^[^\u0000-\u001f]+$/);
 const identifier = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/).refine(key => !Object.hasOwn(Object.prototype, key) && key !== "prototype");
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);

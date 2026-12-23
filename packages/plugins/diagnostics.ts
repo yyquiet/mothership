@@ -166,6 +166,7 @@ export type CompositionIssue = {
   relatedProjects?: string[];
 };
 
+// oxlint-disable-next-line no-control-regex -- 项目标识中的路径段不允许控制字符。
 const validCompositionProjectId = (value: unknown): value is string => typeof value === "string" && value.length <= 300 && (value === "workspace" || /^workspace\/[^.\\/:\x00-\x1f\x7f][^\\/:\x00-\x1f\x7f]*$/.test(value) || (value.startsWith("installed/") && validName(value.slice(10))));
 const validName = (value: unknown): value is string => typeof value === "string" && value.length <= 214 && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(value);
 const validVersion = (value: unknown): value is string => typeof value === "string" && value.length <= 256 && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(value);

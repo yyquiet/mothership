@@ -92,6 +92,7 @@ export async function localStatusText(root, status, lang) {
   const summary = statusText(status, lang);
   const name = status.startupLog;
   if (status.revoked || status.stopping || status.dshState !== "failed" ||
+      // oxlint-disable-next-line no-control-regex -- 防止本地路径把换行等控制字符写入报告。
       typeof name !== "string" || !filename.test(name) || /[\x00-\x1f\x7f]/.test(root)) return summary;
   const path = join(root, "Logs", name);
   if (!(await lstat(path).catch(() => null))?.isFile()) return summary;

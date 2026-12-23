@@ -47,7 +47,7 @@ export const manifestSchema = z.strictObject({
   schedules: z.array(z.strictObject({
     key, title: label, feature, storage: key.optional(), enabled: z.boolean().optional(), timeoutSeconds: z.int().min(1).max(3600).optional(),
     cron: z.string().trim().max(128).refine(pattern => {
-      if (!/^[\d*/, \-]+$/.test(pattern)) return false;
+      if (!/^[\d*/, -]+$/.test(pattern)) return false;
       try { return !!new Cron(pattern, { mode: "5-part", timezone: "Asia/Shanghai", domAndDow: false }).nextRun(); }
       catch { return false; }
     }, "需要有效的五段数字 Cron"),

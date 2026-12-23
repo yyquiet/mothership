@@ -30,7 +30,7 @@ export const serviceParams = {
   contract: { maxLength: 128, pattern: /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/ },
   services: { maxLength: 4096, pattern: new RegExp(`${serviceList.source}|${serviceCycle.source}`) },
   method: { maxLength: 64, pattern: /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/ },
-  declared: { maxLength: 128, pattern: /^[a-zA-Z0-9.~^<>=*| +\-]+$/ },
+  declared: { maxLength: 128, pattern: /^[a-zA-Z0-9.~^<>=*| +-]+$/ },
   current: { maxLength: 64, pattern: /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/ },
 };
 const extensionVersion = /^[\d.v~^<>=*| xX-]{1,128}$/;

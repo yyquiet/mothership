@@ -271,7 +271,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     try {
       const nativeSources = new Set((await manager.listBundles()).map((pkg) => pkg.source));
       const referenced = new Set((await ledger.list()).flatMap(archives).map((bundle) => bundle.archiveId));
-      for (const id of [...row.discard]) {
+      for (const id of row.discard) {
         if (referenced.has(id) || nativeSources.has("file:" + ledger.source(id))) continue;
         await ledger.discard(id);
         row.discard = row.discard.filter((pending) => pending !== id);
