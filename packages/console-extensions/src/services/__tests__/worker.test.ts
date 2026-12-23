@@ -208,6 +208,20 @@ test("安装间并发额度独立，满载时拒绝新调用，完成后归还�
   } finally { gate.resolve(); await Promise.all([one.close(), two.close()]); }
 });
 
+test("资源文件代理拒绝伪造路径、通用空间、写入、删除和上传凭证请求", async () => {
+  const caps = new Capabilities({ authorize: async () => {}, resourceFile: {
+    read: async () => "approved", readBytes: async () => null, stat: async () => ({ size: 8 }),
+    createDownloadTicket: async () => ({ url: "/file", size: 8, expiresAt: 1000 }),
+  } }, signal());
+  expect(await caps.handle("read", [])).toBe("approved");
+  for (const method of ["read", "readBytes", "stat", "download", "delete", "exists", "list"])
+    await expect(caps.handle(method, ["other"])).rejects.toMatchObject({ status: 403 });
+  await expect(caps.handle("write", ["other", "data"])).rejects.toMatchObject({ status: 403 });
+  await expect(caps.handle("upload", ["other", 4])).rejects.toMatchObject({ status: 403 });
+  const legacy = new Capabilities({ authorize: async () => {} }, signal());
+  await expect(legacy.handle("download", [])).rejects.toMatchObject({ status: 403 });
+});
+
 test("仅声明普通聊天时 Worker 不暴露流式方法，直接请求也被宿主拒绝", async () => {
   const instance = worker(`export function activate(){return {handlers:{run:({models}) => typeof models.stream}}}`);
   const bind = () => ({ ...access(), models: { async chat() { return { content: "普通回答" }; } } });

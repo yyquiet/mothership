@@ -18,6 +18,7 @@ export const resourceDeclarationSchema = z.strictObject({
   pageKey: key.optional(),
   title: text(120),
   protocol: z.int().positive(),
+  storage: z.strictObject({ space: key, pathField: identifier }).optional(),
   fields, inputs: fields,
   tool: identifier,
   description: text(600),
@@ -30,10 +31,13 @@ export type ResourceRegistration = ResourceDeclaration & ResourceNavigation & {
   generation: string;
   /** 仅执行解析可返回失联的注册项。发布鉴权通过后记录拒绝，不派发处理器。 */
   recordUnavailable?(actorId: string, requestId: string): Promise<void>;
+  /** 只由受管 MCP 入口调用。绑定指纹由宿主生成，绝不传给 Worker。 */
+  download?(ticket: string, binding: string, request: Request, authorize: () => Promise<void>): Promise<Response>;
   run(args: {
     definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal;
     /** 仅宿主记录拒绝事件使用，不作为执行授权或 Worker 入参。 */
     actorId: string; requestId: string;
+    workspace?: { binding: string; versionId: string };
     /** 宿主完成异步准备后、发送给资源处理器之前调用。不得向 Worker 暴露此回调。 */
     authorize(): Promise<void>;
   }): string | Promise<string>;
@@ -49,6 +53,8 @@ export type ResourceRegistry = (connection?: Connection, actor?: Actor, mode?: "
 export type ExtensionResourceDependencies = SystemPublicationDependencies & {
   registry: ResourceRegistry;
   access: ResourceAccess;
+  /** 经运行凭据解析的云端实例或本地绑定与凭据代次，没有此信息不能授予文件能力。 */
+  runtimeReference?(request: Request): string | null | undefined;
   dependencyReferences?(actor: Actor, versionIds: readonly string[], connection?: Connection): Promise<ResourceReference[]>;
   dependencyImpact?(actor: Actor, kind: "extensionResource", versionIds: readonly string[], proposal: ResourceImpactProposal): Promise<ResourceDependencyImpact[]>;
   authorizeAgent(scope: ResourceScope, agentVersionId: string, versionId: string): Promise<boolean>;

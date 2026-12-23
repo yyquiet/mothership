@@ -9,7 +9,7 @@ export type { ResourceDeclaration, ResourceProtocol, ResourceType, ResourceDraft
 /** Registers shared publication routes and exposes only scoped readers and direct execution to other modules. */
 export function createExtensionResourcesModule(deps: ExtensionResourceDependencies) {
   const service = createResourceService(deps);
-  const plugin = createResourceRoutes(deps, service, createResourceRuntime(deps.access, service));
+  const plugin = createResourceRoutes(deps, service, createResourceRuntime(deps.access, service, deps.runtimeReference));
   const { current, visible, currentVersion, publishedVersion, store: { list } } = service;
   return { plugin, current, visible, currentVersion, publishedVersion, list, run: service.run, impact: service.impact, protocols: service.protocols };
 }

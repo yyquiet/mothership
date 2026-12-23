@@ -55,6 +55,11 @@ class Execution {
       read: path => request("read", path), readBytes: path => request("readBytes", path),
       exists: path => request("exists", path), list: (dir = "") => request("list", dir),
       write: (path, data) => request("write", path, data), delete: path => request("delete", path),
+      ...(message.transfers && {
+        stat: path => request("stat", path),
+        createUploadTicket: (path, size) => request("upload", path, size),
+        createDownloadTicket: path => request("download", path),
+      }),
     } : undefined;
     const chat: Invocation["models"] = models ? {
       chat: input => request("chat", input),
@@ -83,7 +88,12 @@ class Execution {
         const value = await api.services![call.key][call.method]({ input: call.input, signal, services, actor: Object.freeze(call.actor) });
         send({ type: "result", id, value });
       } else if (call.kind === "resource") {
-        const value = await api.resources![call.key]({ definition: call.definition, input: call.input, signal });
+        const value = await api.resources![call.key]({ definition: call.definition, input: call.input, signal,
+          ...(message.resourceFile && { storage: {
+            read: () => request("read"), readBytes: () => request("readBytes"),
+            stat: () => request("stat"), createDownloadTicket: () => request("download"),
+          } }),
+        });
         send({ type: "result", id, value });
       } else if (call.kind === "schedule") {
         await api.schedules![call.key]({ ...capabilities, ...call.task, installationId, scheduleKey: call.key, config: { read } });

@@ -247,6 +247,23 @@ test("流式操作和模型限 POST，文件授权校验到空间", () => {
   expect(() => pack({ ...base, capabilities: { storage }, contributes: { operations: [op] } }, server)).toThrow("ask.storage");
 });
 
+test("2.0 锁版包不获传输权限，资源必须绑定可读空间和发布字段", () => {
+  const old = unpack(pack({ ...ask, host: "2.0.0" }, server));
+  expect(old.manifest.operations[0].transfers).toBeUndefined();
+  const operation = { ...ask.contributes.operations[0], transfers: true as const };
+  expect(() => pack({ ...base, contributes: { operations: [operation] } }, server)).toThrow("ask.storage");
+  const resource = { key: "item", feature: "view", title: "下载", protocol: 1, fields: { path: "文件" }, inputs: { query: "关键词" },
+    tool: "download", description: "获取文件", storage: { space: "docs", pathField: "path" } };
+  const bundle = { ...base, host: "^2.1", capabilities: { storage }, features: { view: { name: "查看", requires: ["storage.docs"] } },
+    contributes: { resources: [resource] } };
+  expect(unpack(pack(bundle, server)).manifest.resources[0].storage).toEqual(resource.storage);
+  expect(() => pack({ ...bundle, host: "2.0.0" }, server)).toThrow("host");
+  expect(() => pack({ ...bundle, features: { view: { name: "查看" } } }, server)).toThrow("item.storage");
+  expect(() => pack({ ...bundle, capabilities: { storage: { docs: { purpose: "写入", permissions: ["write"] } } } }, server)).toThrow("item.storage");
+  for (const binding of [{ space: "other", pathField: "path" }, { space: "docs", pathField: "query" }])
+    expect(() => pack({ ...bundle, contributes: { resources: [{ ...resource, storage: binding }] } }, server)).toThrow("item.storage");
+});
+
 test("旧文件操作需把空间关联到入口功能后再打包", () => {
   const view = { key: "view", method: "GET" as const, storage: "docs", output: z.strictObject({}) };
   const legacy = { ...base, capabilities: { storage }, contributes: { operations: [view] } };

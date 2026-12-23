@@ -12,7 +12,7 @@ import { slotDefinitions } from "../../contracts";
 import type { Row, installations } from "../repositories/installations";
 import { ExtensionError, type ExtensionActor, type Dependencies } from "../types";
 import { streamOperation } from "./stream";
-import { storageFor } from "./storage";
+import { storageFor, type IssueTicket } from "./storage";
 import { configuration, type Owner } from "../configuration";
 
 type Entry = { access?: Manifest["pages"][number]["access"]; requires: string[]; method?: string; at?: Manifest["slots"][number]["at"] };
@@ -112,6 +112,7 @@ export async function invoke(
   services?: ServiceScope,
   check?: (feature: string | undefined, signal: AbortSignal) => Promise<ReadonlySet<string>>,
   denied?: (code: string) => Promise<void>,
+  issue?: IssueTicket,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
   if (!op || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
@@ -177,7 +178,7 @@ export async function invoke(
     // SSE 不开放服务代理。不给 IPC 注册回调，即使伪造方法名也不能跨插件取数。
     rpc: trackStream ? undefined : services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, delivery,
       refresh: serviceActor }, capabilities),
-    storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage),
+    storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage, op.transfers ? issue : undefined),
     models: modelAccess(chat, manifest, row, active, retain, capabilities),
     secrets: { get: async name => (await config()).get(name) },
     config: {

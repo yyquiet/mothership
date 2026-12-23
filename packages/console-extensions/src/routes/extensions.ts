@@ -33,6 +33,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
   }
   const { manage } = runtime;
   const path = "/api/v1/extensions/:id/operations/:operation";
+  const file = "/api/v1/extensions/:id/files/:ticket";
   const configPath = "/api/v1/extensions/:id/configurations/:scope";
   async function configuration(request: Request, id: string, scope: string) {
     const user = await principal(request);
@@ -171,6 +172,9 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     .get("/api/v1/extensions/:id/assets/:digest", async ({ request, params }) =>
       runtime.asset(await principal(request), params.id, params.digest),
     )
+    .get(file, ({ request, params }) => runtime.transfer(() => principal(request), request, params.id, params.ticket))
+    .put(file, ({ request, params }) => manage.write(() => runtime.transfer(() => principal(request), request, params.id, params.ticket)),
+      { parse: "none" })
     .get(path, async ({ request, params }) => runtime.call(() => principal(request), request, params.id, params.operation, {}))
     .post(path, async ({ request, params, body }) =>
       manage.write(async () => runtime.call(() => principal(request), request, params.id, params.operation, body)),

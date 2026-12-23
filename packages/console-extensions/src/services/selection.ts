@@ -28,6 +28,7 @@ export function validateReinstall(manifest: Manifest, retained: readonly Resourc
       !next ||
       next.protocol !== prior.protocol ||
       next.tool !== prior.tool ||
+      !isDeepStrictEqual(next.storage, prior.storage) ||
       !isDeepStrictEqual(next.fields, prior.fields) ||
       !isDeepStrictEqual(next.inputs, prior.inputs)
     )

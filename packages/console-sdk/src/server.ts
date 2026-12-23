@@ -6,6 +6,17 @@ export interface ChatInput {
   messages: { role: "system" | "user" | "assistant"; content: string }[];
 }
 
+/** 相对当前平台的受控地址，使用时仍须携带签发入口的身份。expiresAt 为毫秒时间戳。 */
+export type FileTicket = { url: string; expiresAt: number; size: number };
+
+/** 仅能读取发布定义中指定的文件。不能用工具输入选择路径。 */
+export interface ResourceFile {
+  read(): Promise<string | null>;
+  readBytes(): Promise<Uint8Array | null>;
+  stat(): Promise<{ size: number } | null>;
+  createDownloadTicket(): Promise<FileTicket>;
+}
+
 /** 相对路径限定在当前安装实例。跨版本共享，文件格式和访问范围由扩展维护。 */
 export interface ExtensionStorage {
   /** 按 UTF-8 读取；文件不存在时返回 null。 */
@@ -17,6 +28,10 @@ export interface ExtensionStorage {
   /** 写入或覆盖，单文件不超过 16 MiB。GET 操作不能写入或删除。 */
   write(path: string, data: string | Uint8Array): Promise<void>;
   delete(path: string): Promise<void>;
+  /** 仅声明 transfers 的操作可用。上传还要求非 GET 和写权限，下载要求读权限。 */
+  stat?(path: string): Promise<{ size: number } | null>;
+  createUploadTicket?(path: string, size: number): Promise<FileTicket>;
+  createDownloadTicket?(path: string): Promise<FileTicket>;
 }
 
 /** 只有当前调用持有代理；可选依赖没有可用实现时该属性不存在。 */
@@ -103,7 +118,7 @@ export interface Contribution {
   handlers?: Record<string, (request: Invocation) => unknown>;
   resources?: Record<
     string,
-    (request: { definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal }) => string | Promise<string>
+    (request: { definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal; storage?: ResourceFile }) => string | Promise<string>
   >;
   dispose?: () => void | Promise<void>;
 }

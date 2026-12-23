@@ -10,8 +10,8 @@ type Connection = ExtensionResourceDependencies["db"];
 type Entry = SystemResourceEntry<ResourceDraft, ResourceDefinition, Date>;
 type Selection = { type: string; generation?: string; installationId?: string };
 
-function snapshot({ packageKey, key, installationId, generation, title, protocol, tool, description, inputs, fields }: ResourceRegistration) {
-  return { type: packageKey + "." + key, key, installationId, generation, title, protocol, tool, description, inputs, fields };
+function snapshot({ packageKey, key, installationId, generation, title, protocol, tool, description, inputs, fields, storage }: ResourceRegistration) {
+  return { type: packageKey + "." + key, key, installationId, generation, title, protocol, tool, description, inputs, fields, ...(storage && { storage }) };
 }
 
 /** Keep presentation metadata out of immutable releases and never expose the server handler. */
@@ -23,7 +23,7 @@ export function typeOf(registration: ResourceRegistration): ResourceType {
 /** An installation can upgrade its implementation only while the immutable tool contract still matches. */
 export function resolve(types: readonly ResourceRegistration[], definition: ResourceDefinition) {
   return types.find(type => type.installationId === definition.installationId && type.packageKey + "." + type.key === definition.type &&
-    type.protocol === definition.protocol && type.tool === definition.tool &&
+    type.protocol === definition.protocol && type.tool === definition.tool && isDeepStrictEqual(type.storage, definition.storage) &&
     isDeepStrictEqual(type.fields, definition.fields) && isDeepStrictEqual(type.inputs, definition.inputs));
 }
 
@@ -140,8 +140,8 @@ export function installationReaders({ db, identity, dependencyReferences }: Exte
       const result: ResourceProtocol[] = [];
       for (const item of await retained.storedDefinitions(connection)) {
         if (item.installationId !== installationId) continue;
-        const { key, protocol, tool, fields, inputs } = item;
-        const contract = { key, protocol, tool, fields, inputs };
+        const { key, protocol, tool, fields, inputs, storage } = item;
+        const contract = { key, protocol, tool, fields, inputs, ...(storage && { storage }) };
         if (!result.some(row => isDeepStrictEqual(row, contract))) result.push(contract);
       }
       return result;

@@ -1,8 +1,9 @@
-import type { ChatInput, Invocation } from "@mothership/console-sdk/server";
+import type { ChatInput, Invocation, ResourceFile } from "@mothership/console-sdk/server";
 import { ExtensionError } from "../../types";
 
 /** 只存在宿主内存中，整个授权范围由请求创建者决定。每个调用独享流句柄和撤销信号。 */
 export type Access = Pick<Invocation, "storage" | "models"> & {
+  resourceFile?: ResourceFile;
   secrets?: Invocation["secrets"];
   config?: Pick<Invocation["config"], "read"> & Partial<Pick<Invocation["config"], "update">>;
   rpc?: { methods: Record<string, string[]>; call(alias: string, method: string, input: unknown, timeout?: number): Promise<Record<string, unknown>> };
@@ -84,11 +85,22 @@ export class Capabilities {
     if (method === "service" && this.access.rpc && args.length === 4 && typeof first === "string" && typeof second === "string" &&
         (args[3] === undefined || (typeof args[3] === "number" && Number.isSafeInteger(args[3]) && args[3] > 0 && args[3] <= 3600000)))
       return this.access.rpc.call(first, second, args[2], args[3]);
+    const file = this.access.resourceFile;
+    if (file && args.length === 0) {
+      switch (method) {
+        case "read": return file.read();
+        case "readBytes": return file.readBytes();
+        case "stat": return file.stat();
+        case "download": return file.createDownloadTicket();
+      }
+    }
     if (args.length === 0 && method === "config" && config) return config.read();
     if (args.length === 2) {
       if (method === "update" && config?.update && typeof first === "number" && Number.isSafeInteger(first) && first >= 0 &&
         second && typeof second === "object" && Object.getPrototypeOf(second) === Object.prototype)
         return config.update(first, second as Record<string, unknown>);
+      if (method === "upload" && storage?.createUploadTicket && typeof first === "string" && typeof second === "number")
+        return storage.createUploadTicket(first, second);
       if (method === "write" && storage && typeof first === "string" && (typeof second === "string" || second instanceof Uint8Array))
         return storage.write(first, second);
     }
@@ -105,6 +117,8 @@ export class Capabilities {
     if (typeof first !== "string") throw denied();
     if (method === "secret" && secrets) return secrets.get(first);
     if (!storage) throw denied();
+    if (method === "stat" && storage.stat) return storage.stat(first);
+    if (method === "download" && storage.createDownloadTicket) return storage.createDownloadTicket(first);
     switch (method) {
       case "read": return storage.read(first);
       case "readBytes": return storage.readBytes(first);
