@@ -3,8 +3,8 @@ export type ResourceDeclaration = {
   key: string;
   title: string;
   protocol: number;
-  /** 随发布版本冻结，不能把已授权的单文件静默升级为整空间。 */
-  storage?: { space: string; pathField: string } | { space: string; readAll: true };
+  /** 文件空间随发布版本冻结，未声明时没有文件权限。 */
+  storage?: { space: string; readAll: true };
   fields: Record<string, string>;
   inputs: Record<string, string>;
   tool: string;

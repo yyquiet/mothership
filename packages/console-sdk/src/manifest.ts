@@ -88,10 +88,7 @@ export const manifestSchema = z.strictObject({
         ...navigation,
         pageKey: key.optional(),
         feature,
-        storage: z.union([
-          z.strictObject({ space: key, pathField: field }),
-          z.strictObject({ space: key, readAll: z.literal(true) }),
-        ]).optional(),
+        storage: z.strictObject({ space: key, readAll: z.literal(true) }).optional(),
         protocol: z.int().positive(),
         fields: z.record(field, label),
         inputs: z.record(field, label),
@@ -160,8 +157,8 @@ export function validateManifest(input: unknown, server?: string, web?: string):
   const m = parsed.data;
   // 精确锁定旧契约的包仍可加载，但不能借旧版本声明启用后来新增的文件能力。
   if (!satisfies(contractVersion, m.host)) {
-    const space = m.resources.some(r => r.storage && "readAll" in r.storage);
-    const transfers = m.operations.some(op => op.transfers) || m.resources.some(r => r.storage);
+    const space = m.resources.some(r => r.storage);
+    const transfers = m.operations.some(op => op.transfers);
     if (space || !(satisfies("2.1.0", m.host) || (!transfers && satisfies("2.0.0", m.host))))
       throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE", { declared: m.host, current: contractVersion });
   }
@@ -213,14 +210,12 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     if (item.storage && !keys.has("storage." + item.storage)) throw new ContractError(item.key + ".feature", "功能未声明文件空间");
   }
   for (const service of Object.values(m.services?.provides ?? {})) associate(service, false, true);
-  // 单文件和整空间都必须单独声明读权限，不能从其他入口继承。
+  // 资源必须单独声明读权限，不能从其他入口继承。
   for (const resource of m.resources) {
     if (!resource.storage) continue;
     const { space } = resource.storage;
     const path = `resources.${resource.key}.storage`;
     if (!m.capabilities?.storage?.[space]?.permissions.includes("read")) throw new ContractError(path, "资源需要可读文件空间");
-    if ("pathField" in resource.storage && !Object.hasOwn(resource.fields, resource.storage.pathField))
-      throw new ContractError(path + ".pathField", "文件路径须来自资源定义");
     if (!associate(resource, false, false).has("storage." + space)) throw new ContractError(path, "功能未声明文件空间");
   }
   for (const key of Object.keys(m.capabilities?.models ?? {})) if (!used.has("models." + key))

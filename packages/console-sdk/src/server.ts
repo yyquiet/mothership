@@ -9,14 +9,6 @@ export interface ChatInput {
 /** 相对当前平台的受控地址，使用时仍须携带签发入口的身份。expiresAt 为毫秒时间戳。 */
 export type FileTicket = { url: string; expiresAt: number; size: number };
 
-/** 仅能读取发布定义中指定的文件。不能用工具输入选择路径。 */
-export interface ResourceFile {
-  read(): Promise<string | null>;
-  readBytes(): Promise<Uint8Array | null>;
-  stat(): Promise<{ size: number } | null>;
-  createDownloadTicket(): Promise<FileTicket>;
-}
-
 /** 相对路径限定在当前安装实例。跨版本共享，文件格式和访问范围由扩展维护。 */
 export interface ExtensionStorage {
   /** 按 UTF-8 读取；文件不存在时返回 null。 */
@@ -114,24 +106,22 @@ export interface ScheduleInvocation<T extends Extension = Extension> extends Pic
   scheduledAt: string;
   config: Pick<Invocation["config"], "read">;
 }
-type ResourceHandler<Storage> = (request: {
+type ResourceHandler = (request: {
   definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal;
   /** 工作台表单调用没有 MCP 运行身份，因此不提供文件代理。 */
-  storage?: Storage;
+  storage?: ResourceStorage;
 }) => string | Promise<string>;
 
-/** 未传入清单的旧入口保留单文件签名；使用 Activate<typeof extension> 按资源键推导。 */
-export interface Contribution<Storage = ResourceFile> {
+export interface Contribution {
   services?: Record<string, Record<string, (request: ServiceInvocation) => unknown>>;
   schedules?: Record<string, (request: ScheduleInvocation) => void | Promise<void>>;
   handlers?: Record<string, (request: Invocation) => unknown>;
-  resources?: Record<string, ResourceHandler<Storage>>;
+  resources?: Record<string, ResourceHandler>;
   dispose?: () => void | Promise<void>;
 }
 type Activated<T extends Extension | undefined> = T extends Extension
   ? Omit<Contribution, "handlers" | "services" | "schedules" | "resources"> & ([OperationOf<T>] extends [never] ? { handlers?: never } : { handlers: Handlers<T> })
-    & { resources?: { [R in NonNullable<T["contributes"]["resources"]>[number] as R["key"]]:
-      ResourceHandler<R extends { storage: { readAll: true } } ? ResourceStorage : ResourceFile> } }
+    & { resources?: Record<NonNullable<T["contributes"]["resources"]>[number]["key"], ResourceHandler> }
     & (T extends { services: { provides: object } } ? { services: TypedServices<T> } : { services?: never })
     & { schedules?: Record<string, (request: ScheduleInvocation<T>) => void | Promise<void>> }
   : Contribution;

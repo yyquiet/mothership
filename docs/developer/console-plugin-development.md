@@ -142,10 +142,11 @@ async function prepare({ storage, input }) {
 
 ### MCP 资源的只读文件
 
-在 `resources[]` 中为工具指定 `feature`，关联 `storage.<空间键>`，并在 `capabilities.storage` 为该空间声明 `read`。不声明资源的 `storage` 就没有文件权限。只有受管 MCP 调用提供文件代理；工作台直接运行表单时 `storage` 为 `undefined`。两种模式互斥，均不能修改文件、删除文件或申请上传。
+契约 2.2 的资源工具只支持显式的整空间只读授权。建议声明 `host: "^2.2.0"`，在 `resources[]` 中指定 `storage: { space: "components", readAll: true }` 和 `feature`。该功能须关联 `storage.components`，`capabilities.storage.components` 须声明 `read`。不声明 `storage` 就没有文件权限；工作台直接运行表单时也没有文件代理。
 
-- **单文件（2.1）**：`feature: "files", fields: { archive: "文件路径" }, storage: { space: "docs", pathField: "archive" }`。管理员发布时填写 `releases/tool.zip`。处理器只能调用无参数的 `storage.read()`、`readBytes()`、`stat()` 和 `createDownloadTicket()`，不能列目录或切换文件。旧包无需改动。
-- **整个空间（2.2）**：建议声明 `host: "^2.2.0"`。`storage: { space: "components", readAll: true }` 允许调用 `list(directory?)`、`read(path)`、`readBytes(path)`、`stat(path)` 和 `createDownloadTicket(path)`。路径相对于 `components`，不能换空间或安装实例。用 `Activate<typeof extension>` 按资源键推导接口。
+受管 MCP 调用的 `storage` 类型为 `ResourceStorage`，只提供 `list(directory?)`、`read(path)`、`readBytes(path)`、`stat(path)` 和 `createDownloadTicket(path)`。路径相对于声明的空间，不能切换空间或安装实例，也不能写入、删除或申请上传。
+
+**兼容性**：不再接受 2.1 的 `pathField` 声明，不会自动将单文件权限升级到整个空间。移除 `ResourceFile` 类型和无参文件方法。未使用该声明的 2.0、2.1 包及普通操作的传输能力不受影响。
 
 例如，给 `components` 单独存放可分发的安装包，资源声明 `fields: {}, inputs: { name: "组件名" }`。一个工具即可查出 `git/2.47.tar.gz` 和 `git/2.48.tar.gz`，每个版本返回独立的短期下载地址：
 
@@ -160,7 +161,7 @@ async function lookup({ storage, input }) {
 }
 ```
 
-`readAll` 覆盖该空间已有和后续新增的全部文件。资源 ACL 不区分空间内的文件，不要混放私有文件或其他受众的数据。授权范围更小时用单文件或拆分空间。空间、模式和路径字段属于发布协议，不能为保留的资源版本更换映射。由扩展筛选匹配项、限制一次返回的数量，避免超时和并发超限。只返回必要的元数据和票据，不把安装包正文放进模型上下文。
+`readAll` 覆盖该空间已有和后续新增的全部文件。资源 ACL 不区分空间内的文件，不要混放私有文件或其他受众的数据。不同受众须分空间。已有草稿或历史版本（含已撤回版本）的资源键不能添加、移除或更换文件空间；需要改变范围时保留原键，使用新键创建资源并单独授权。由扩展筛选匹配项、限制一次返回的数量，避免超时和并发超限。只返回必要的元数据和票据，不把安装包正文放进模型上下文。
 
 ### 使用文件票据
 

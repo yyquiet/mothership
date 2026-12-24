@@ -344,6 +344,7 @@ export function createRuntime(deps: Dependencies) {
           installationId: item.id,
           generation: item.generation,
           packageKey: item.manifest.key,
+          canSaveDraft: tx => repo.canSaveDraft(tx, item.id, item.generation, r),
           recordUnavailable: mode === "invocation" && !enabled(r.feature) ? (actorId, requestId) => {
             const missing = r.feature && item.graph[r.feature].some(dep => !dep.optional &&
               dep.key.startsWith("services.") && !plan.routes.get(item.id)?.has(dep.key.slice(9)));
@@ -372,15 +373,10 @@ export function createRuntime(deps: Dependencies) {
               AbortSignal.any([signal, item.scope.signal]), storage && workspace ? active => {
                 const issue = tickets.issuer({ kind: "resource", id: item.id, generation: item.generation, key: r.key, ...workspace });
                 const files = storageFor(deps.objectStore, repo.files, item, active, false, item.manifest, storage.space, issue)!;
-                // 空间由已核验的发布协议决定。两种模式都不向回调分派器注册通用读写代理。
-                if ("readAll" in storage) return { authorize, resourceStorage: {
+                // 只暴露已核验空间的只读操作，不注册通用读写代理。
+                return { authorize, resourceStorage: {
                   list: files.list, read: files.read, readBytes: files.readBytes,
                   stat: files.stat!, createDownloadTicket: files.createDownloadTicket!,
-                } };
-                const path = definition[storage.pathField];
-                return { authorize, resourceStorage: {
-                  read: () => files.read(path), readBytes: () => files.readBytes(path),
-                  stat: () => files.stat!(path), createDownloadTicket: () => files.createDownloadTicket!(path),
                 } };
               } : undefined);
             if (typeof result !== "string") throw new ExtensionError(502, "资源返回格式无效", "EXTENSION_OUTPUT_INVALID");

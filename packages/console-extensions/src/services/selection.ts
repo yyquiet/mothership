@@ -20,18 +20,21 @@ export function validateSelection(candidate: Candidate, history: Candidate[], se
   }
 }
 
-/** Match retained data without loading or executing either the old or the new package. */
-export function validateReinstall(manifest: Manifest, retained: readonly ResourceProtocol[]) {
+/** 不改变文件范围时无需为普通换包加载所有保留定义。 */
+export function changesStorage(manifest: Manifest, prior: Pick<ResourceProtocol, "key" | "storage">) {
+  const next = manifest.resources.find(resource => resource.key === prior.key);
+  return !!next && !isDeepStrictEqual(next.storage, prior.storage);
+}
+
+/** 升级和回退不能更改同键的文件授权范围；重装还需完整支持保留的资源协议。 */
+export function validateRetainedResources(manifest: Manifest, retained: readonly ResourceProtocol[], reinstall: boolean) {
   for (const prior of retained) {
-    const next = manifest.resources.find((resource) => resource.key === prior.key);
-    if (
-      !next ||
-      next.protocol !== prior.protocol ||
-      next.tool !== prior.tool ||
-      !isDeepStrictEqual(next.storage, prior.storage) ||
-      !isDeepStrictEqual(next.fields, prior.fields) ||
-      !isDeepStrictEqual(next.inputs, prior.inputs)
-    )
-      throw new ExtensionError(409, "保留资源的类型或工具协议不兼容：" + prior.key, "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE");
+    const next = manifest.resources.find(resource => resource.key === prior.key);
+    if (!reinstall && !next) continue;
+    if (next && isDeepStrictEqual(next.storage, prior.storage)) {
+      if (!reinstall || (next.protocol === prior.protocol && next.tool === prior.tool &&
+        isDeepStrictEqual(next.fields, prior.fields) && isDeepStrictEqual(next.inputs, prior.inputs))) continue;
+    }
+    throw new ExtensionError(409, "Incompatible retained resource protocol.", "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE");
   }
 }

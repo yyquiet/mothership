@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Activate, Contribution, Invocation, ResourceFile, ResourceStorage } from "@mothership/console-sdk/server";
+import type { Activate, Contribution, Invocation, ResourceStorage } from "@mothership/console-sdk/server";
 import type { Boot, Command, Event } from "./protocol";
 import { lockWorker } from "./lock";
 
 // 本文件仅作 Bun 子进程入口；不导入宿主、数据库或部署配置。
 const send = (event: Event) => process.send!(event);
 const invocation = new AsyncLocalStorage<string>();
-let api: Contribution<ResourceFile | ResourceStorage>;
+let api: Contribution;
 let installationId: string;
 const active = new Map<string, Execution>();
 
@@ -88,16 +88,11 @@ class Execution {
         const value = await api.services![call.key][call.method]({ input: call.input, signal, services, actor: Object.freeze(call.actor) });
         send({ type: "result", id, value });
       } else if (call.kind === "resource") {
-        let storage: ResourceFile | ResourceStorage | undefined;
-        if (message.resourceStorage === "space") storage = {
+        const storage: ResourceStorage | undefined = message.resourceStorage ? {
           list: (dir = "") => request("list", dir),
           read: path => request("read", path), readBytes: path => request("readBytes", path),
           stat: path => request("stat", path), createDownloadTicket: path => request("download", path),
-        } satisfies ResourceStorage;
-        else if (message.resourceStorage === "file") storage = {
-          read: () => request("read"), readBytes: () => request("readBytes"),
-          stat: () => request("stat"), createDownloadTicket: () => request("download"),
-        } satisfies ResourceFile;
+        } : undefined;
         const value = await api.resources![call.key]({ definition: call.definition, input: call.input, signal,
           ...(storage && { storage }) });
         send({ type: "result", id, value });

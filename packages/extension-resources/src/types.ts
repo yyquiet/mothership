@@ -18,10 +18,7 @@ export const resourceDeclarationSchema = z.strictObject({
   pageKey: key.optional(),
   title: text(120),
   protocol: z.int().positive(),
-  storage: z.union([
-    z.strictObject({ space: key, pathField: identifier }),
-    z.strictObject({ space: key, readAll: z.literal(true) }),
-  ]).optional(),
+  storage: z.strictObject({ space: key, readAll: z.literal(true) }).optional(),
   fields, inputs: fields,
   tool: identifier,
   description: text(600),
@@ -32,6 +29,8 @@ export type ResourceRegistration = ResourceDeclaration & ResourceNavigation & {
   installationId: string;
   packageKey: string;
   generation: string;
+  /** 保存草稿时在写入事务中核对当前代次及待生效的文件范围。 */
+  canSaveDraft?(connection: Connection): Promise<boolean>;
   /** 仅执行解析可返回失联的注册项。发布鉴权通过后记录拒绝，不派发处理器。 */
   recordUnavailable?(actorId: string, requestId: string): Promise<void>;
   /** 只由受管 MCP 入口调用。绑定指纹由宿主生成，绝不传给 Worker。 */

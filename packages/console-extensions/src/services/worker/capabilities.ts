@@ -1,9 +1,9 @@
-import type { ChatInput, Invocation, ResourceFile, ResourceStorage } from "@mothership/console-sdk/server";
+import type { ChatInput, Invocation, ResourceStorage } from "@mothership/console-sdk/server";
 import { ExtensionError } from "../../types";
 
 /** 只存在宿主内存中，整个授权范围由请求创建者决定。每个调用独享流句柄和撤销信号。 */
 export type Access = Pick<Invocation, "storage" | "models"> & {
-  resourceStorage?: ResourceFile | ResourceStorage;
+  resourceStorage?: ResourceStorage;
   secrets?: Invocation["secrets"];
   config?: Pick<Invocation["config"], "read"> & Partial<Pick<Invocation["config"], "update">>;
   rpc?: { methods: Record<string, string[]>; call(alias: string, method: string, input: unknown, timeout?: number): Promise<Record<string, unknown>> };
@@ -85,17 +85,6 @@ export class Capabilities {
     if (method === "service" && this.access.rpc && args.length === 4 && typeof first === "string" && typeof second === "string" &&
         (args[3] === undefined || (typeof args[3] === "number" && Number.isSafeInteger(args[3]) && args[3] > 0 && args[3] <= 3600000)))
       return this.access.rpc.call(first, second, args[2], args[3]);
-    const resource = this.access.resourceStorage;
-    if (resource && !("list" in resource)) {
-      if (args.length !== 0) throw denied();
-      switch (method) {
-        case "read": return resource.read();
-        case "readBytes": return resource.readBytes();
-        case "stat": return resource.stat();
-        case "download": return resource.createDownloadTicket();
-        default: throw denied();
-      }
-    }
     if (args.length === 0 && method === "config" && config) return config.read();
     if (args.length === 2) {
       if (method === "update" && config?.update && typeof first === "number" && Number.isSafeInteger(first) && first >= 0 &&
@@ -121,7 +110,7 @@ export class Capabilities {
     if (method === "exists" && storage) return storage.exists(first);
     if (method === "delete" && storage) return storage.delete(first);
     // 只合并安全的读操作；即使 Worker 伪造 IPC 消息，也不能用资源代理申请上传、写入或删除。
-    const readable = resource ?? storage;
+    const readable = this.access.resourceStorage ?? storage;
     if (!readable) throw denied();
     if (method === "stat" && readable.stat) return readable.stat(first);
     if (method === "download" && readable.createDownloadTicket) return readable.createDownloadTicket(first);

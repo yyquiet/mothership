@@ -155,7 +155,7 @@ export class Channel {
         sent = true;
         const { models, rpc, storage, resourceStorage } = capabilities?.access ?? {};
         this.send({ type: "run", id, call, services: rpc?.methods, storage: !!storage,
-          transfers: !!storage?.createDownloadTicket, resourceStorage: resourceStorage && ("list" in resourceStorage ? "space" : "file"),
+          transfers: !!storage?.createDownloadTicket, resourceStorage: !!resourceStorage,
           models: !models ? false : models.stream ? "stream" : "chat" });
       }
       return step.promise;
