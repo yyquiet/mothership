@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - packages/local-workbench-launcher/bootstrap/bootstrap.ps1
+      - packages/local-workbench-launcher/bootstrap/manage.cmd
+      - packages/local-workbench-launcher/src/instance/storage.mjs
       - packages/local-workbench-launcher/src/cli.mjs
       - packages/local-workbench-launcher/src/instance/autostart.mjs
       - packages/local-workbench-launcher/src/instance/login-items.mjs

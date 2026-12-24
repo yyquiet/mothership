@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, open, readFile, rename, rm } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 const [root, npm, platform, action, workbench, pairing] = process.argv.slice(1);
@@ -23,7 +23,8 @@ const messages = {
   EXTRACT: ["无法解压启动器。请检查磁盘空间和解压工具。", "Cannot extract the launcher. Check disk space and archive tools."],
   VERSIONS: ["启动器版本与清单不符。请联系管理员。", "Launcher versions do not match the manifest. Contact your administrator."],
   DEPENDENCIES: ["安装依赖失败。请检查网络和 npm 配置。", "Dependency installation failed. Check network and npm settings."],
-  CHECK: ["启动器自检失败。请重新安装启动器。", "Launcher self-check failed. Reinstall the launcher."],
+  CONFLICT: ["本机同一发行编号对应不同安装包。请联系管理员使用新的发行编号。", "This release ID is already used by a different package. Ask your administrator to publish a new ID."],
+  CHECK: ["启动器文件缺失或自检失败。请联系管理员用新发行编号重新发布，再联网重试。", "Launcher files are missing or failed self-check. Ask your administrator to republish with a new release ID, then retry online."],
   FILES: ["无法安装启动器。请检查目录权限和磁盘空间。", "Cannot install the launcher. Check directory permissions and disk space."],
   START: ["无法运行启动器。请重新执行控制台命令。", "Cannot start the launcher. Retry the console command."],
 };
@@ -41,7 +42,7 @@ function child(program, args, extraEnvironment = {}, input, launch = false) {
     const stdio = launch ? [input ? "pipe" : "ignore", "inherit", "inherit"] : "ignore";
     // Keep the interactive Windows console available for the separate sign-in prompt.
     const processHandle = spawn(program, args, { stdio, windowsHide: !launch,
-      env: { ...process.env, ...extraEnvironment } });
+      timeout: launch ? 0 : 300_000, env: { ...process.env, ...extraEnvironment } });
     if (input) {
       processHandle.stdin.on("error", reject);
       processHandle.stdin.end(input);
@@ -90,8 +91,7 @@ async function pairingCode() {
   return code.trim() + "\n";
 }
 
-async function main() {
-  const input = await pairingCode();
+async function install(root, npm, platform) {
   stage = "ORIGIN";
   const origin = new URL(platform);
   if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== platform) throw new SetupError("ORIGIN");
@@ -105,13 +105,16 @@ async function main() {
     throw new SetupError("MANIFEST");
   const asset = release.targets.find(target => target.os === os && target.arch === process.arch);
   if (!asset) throw new SetupError("TARGET");
+  const fingerprint = asset.launcher?.sha256 + ":" + asset.lockfile?.sha256;
+  if (!/^[a-f0-9]{64}:[a-f0-9]{64}$/.test(fingerprint)) throw new SetupError("MANIFEST");
   const file = windows ? "launcher.zip" : "launcher.tar.gz";
   stage = "FILES";
-  const releases = join(root, "releases");
+  const releases = join(await realpath(root), "releases");
   const destination = join(releases, release.releaseId);
   const launcher = join(destination, "src", "cli.mjs");
   const ready = join(destination, ".installed");
   await mkdir(releases, { recursive: true, mode: 0o700 });
+  if (!(await lstat(releases)).isDirectory()) throw new SetupError("FILES");
   if (!await access(ready).then(() => true, () => false)) {
     // Each install prepares an independent tree. A crash leaves staging data without blocking a retry.
     const staging = await mkdtemp(join(releases, ".staging-"));
@@ -145,7 +148,7 @@ async function main() {
       await child(process.execPath, [join(content, "src", "cli.mjs"), "self-check"]);
       stage = "FILES";
       const marker = await open(join(content, ".installed"), "wx", 0o600);
-      await marker.close();
+      try { await marker.writeFile(fingerprint); } finally { await marker.close(); }
       try { await rename(content, destination); }
       catch (error) {
         // Another installer may publish this same immutable release while this process is preparing.
@@ -153,16 +156,46 @@ async function main() {
       }
     } finally { await rm(staging, { recursive: true, force: true }); }
   }
+  stage = "CHECK";
+  if (await realpath(launcher) !== launcher || !(await lstat(ready)).isFile()) throw new SetupError("CHECK");
+  // A second platform or concurrent installation can publish a different archive under this ID.
+  // Only pre-manager releases used empty markers.
+  const installed = await readFile(ready, "utf8");
+  if (installed !== fingerprint && (installed || release.management)) throw new SetupError("CONFLICT");
+  return { executable: process.execPath, program: launcher, releaseId: release.releaseId };
+}
+
+function report(error) {
+  const key = error instanceof SetupError ? error.key : ["ENOSPC", "EACCES", "EPERM"].includes(error?.code) ? "FILES" : stage;
+  console.error(messages[key][english ? 1 : 0]);
+}
+
+// A failed candidate must not interrupt the running instance, even when reusing an installed release.
+export async function prepare(root, npm, platform) {
+  try {
+    const installed = await install(root, npm, platform);
+    stage = "CHECK";
+    await child(process.execPath, [installed.program, "self-check"]);
+    return installed;
+  } catch (error) {
+    report(error);
+    throw error instanceof SetupError ? error : new SetupError(stage);
+  }
+}
+
+async function main() {
+  const input = await pairingCode();
+  const { program: launcher } = await install(root, npm, platform);
   stage = "START";
-  await access(launcher);
   const args = [launcher, action, "--platform", platform, "--workbench", workbench];
   if (action === "pair") args.push("--pairing", pairing, ...(project ? ["--project", project] : []));
   await child(process.execPath, args, { MOTHERSHIP_BOOTSTRAP_PROJECT: "" }, input, true);
 }
 
-try { await main(); }
-catch (error) {
-  const key = error instanceof SetupError ? error.key : ["ENOSPC", "EACCES", "EPERM"].includes(error?.code) ? "FILES" : stage;
-  console.error(messages[key][english ? 1 : 0]);
-  process.exitCode = 1;
+export async function bootstrap() {
+  try { await main(); }
+  catch (error) {
+    report(error);
+    process.exitCode = 1;
+  }
 }

@@ -6,7 +6,7 @@ import { createServer as createHttpServer } from "node:http";
 import { connect } from "node:net";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDshIntegration, createDshResourceViewer } from "@mothership/dsh-integration";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
@@ -51,7 +51,7 @@ async function signedReleases(directory: string, broken: boolean) {
   return installed;
 }
 
-for (const [scheme, mode] of [["https", "unsigned"], ["http", "unsigned"], ["http", "update"], ["https", "rollback"]] as const)
+for (const [scheme, mode] of [["https", "unsigned"], ["http", "unsigned"], ["http", "manager"], ["http", "update"], ["https", "rollback"]] as const)
 test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${scheme} (${mode})`, async () => {
   await using isolated = await temporaryDatabase(url!, database!.client);
   const { identity, signInMember, scope, request } = await enterpriseFixture(isolated.db);
@@ -60,7 +60,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   const language = scheme === "https" ? "en_US.UTF-8" : "zh_CN.UTF-8";
   const connected = language.startsWith("en") ? "Connected." : "已连接";
   const directory = await mkdtemp(join(tmpdir(), "mothership-native-wt-"));
-  const root = mode === "unsigned" ? source : await signedReleases(directory, mode === "rollback");
+  const root = mode === "unsigned" || mode === "manager" ? source : await signedReleases(directory, mode === "rollback");
   let launcher = join(root, "src/cli.mjs");
   const project = join(directory, "本地 项目");
   const data = join(directory, "测试 工作台资料");
@@ -84,9 +84,24 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No device-facing listener");
   const platform = `${scheme}://127.0.0.1:${address.port}`;
-  const releases = mode === "unsigned" ? null : await releaseRoutes(join(directory, "next"), platform);
+  const releases = root === source ? null : await releaseRoutes(join(directory, "next"), platform);
+  // Use the real published entry and CLI. Preinstall dependencies without touching the user's npm cache.
+  async function managerRelease() {
+    const out = join(directory, "downloads");
+    const built = Bun.spawnSync([node!, join(source, "src/install/build-release.mjs"), out, "installed"]);
+    expect(built.exitCode).toBe(0);
+    const installed = join(data, "releases", "installed");
+    await mkdir(installed, { recursive: true });
+    expect(Bun.spawnSync(["tar", "-xzf", join(out, "releases/installed/launcher.tar.gz"), "-C", installed]).exitCode).toBe(0);
+    await symlink(join(source, "node_modules"), join(installed, "node_modules"), "junction");
+    const manifest = await Bun.file(join(out, "v1/release.json")).json();
+    const target = manifest.targets.find((t: { os: string }) => t.os !== "windows");
+    await writeFile(join(installed, ".installed"), target.launcher.sha256 + ":" + target.lockfile.sha256);
+    return releaseRoutes(out, platform);
+  }
+  const manager = mode === "manager" ? await managerRelease() : null;
   const local = createWorkbenchesModule({ db: isolated.db, identity, platformOrigin: platform,
-    launcherRelease: releases?.launcher, runtimeRelease: releases?.runtime,
+    launcherRelease: (manager ?? releases)?.launcher, runtimeRelease: releases?.runtime,
     updateLocal: (request, binding, anchor) => gateway.updateLocal(request, binding, anchor),
     connectLocal: (...args) => gateway.connectLocal(...args),
     localHandoff: (...args) => gateway.localHandoff(...args),
@@ -127,7 +142,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     }] },
     skills: { current: async () => [] }, mcp: { current: async () => [] }, agents: { roster: async () => [] },
   });
-  const app = createApp(local.plugin, ...(releases ? [releases.plugin, resources, plugins.plugin] : []));
+  const app = createApp(local.plugin, ...(manager ? [manager.plugin] : []), ...(releases ? [releases.plugin, resources, plugins.plugin] : []));
   server.on("upgrade", (request, socket, head) => {
     if (request.url?.startsWith("/api/v1/local-workbenches/data/")) channels++;
     const upstream = connect(listener.port!, "127.0.0.1");
@@ -143,7 +158,9 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     });
   });
   let droppedChallenges = 0;
+  let disableDownloads = false;
   server.on("request", async (request, response) => {
+    if (disableDownloads && request.url?.startsWith("/downloads/")) return response.writeHead(503).end();
     if (droppedChallenges > 0 && request.url === "/api/v1/local-workbenches/challenges") {
       droppedChallenges--;
       response.destroy();
@@ -183,6 +200,17 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     if (code !== 0) throw Error(`Native ${command} exited ${code}: ${stderr.trim()}`);
     return stdout;
   };
+  const entry = join(directory, "改名 & 工作台.command");
+  async function script(lines: string[]) {
+    const child = Bun.spawn(["sh", entry], {
+      env: { LC_ALL: language, PATH: dirname(node!) + ":" + process.env.PATH, HOME: process.env.HOME,
+        TMPDIR: directory, MOTHERSHIP_LOCAL_WORKBENCH_ROOT: data },
+      stdin: new TextEncoder().encode(lines.join("\n") + "\n"), stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(60_000),
+    });
+    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    if (code !== 0) throw Error("Manager failed " + stderr);
+    return stdout + stderr;
+  }
   async function openDirect(signOut = false) {
     const path = base + "/" + id;
     const item = (await (await member(path, "GET")).json()).data;
@@ -261,7 +289,8 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     expect(local.connections.current(id!)?.launcherVersion).toBe((await Bun.file(join(root, "package.json")).json()).version);
     const listing = (await (await member(base, "GET")).json()).data;
     const row = listing.find((entry: { id: string }) => entry.id === id);
-    expect(row.canToggleAutostart).toBe(releases ? true : undefined);
+    expect(row.canToggleAutostart).toBe(releases || manager ? true : undefined);
+    expect(row.canDownloadManager).toBe(releases || manager ? true : undefined);
     expect(row.launcherUpdateAvailable).toBeUndefined();
     const connected = await member(base + "/" + id + "/connect", "POST", {});
     if (!connected.ok) throw new Error(`Connect status ${connected.status}: ${await connected.text()}`);
@@ -307,9 +336,19 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   try {
     const enroll = await member(base + "/local", "POST", { name: "隔离原生 DSH", targetOS: process.platform === "darwin" ? "macos" : "linux" });
     expect(enroll.status).toBe(201);
-    const first = (await enroll.json()).data as { workbench: { id: string }; pairing: { id: string }; code: string };
+    const first = (await enroll.json()).data as { workbench: { id: string; name: string; targetOS: string };
+      pairing: { id: string; expiresAt: string }; code: string };
     id = first.workbench.id;
-    expect(await run("pair", ["--pairing", first.pairing.id, "--project", project], first.code + "\n")).toContain(connected);
+    if (manager) {
+      const template = await (await fetch(platform + "/downloads/local-workbench/v1/manage.sh")).text();
+      const payload = Buffer.from(JSON.stringify({ platform, workbench: id, os: first.workbench.targetOS, name: first.workbench.name,
+        pairing: first.pairing.id, code: first.code, expectedGeneration: 0, expiresAt: first.pairing.expiresAt })).toString("base64url");
+      await writeFile(entry, template.replace("@WORKBENCH_PAYLOAD@", payload), { mode: 0o600 });
+      const result = await script([project, "y", "n", ""]);
+      expect(result.includes(first.code)).toBe(false);
+      expect(result).toContain("已绑定本机");
+      expect(result).toContain("是否在登录电脑时启动此工作台");
+    } else expect(await run("pair", ["--pairing", first.pairing.id, "--project", project], first.code + "\n")).toContain(connected);
     const original = await open();
     const localPort = await openDirect();
     let expected: string | null = null;
@@ -345,6 +384,23 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       expect(await open()).toBe(original);
       expect(await openDirect()).toBe(localPort);
       expect(grants).toBe(2);
+    }
+    if (manager) {
+      const originalInstance = local.connections.current(id)!.originId;
+      disableDownloads = true;
+      const offline = await script(["5", "2", "y", "1", "0"]);
+      expect(offline).toContain("正在使用本地菜单");
+      expect(offline).toContain("使用本机版本");
+      expect(offline).toContain("已停止");
+      expect(offline).not.toContain("项目目录");
+      expect(await open()).toBe(original);
+      disableDownloads = false;
+      const updated = await script(["3", "y", "5", "0"]);
+      expect(updated).toContain("重启并更新");
+      expect(updated).not.toContain("是否在登录电脑时启动此工作台");
+      expect(await open()).toBe(original);
+      expect(local.connections.current(id)!.originId).toBe(originalInstance);
+      return;
     }
     const loginInstance = local.connections.current(id)!.originId;
     await run("stop");

@@ -39,10 +39,21 @@ export async function startLocalControl({ path, status, stop }) {
 }
 
 /** Finds the specific process by proving possession of its private rendezvous record. */
-export async function localCommand(path, operation) {
+export async function localCommand(path, operation, expected) {
   const state = await readRecord(path);
   if (!state || !Number.isSafeInteger(state.port) || state.port < 1 || state.port > 65535 ||
       typeof state.secret !== "string" || !/^[\w-]{43}$/.test(state.secret)) return null;
+  // Recheck the observed supervisor with the very same port and secret used to
+  // stop it, even if another process publishes a new control.json in between.
+  if (operation === "stop" && expected) {
+    const current = await send(state, "status");
+    if (!current || current.instanceId !== expected.instanceId || current.bindingGeneration !== expected.bindingGeneration ||
+        current.pid !== expected.pid) return null;
+  }
+  return send(state, operation);
+}
+
+async function send(state, operation) {
   try {
     const response = await fetch("http://127.0.0.1:" + state.port + "/" + operation, {
       method: operation === "stop" ? "POST" : "GET", headers: { Authorization: "Bearer " + state.secret },
