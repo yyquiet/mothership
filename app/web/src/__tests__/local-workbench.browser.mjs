@@ -1,7 +1,7 @@
 import { success, failure } from "./api-fixture.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
@@ -9,7 +9,7 @@ import { workbenchReconnectUrl } from "../../../../packages/dsh-integration/cont
 
 const run = promisify(execFile);
 const session = "local-workbenches-" + crypto.randomUUID();
-const browser = (...args) => run("agent-browser", ["--ignore-https-errors", "--session", session, "--init-script", "app/web/src/__tests__/chinese-browser.js", ...args], { timeout: 30000 });
+const browser = (...args) => run("agent-browser", ["--ignore-https-errors", "--session", session, "--download-path", dir, "--init-script", "app/web/src/__tests__/chinese-browser.js", ...args], { timeout: 30000 });
 async function click(name) {
   await browser("wait", "--fn", '!document.querySelector(".ant-drawer-content-wrapper[class*=motion], .ant-drawer-content-wrapper[class*=enter]")');
   await browser("eval", `[...document.querySelectorAll("button")].find(button =>
@@ -37,6 +37,7 @@ const item = (name, targetOS, state) => ({
   allowedActions: ["rebind", "remove", state === "ready" ? "open" : state === "failed" ? "restart" : "resume"],
 });
 const offline = item("外出 Linux", "linux", "unknown");
+offline.canDownloadManager = true;
 const ready = item("办公室 Mac", "macos", "ready");
 ready.allowedActions.push("openLocal");
 ready.canToggleAutostart = true;
@@ -47,6 +48,40 @@ const cloud = { id: crypto.randomUUID(), memberId: accountId, state: "ready", op
   retained: false, persistent: true, poolId: "fixture", expiresAt: new Date(Date.now() + 600_000).toISOString() };
 const issuedCode = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const calls = [];
+const templates = [];
+let redirectTemplate = false;
+const downloadLabel = "下载工作台管理脚本";
+async function download(item, extension, pairing, auto = false, language = "zh-CN") {
+  const path = join(dir, item.name + extension);
+  if (!auto) {
+    await browser("wait", "--fn", "!document.querySelector('.ms-work-drawer .anticon-loading, .ms-work-drawer .ant-btn-loading')");
+    await click(language === "en-US" ? "Download management script" : downloadLabel);
+  }
+  let text;
+  for (let n = 0; n < 100 && !text; n++) {
+    await Bun.sleep(50);
+    text = await readFile(path, "utf8").catch(() => undefined);
+  }
+  assert(text, "Missing download " + extension);
+  assert.equal(text.split("\n")[0], "language=" + language);
+  const encoded = text.match(/\npayload=([A-Za-z0-9_-]+)\r?\n$/)?.[1];
+  assert(encoded, "Unexpected template length " + text.length);
+  const data = JSON.parse(Buffer.from(encoded, "base64url"));
+  const os = pairing?.targetOS ?? item.targetOS;
+  assert.deepEqual(data, { platform: server.url.origin, workbench: item.id, name: item.name, os,
+    ...(pairing && { pairing: pairing.id, expectedGeneration: pairing.expectedGeneration, code: issuedCode, expiresAt: pairing.expiresAt }) });
+  assert.equal(templates.at(-1), "/downloads/local-workbench/v1/manage." + (os === "windows" ? "cmd" : "sh"));
+  await rm(path);
+}
+async function checkManualCommands() {
+  await wait(downloadLabel);
+  assert.equal((await browser("eval", "document.querySelectorAll('.ms-work-drawer textarea').length")).stdout.trim(), "0");
+  await click("手动执行命令");
+  await browser("wait", "--fn", `(() => {
+    const panel = document.querySelector(".ms-work-drawer textarea")?.closest(".ant-collapse-item");
+    return !!panel && !panel.getAnimations({ subtree: true }).length;
+  })()`);
+}
 let enrollment;
 let operation;
 let catalogStatus = 200;
@@ -73,6 +108,12 @@ try {
   const base = "/api/organizations/" + organizationId + "/workbenches";
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, ...(http ? {} : { tls: { key: Bun.file(key), cert: Bun.file(cert) } }), async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path.startsWith("/downloads/")) {
+      assert.equal(request.headers.get("X-Mothership-Account"), accountId);
+      templates.push(request.url.slice(server.url.origin.length));
+      if (redirectTemplate) return Response.redirect(new URL("/unexpected", server.url));
+      return new Response("language=@WORKBENCH_LANGUAGE@\npayload=@WORKBENCH_PAYLOAD@" + (path.endsWith(".cmd") ? "\r\n" : "\n"));
+    }
     if (path === "/api/console-extensions/catalog") return success([]);
     if (path === "/api/me") return signedIn ? success(account) : failure(401, "UNAUTHENTICATED", "请登录");
     if (path === "/api/auth/sign-in/email") { signedIn = true; return Response.json({ ok: true }); }
@@ -91,21 +132,23 @@ try {
         items.splice(items.findIndex(entry => entry.id === enrollment.id), 1);
         return success(null);
       }
-      if (path === base + "/local" || path === base + "/" + offline.id + "/pairings") {
+      if (path === base + "/local" || path === base + "/" + offline.id + "/pairings" || path === base + "/" + enrollment?.id + "/pairings") {
         assert.match(written, /^[\da-f-]{36}$/i);
         const body = await request.json();
-        const rebind = path.endsWith("/pairings");
+        const rebind = path === base + "/" + offline.id + "/pairings";
         if (rebind) {
-          assert.deepEqual(body, { purpose: "rebind", expectedGeneration: 1, targetOS: "linux", confirmRebind: true });
+          assert.deepEqual(body, { purpose: "rebind", expectedGeneration: 1, targetOS: "windows", confirmRebind: true });
           enrollment = offline;
+        } else if (path.endsWith("/pairings")) {
+          assert.deepEqual(body, { purpose: "initial", expectedGeneration: 0, targetOS: "windows" });
         } else {
           assert.deepEqual(body, { name: "新本地工作台", targetOS: "windows" });
           enrollment = { ...item(body.name, body.targetOS, "unknown"), connectionState: "pending", lastSeenAt: null,
-            bindingGeneration: 0, allowedActions: ["pair", "remove"] };
+            bindingGeneration: 0, canDownloadManager: true, allowedActions: ["pair", "remove"] };
           items.push(enrollment);
         }
         const pairing = { id: crypto.randomUUID(), purpose: rebind ? "rebind" : "initial", targetOS: body.targetOS,
-          expectedGeneration: enrollment.bindingGeneration, expiresAt: new Date(Date.now() + 30_000).toISOString(), status: "issued" };
+          expectedGeneration: enrollment.bindingGeneration, expiresAt: new Date(Date.now() + 900_000).toISOString(), status: "issued" };
         enrollment.pairing = pairing;
         return success({ workbench: enrollment, pairing, code: issuedCode }, { status: 201 });
       }
@@ -261,6 +304,9 @@ try {
   console.log("PASS desktop and mobile direct launch, blocked popup, timeout cancellation, explicit relay and confirmation");
   if (http) await browser("eval", "Object.defineProperty(crypto, 'randomUUID', { value: undefined })");
   await click("原机恢复");
+  await wait("选择「启动」");
+  await download(offline, ".sh");
+  await checkManualCommands();
   const readCommand = async () => (await browser("get", "value", 'textarea[aria-label="终端命令"]')).stdout.trim();
   assert.match(await readCommand(), /sh -s -- resume/);
   assert((await readCommand()).includes(server.url.origin + "/downloads/local-workbench/"));
@@ -272,7 +318,20 @@ try {
   await browser("fill", "#local-workbench-name", "新本地工作台");
   await browser("wait", ".ant-drawer-content-wrapper:not([class*=enter]):not([class*=motion]) #local-workbench-os");
   await browser("click", '#local-workbench-os label:has(input[value="windows"])');
-  await click("生成连接命令");
+  await click("继续");
+  await wait(downloadLabel);
+  await wait("绑定前请勿转发");
+  await switchLanguage("en-US");
+  await browser("set", "viewport", "320", "640");
+  await wait("Keep the file private");
+  await download(enrollment, ".cmd", enrollment.pairing, false, "en-US");
+  assert.equal((await browser("eval", "document.querySelector('.ms-work-drawer .ant-drawer-body').scrollWidth <= document.querySelector('.ms-work-drawer .ant-drawer-body').clientWidth")).stdout.trim(), "true");
+  await switchLanguage("zh-CN");
+  await browser("set", "viewport", "1440", "900");
+  const firstPairing = enrollment.pairing;
+  await download(enrollment, ".cmd", firstPairing);
+  await download(enrollment, ".cmd", firstPairing);
+  await checkManualCommands();
   await wait("复制命令");
   const command = await readCommand();
   assert.match(command, /bootstrap\.ps1/);
@@ -320,12 +379,22 @@ try {
   assert(afterIssuance.includes('button "管理「新本地工作台」"'));
   console.log("PASS separate workbench rows, secret-free recovery, and Windows enrollment");
 
+  await browser("reload");
+  await wait("继续配对");
+  await click("继续配对");
+  await wait("旧文件中未使用的配对码将失效");
+  await click("重新生成并下载");
+  await wait(downloadLabel);
+  assert.notEqual(firstPairing.id, enrollment.pairing.id);
+  await download(enrollment, ".cmd", enrollment.pairing, true);
+  await click("返回工作台");
+  await drawerClosed();
   await browser("scrollintoview", 'button[aria-label="管理「新本地工作台」"]');
   await click("管理「新本地工作台」");
   await wait("管理本地工作台");
   const unbound = (await browser("snapshot")).stdout;
   assert(unbound.includes("工作台 ID") && unbound.includes(enrollment.id));
-  assert(!unbound.includes("换机重新绑定"));
+  assert(!unbound.includes("换机重新绑定") && !unbound.includes(downloadLabel));
   await click("移除工作台登记");
   await wait("本机项目文件和会话会保留");
   await modalAccept();
@@ -336,9 +405,13 @@ try {
   await click("换机重新绑定");
   await browser("wait", "--fn", "document.querySelectorAll('.ms-work-drawer').length === 1");
   await browser("wait", ".ant-drawer-content-wrapper:not([class*=motion]):not([class*=enter]) .ms-work-drawer-footer button:last-child");
+  await browser("click", '#local-workbench-os label:has(input[value="windows"])');
   await browser("scrollintoview", ".ms-work-drawer-footer button:last-child");
   await browser("click", ".ms-work-drawer-footer button:last-child");
   await modalAccept();
+  await wait(downloadLabel);
+  await download(offline, ".cmd", offline.pairing);
+  await checkManualCommands();
   await wait("复制命令");
   assert((await readCommand()).includes(offline.id));
   assert.equal(offline.pairing.expectedGeneration, 1);
@@ -349,6 +422,7 @@ try {
   await click("有新版启动器可用，查看更新步骤");
   await wait("管理本地工作台");
   await wait("在原电脑上先执行停止命令，再执行启动命令");
+  assert(!(await browser("snapshot")).stdout.includes(downloadLabel));
   await browser("wait", 'textarea[aria-label="停止命令"]');
   await click("登录时启动");
   const login = (await browser("get", "value", 'textarea[aria-label="登录时启动命令"]')).stdout.trim();
@@ -398,6 +472,37 @@ try {
   assert(resume.includes("sh -s -- resume") && resume.includes(ready.id));
   await click("返回工作台");
   await drawerClosed();
+  ready.canDownloadManager = true;
+  await browser("reload");
+  await wait("办公室 Mac");
+  await click("有新版启动器可用，查看更新步骤");
+  await wait("3. 重启并更新");
+  await checkManualCommands();
+  await browser("wait", 'textarea[aria-label="登录时启动命令"]');
+  await switchLanguage("en-US");
+  await wait("3. Restart and update");
+  await wait("Run commands manually");
+  await browser("set", "viewport", "320", "640");
+  assert.equal((await browser("eval", "document.querySelector('.ms-work-drawer .ant-drawer-body').scrollWidth <= document.querySelector('.ms-work-drawer .ant-drawer-body').clientWidth")).stdout.trim(), "true");
+  await switchLanguage("zh-CN");
+  await click("返回工作台");
+  await drawerClosed();
+  await browser("set", "viewport", "1440", "900");
+  await click("管理「办公室 Mac」");
+  await wait(downloadLabel);
+  redirectTemplate = true;
+  await click(downloadLabel);
+  await wait("无法下载管理脚本。请重试，或展开「手动执行命令」复制命令。");
+  await switchLanguage("en-US");
+  await wait("Could not download the management script");
+  await switchLanguage("zh-CN");
+  redirectTemplate = false;
+  await download(ready, ".command");
+  await click("返回工作台");
+  await drawerClosed();
+  assert.equal(templates.length, 8);
+  await browser("set", "viewport", "390", "844");
+  console.log("PASS management script downloads, reissue, cross-system pairing, manual fallback and bilingual upgrade guide");
   const mobile = (await browser("snapshot")).stdout;
   assert(!mobile.includes("换机重新绑定"));
   await browser("scrollintoview", '[aria-label="待修复 Windows"]');
@@ -436,6 +541,13 @@ try {
     const old = (await browser("snapshot")).stdout;
     assert(!old.includes('button "在本机打开"'));
     assert(!old.includes("更新并重启"));
+    if (unavailable === "launcher") {
+      await click("管理「办公室 Mac」");
+      await wait(downloadLabel);
+      assert((await browser("snapshot")).stdout.includes("3. 重启并更新"));
+      await click("返回工作台");
+      await drawerClosed();
+    }
   }
   assert.equal(calls.length, 1);
   ready.allowedActions.push("openLocal");
@@ -468,7 +580,8 @@ try {
   await wait("办公室 Mac");
   console.log("PASS missing membership shows next steps, and temporary failures remain retryable");
 } catch (error) {
-  console.error((await browser("snapshot").catch(() => ({ stdout: "" }))).stdout);
+  console.error((await browser("snapshot").catch(() => ({ stdout: "" }))).stdout.split("\n")
+    .filter(line => !line.includes(issuedCode) && !line.includes("/bootstrap.")).join("\n"));
   throw error;
 } finally {
   await browser("close").catch(() => {});

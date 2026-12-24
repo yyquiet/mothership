@@ -14,7 +14,8 @@ afterAll(() => db?.client.end());
 test.skipIf(!url)("member can enroll two native workbenches and a repeated request issues no second code", async () => {
   await using catalog = await temporaryDatabase(url!, db!.client);
   const { identity, request, signInMember, scope, cookie: adminCookie } = await enterpriseFixture(catalog.db, workbenches.planLocalMemberWorkbenches);
-  const module = workbenches.createWorkbenchesModule({ db: catalog.db, identity, platformOrigin: "http://localhost" });
+  const module = workbenches.createWorkbenchesModule({ db: catalog.db, identity, platformOrigin: "http://localhost",
+    launcherRelease: { version: "1.0.0", autostart: false, systems: ["windows"] } });
   const app = createApp(identity.plugin, module.plugin);
   const cookie = await signInMember();
   const base = `/api/organizations/${scope.organizationId}/workbenches`;
@@ -28,6 +29,7 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   expect(created.status).toBe(201);
   expect(repeated.status).toBe(200);
   const first = (await created.json()).data as { workbench: { id: string }; pairing: { id: string }; code: string };
+  expect(first.workbench).not.toHaveProperty("canDownloadManager");
   expect((await repeated.json()).data).toMatchObject({ workbench: { id: first.workbench.id }, code: null });
   expect((await enroll(key, "不同设备")).status).toBe(409);
   expect((await enroll(crypto.randomUUID(), "第二台电脑")).status).toBe(201);
@@ -80,7 +82,7 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   expect(sent).toBe(1);
 
   const enabled = workbenches.createWorkbenchesModule({ db: catalog.db, identity, platformOrigin: "http://localhost",
-    launcherRelease: { version: "1.10.0", autostart: true, systems: ["windows"] },
+    launcherRelease: { version: "1.10.0", autostart: true, systems: ["windows"], management: true },
     runtimeRelease: { format: 1, bootstrapApi: 1, dshVersion: "1.0", bytes: 3, sha256: "a".repeat(64), keyId: "b".repeat(64),
       baseSha256: "c".repeat(64), sequence: 1, signature: "A".repeat(86), url: "/downloads/local-workbench/releases/1/runtime.json.gz" },
     updateLocal: async () => Response.json(null) });
@@ -90,6 +92,8 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   const [bound, pending] = await view();
   expect(bound).toHaveProperty("canToggleAutostart", true);
   expect(pending).not.toHaveProperty("canToggleAutostart");
+  expect(bound).toHaveProperty("canDownloadManager", true);
+  expect(pending).toHaveProperty("canDownloadManager", true);
   for (const version of ["1.9.0", "1.9.99", "1.10.0-rc.1"]) {
     await enabled.connections.heartbeat(deviceConnection, "ready", 1, false, undefined, version);
     expect((await view())[0]).toHaveProperty("launcherUpdateAvailable", true);
@@ -108,6 +112,17 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   expect(await enabled.connections.heartbeat(deviceConnection, "failed", 1, true)).toBe(true);
   expect(await actions()).not.toContain("openLocal");
   expect(await actions()).toContain("update");
+
+  // Rebinding targets the new OS, while management of the current device still targets Windows.
+  const managed = createApp(identity.plugin, enabled.plugin);
+  const rebind = await request(managed, base + "/" + first.workbench.id + "/pairings", {
+    cookie, headers: { "Idempotency-Key": crypto.randomUUID() },
+    body: { purpose: "rebind", expectedGeneration: 1, confirmRebind: true, targetOS: "macos" },
+  });
+  expect(rebind.status).toBe(201);
+  expect((await rebind.json()).data.workbench).not.toHaveProperty("canDownloadManager");
+  expect((await view())[0]).toHaveProperty("canDownloadManager", true);
+
   await enabled.connections.heartbeat(deviceConnection, "ready", 1, true, undefined, "1.0.0");
   enabled.close();
   expect((await view())[0]).not.toHaveProperty("launcherUpdateAvailable");
@@ -116,7 +131,36 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   const listed = await request(app, base, { cookie });
   const legacy = (await listed.json()).data;
   expect(legacy[0]).not.toHaveProperty("canToggleAutostart");
+  expect(legacy[0]).not.toHaveProperty("canDownloadManager");
   expect(legacy).toMatchObject([{ source: "local", connectionState: "offline" }, { source: "local", connectionState: "pending" }]);
+});
+
+test.skipIf(!url)("manager availability follows the requested OS on first issue, reissue and idempotent replay", async () => {
+  await using catalog = await temporaryDatabase(url!, db!.client);
+  const { identity, request, signInMember, scope } = await enterpriseFixture(catalog.db);
+  const module = workbenches.createWorkbenchesModule({ db: catalog.db, identity, platformOrigin: "http://localhost",
+    launcherRelease: { version: "1.10.0", autostart: true, systems: ["macos", "linux"], management: true } });
+  const app = createApp(identity.plugin, module.plugin);
+  const cookie = await signInMember();
+  const base = `/api/organizations/${scope.organizationId}/workbenches`;
+  async function issue(path: string, body: object, key = crypto.randomUUID(), status = 201) {
+    const result = await request(app, base + path, { cookie, headers: { "Idempotency-Key": key }, body });
+    expect(result.status).toBe(status);
+    return (await result.json()).data;
+  }
+  const key = crypto.randomUUID();
+  const initial = { name: "laptop", targetOS: "macos" };
+  const { workbench } = await issue("/local", initial, key);
+  expect(workbench.canDownloadManager).toBe(true);
+  expect(workbench).not.toHaveProperty("canToggleAutostart");
+  expect(await issue("/local", initial, key, 200)).toMatchObject({ workbench: { canDownloadManager: true }, code: null });
+  const path = "/" + workbench.id + "/pairings";
+  const windows = { purpose: "initial", expectedGeneration: 0, targetOS: "windows" };
+  const reissueKey = crypto.randomUUID();
+  expect((await issue(path, windows, reissueKey)).workbench).not.toHaveProperty("canDownloadManager");
+  expect((await issue(path, windows, reissueKey, 200)).workbench).not.toHaveProperty("canDownloadManager");
+  expect((await issue(path, { ...windows, targetOS: "linux" })).workbench.canDownloadManager).toBe(true);
+  module.close();
 });
 
 test.skipIf(!url)("permanent batch revocation cleans only local preferences and rolls back as a unit without a launcher", async () => {

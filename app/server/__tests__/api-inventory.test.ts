@@ -58,7 +58,7 @@ test("independent gateway and device upgrades use component paths", () => {
   expect(classify(download, "GET")).toBe("binary");
   report("GET", download);
   for (const path of ["/downloads/cloud-dsh/v1/bundles/:sha256", "/downloads/local-workbench/releases/:releaseId/:file",
-    ...["bootstrap.sh", "bootstrap.ps1", "release.json"].map(file => "/downloads/local-workbench/v1/" + file)]) {
+    ...["bootstrap.sh", "bootstrap.ps1", "release.json", "manage.cmd", "manage.sh", "manage.mjs"].map(file => "/downloads/local-workbench/v1/" + file)]) {
     expect(nativeProtocol(path)).toBe("release artifacts and bootstrap scripts");
     report("GET", path);
   }
