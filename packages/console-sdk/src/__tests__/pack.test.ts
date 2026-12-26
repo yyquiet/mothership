@@ -247,6 +247,14 @@ test("流式操作和模型限 POST，文件授权校验到空间", () => {
   expect(() => pack({ ...base, capabilities: { storage }, contributes: { operations: [op] } }, server)).toThrow("ask.storage");
 });
 
+test("既有品牌和普通操作包仍可使用旧契约范围", () => {
+  for (const host of ["2.0.0", "~2.0.0", "^2.0.0", "2.1.0", "~2.1.0", "^2.1.0", "<2.2.0"]) {
+    expect(unpack(pack({ ...manifest, host })).manifest.appearance?.name).toBe("ACME");
+    expect(unpack(pack({ ...ask, host }, server)).manifest.host).toBe(host);
+  }
+  expect(() => pack({ ...ask, host: "^3" }, server)).toThrow("host");
+});
+
 test("2.0 锁版包不能启用传输，2.1 普通操作仍可签票", () => {
   const old = unpack(pack({ ...ask, host: "2.0.0" }, server));
   expect(old.manifest.operations[0].transfers).toBeUndefined();
@@ -254,8 +262,9 @@ test("2.0 锁版包不能启用传输，2.1 普通操作仍可签票", () => {
   expect(() => pack({ ...base, contributes: { operations: [operation] } }, server)).toThrow("ask.storage");
   const bundle = { ...base, host: "2.1.0", capabilities: { storage }, features: { view: { name: "查看", requires: ["storage.docs"] } },
     contributes: { operations: [{ ...operation, feature: "view", storage: "docs" }] } };
-  expect(unpack(pack(bundle, server)).manifest.operations[0].transfers).toBe(true);
-  expect(() => pack({ ...bundle, host: "2.0.0" }, server)).toThrow("host");
+  for (const host of ["2.1.0", "~2.1.0", "^2.1.0", "<2.2.0"])
+    expect(unpack(pack({ ...bundle, host }, server)).manifest.operations[0].transfers).toBe(true);
+  for (const host of ["2.0.0", "~2.0.0"]) expect(() => pack({ ...bundle, host }, server)).toThrow("host");
 });
 
 // 显式标注数组类型会拓宽资源键，处理器仍须拿到同一个只读空间接口。
@@ -280,7 +289,7 @@ const _catalog: Activate<typeof catalog> = () => ({ resources: {
 test("只读空间要求 2.2、明确可读授权和独立功能绑定，拒绝单文件和混合声明", () => {
   const [search] = catalog.contributes.resources;
   expect(unpack(pack(catalog, server)).manifest.resources[0].storage).toEqual(search.storage);
-  for (const host of ["2.0.0", "2.1.0", "~2.1.0"]) expect(() => pack({ ...catalog, host }, server)).toThrow("host");
+  for (const host of ["2.0.0", "2.1.0", "~2.1.0", "<2.2.0"]) expect(() => pack({ ...catalog, host }, server)).toThrow("host");
   expect(() => pack({ ...catalog, features: { view: { name: "查看" } } }, server)).toThrow("search.storage");
   expect(() => pack({ ...catalog, capabilities: { storage: { docs: { purpose: "写入", permissions: ["write"] } } } }, server))
     .toThrow("search.storage");
