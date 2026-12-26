@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { theme } from "antd";
-import { brandPalettes, colors, mothershipDarkTheme } from "../theme";
+import { defaultBrand } from "../brand";
+import { antThemes } from "../provider";
+import { brandPalettes, colors } from "../theme";
+
+const darkTheme = antThemes(defaultBrand).dark;
 
 function rgb(color: string): number[] {
   if (!color.startsWith("#")) return color.match(/[\d.]+/g)!.map(Number);
@@ -36,21 +40,21 @@ test("brand roles preserve legibility for extreme primary colors across both pal
 });
 
 test("dark tooltip text stays readable after Ant Design derives its spotlight background", () => {
-  const tokens = theme.getDesignToken({ ...mothershipDarkTheme, algorithm: theme.darkAlgorithm });
+  const tokens = theme.getDesignToken(darkTheme);
   expect(contrast(tokens.colorTextLightSolid, tokens.colorBgSpotlight)).toBeGreaterThanOrEqual(4.5);
 });
 
 test("dark danger buttons retain readable labels across resting, hover and active fills", () => {
-  const tokens = theme.getDesignToken({ ...mothershipDarkTheme, algorithm: theme.darkAlgorithm });
-  const button = mothershipDarkTheme.components!.Button!;
+  const tokens = theme.getDesignToken(darkTheme);
+  const button = darkTheme.components!.Button!;
   const foreground = button.dangerColor ?? tokens.colorTextLightSolid;
   for (const fill of [button.colorError ?? tokens.colorError, button.colorErrorHover ?? tokens.colorErrorHover,
     button.colorErrorActive ?? tokens.colorErrorActive]) expect(contrast(foreground, fill)).toBeGreaterThanOrEqual(4.5);
 });
 
 test("dark switch thumbs stay distinguishable on checked, hover and unchecked tracks", () => {
-  const tokens = theme.getDesignToken({ ...mothershipDarkTheme, algorithm: theme.darkAlgorithm });
-  const control = mothershipDarkTheme.components!.Switch!;
+  const tokens = theme.getDesignToken(darkTheme);
+  const control = darkTheme.components!.Switch!;
   for (const fill of [control.colorPrimary ?? tokens.colorPrimary, control.colorPrimaryHover ?? tokens.colorPrimaryHover,
     tokens.colorTextQuaternary]) expect(contrast(control.handleBg!, fill, tokens.colorBgContainer)).toBeGreaterThanOrEqual(3);
 });

@@ -1,13 +1,14 @@
 import { syncWorkbenchLanguage } from "./language.mjs";
+import { createPresentationStore } from "./presentation.mjs";
 import { installLocale, msg, displayLocale, subscribeLocale } from "../locale.mjs";
 import { createElement as h, useEffect, useState, useSyncExternalStore } from "react";
-import { createBrandStore, defaultBrand } from "@mothership/ui/brand";
+import { defaultBrand } from "@mothership/ui/brand";
 import { styles } from "./styles.mjs";
 import { createWorkbenchAccount } from "./account.mjs";
 import { installWorkbenchConnection } from "./connection.mjs";
 import { apiData } from "../api.mjs";
 import { AccountMenu, glyph } from "./account-menu.mjs";
-import { dshWorkbenchAppearancePath, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchReconnectEvent, readWorkbenchContext, workbenchReconnectUrl } from "../../contracts.ts";
+import { dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchReconnectEvent, readWorkbenchContext, workbenchReconnectUrl } from "../../contracts.ts";
 
 export const inject = ["locale", "configForms", "slots", "connection"];
 
@@ -39,18 +40,15 @@ function RecoveryAction({ recovery, wide, reconnect, hasTarget, name = defaultBr
 /** Decorates the original Web client; all native navigation and session behavior stay owned by DSH. */
 export function apply(ctx) {
   installLocale(ctx, "mothership.workbench");
-  const account = createWorkbenchAccount();
-  const appearance = createBrandStore(async signal => {
-    const response = await fetch(dshWorkbenchAppearancePath, { credentials: "same-origin", cache: "no-store", redirect: "error", signal });
-    return apiData(await response.json(), response);
-  });
-  const useBrand = () => useSyncExternalStore(appearance.subscribe, appearance.getSnapshot);
   let consoleUrl;
   const configuredUrl = window.__MOTHERSHIP_WORKBENCH__?.consoleUrl;
   if (configuredUrl) {
     const url = new URL(configuredUrl);
     if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) consoleUrl = url.origin;
   }
+  const presentation = createPresentationStore({ consoleUrl });
+  const account = createWorkbenchAccount(fetch, consoleUrl ? presentation.revoke : undefined);
+  const useBrand = () => useSyncExternalStore(presentation.subscribe, () => presentation.getSnapshot().brand);
   let recoveryProps;
   if (consoleUrl) {
     if (ctx.configForms && ctx.locale) ctx.effect(() => syncWorkbenchLanguage(ctx, consoleUrl));
@@ -62,17 +60,30 @@ export function apply(ctx) {
     };
     try { context = target(JSON.parse(sessionStorage.getItem(dshWorkbenchContextKey))); } catch { /* Storage is optional; the authenticated probe can supply the hints. */ }
     const reconnect = () => location.assign(workbenchReconnectUrl(consoleUrl, context, location.pathname + location.search + location.hash));
+    const revoke = () => {
+      account.revoke();
+      presentation.revoke();
+    };
     const adapter = installWorkbenchConnection(ctx.connection, {
       direct: /^l-[a-f0-9-]{36}\.[a-f0-9]{32}\.localhost$/.test(location.hostname),
       reconnect, available: () => navigator.onLine && !document.hidden,
       check: async signal => {
+        const recovering = adapter.recovery.getSnapshot().status === "connecting";
+        const resumePresentation = presentation.beginConnectionCheck(recovering);
+        const resumeAccount = account.beginConnectionCheck(recovering);
         const response = await fetch(dshWorkbenchConnectionPath, { credentials: "same-origin", cache: "no-store", redirect: "error", signal });
+        if (!signal.aborted && (response.status === 401 || response.status === 403)) revoke();
         if (response.status === 200) {
           const value = target(apiData(await response.json(), response));
           signal.throwIfAborted();
           if (!value || context && (context.workspaceId !== value.workspaceId || context.userId !== value.userId ||
               context.organizationId !== value.organizationId || context.mode !== value.mode)) {
+            revoke();
             throw Error("Invalid workbench identity");
+          }
+          if (context) {
+            void resumePresentation();
+            void resumeAccount();
           }
           context = value;
           try { sessionStorage.setItem(dshWorkbenchContextKey, JSON.stringify(context)); } catch { /* Keep the in-memory context. */ }
@@ -103,9 +114,10 @@ export function apply(ctx) {
     style.textContent = styles;
     document.head.append(style);
     const publish = () => {
+      const { brand, visualTheme, themeKey } = presentation.getSnapshot();
       const identity = account.getSnapshot();
       window.dispatchEvent(new CustomEvent("mothership:presentation", { detail: {
-        brand: appearance.getSnapshot(),
+        brand, visualTheme, themeKey,
         name: identity && (identity.name || identity.email),
         device: identity?.workbench?.source === "cloud" ? msg("cloudWorkspace") : identity?.workbench?.name,
       } }));
@@ -113,8 +125,8 @@ export function apply(ctx) {
     window.addEventListener("mothership:presentation-request", publish);
     const unsubscribe = account.subscribe(publish);
     const stopLanguage = subscribeLocale(publish);
-    const stopBrand = appearance.subscribe(publish);
-    const stop = appearance.start();
+    const stopPresentation = presentation.subscribe(publish);
+    const stop = presentation.start({ onVisible: !!consoleUrl });
     const refresh = () => { if (document.visibilityState !== "hidden") void account.refresh(); };
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
@@ -122,14 +134,14 @@ export function apply(ctx) {
     return () => {
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
-      unsubscribe();
-      stop();
-      stopBrand();
-      style.remove();
       window.removeEventListener("mothership:presentation-request", publish);
-      window.dispatchEvent(new Event("mothership:presentation"));
+      unsubscribe();
       stopLanguage();
+      stopPresentation();
+      stop();
+      style.remove();
       account.dispose();
+      window.dispatchEvent(new Event("mothership:presentation"));
     };
   });
   ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({ name: "sidebar.footer.action", id: "@mothership/dsh-workbench" },

@@ -1,0 +1,60 @@
+/* Include overlays rendered through Ant Design’s body portals. */
+:root .ms-work-drawer.ant-drawer-section,
+:root .ms-work-drawer .ant-drawer-section {
+  border-radius: 0;
+  background: var(--ms-surface);
+  border-inline-start: 1px solid var(--ms-divider);
+}
+:root .ms-work-drawer .ant-drawer-header {
+  min-height: 72px;
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--ms-divider);
+  align-items: center;
+}
+:root .ms-work-drawer .ant-drawer-title {
+  font-size: 18px;
+  line-height: 28px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+:root .ms-work-drawer .ant-drawer-header-title { min-width: 0; }
+:root .ms-work-drawer .ant-drawer-close { order: 1; margin-inline: 8px 0; flex-shrink: 0; }
+:root .ms-work-drawer .ant-drawer-body { padding: 24px; }
+:root .ms-work-drawer .ant-drawer-footer {
+  border-top: 1px solid var(--ms-divider);
+  padding: 14px 24px max(14px, env(safe-area-inset-bottom));
+  background: var(--ms-surface);
+}
+:root :is(.ms-work-drawer-footer, .ant-modal-footer, .ant-modal-confirm-btns) .ant-btn {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--ms-control-height);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:root .ant-modal-container {
+  background: var(--ms-surface);
+  border: 1px solid var(--ms-divider);
+  border-radius: var(--ms-card-radius);
+}
+:root :is(.ant-modal-title, .ant-modal-confirm-title) {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 28px;
+  overflow-wrap: anywhere;
+}
+:root .ant-modal-body { overflow-wrap: anywhere; }
+:root :is(.ant-modal-footer, .ant-modal-confirm-btns) {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+:root :is(.ant-modal-footer, .ant-modal-confirm-btns) .ant-btn { margin-inline-start: 0; }
+
+@media (max-width: 760px) {
+  :root .ms-work-drawer .ant-drawer-header { padding: 14px 16px; }
+  :root .ms-work-drawer .ant-drawer-body { padding: 18px 16px; }
+  :root .ms-work-drawer .ant-drawer-footer { padding: 12px 16px max(12px, env(safe-area-inset-bottom)); }
+  :root :is(.ms-work-drawer-footer, .ant-modal-footer, .ant-modal-confirm-btns) .ant-btn { min-height: max(40px, var(--ms-control-height)); }
+}

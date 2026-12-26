@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createWorkbench } from "../../../app/server/workbench/gateway.ts";
+import { illustrated, standard } from "../../../app/web/src/__tests__/theme-fixture.ts";
 import { workbenchReply } from "./workbench-reply.mjs";
 
 const [artifacts, output] = process.argv.slice(2);
@@ -13,7 +14,7 @@ await mkdir(output, { recursive: true });
 const run = promisify(execFile);
 const container = "mothership-recovery-" + crypto.randomUUID();
 const session = container;
-const browser = (...args) => run("agent-browser", ["--session", session, ...args], { timeout: 45000 });
+const browser = (...args) => run("agent-browser", ["--session", session, "--init-script", resolve("app/web/src/__tests__/chinese-browser.js"), ...args], { timeout: 45000 });
 const evaluate = async code => JSON.parse((await browser("--json", "eval", code)).stdout).data.result;
 const workspaceId = crypto.randomUUID(), organizationId = crypto.randomUUID(), userId = crypto.randomUUID(), memberId = crypto.randomUUID();
 const actor = { userId, email: "recovery@example.test", name: "恢复测试成员", permissions: {}, platformRoles: [] };
@@ -22,11 +23,12 @@ const workspace = { id: workspaceId, organizationId, memberId, state: "ready", o
 let workbench, gateway, workspaceOrigin;
 const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const enterprise = { name: "协作工作台".repeat(8), title: "协作中心", preset: "ocean", logo };
-let brand = enterprise;
+let brand = enterprise, theme = null, restarting = false;
 const consoleServer = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const url = new URL(request.url), path = url.pathname;
   if (path === "/api/console-extensions/catalog") return workbenchReply([]);
   if (path === "/api/console-extensions/appearance") return workbenchReply(brand);
+  if (path === "/api/console-extensions/theme") return workbenchReply({ choices: [], theme });
   if (path === "/api/me") return workbenchReply(actor);
   if (path === "/api/account-sessions") return workbenchReply([]);
   if (path === "/api/organizations") return workbenchReply([{ id: organizationId, name: "恢复测试组织", active: true, role: "member",
@@ -53,7 +55,7 @@ async function nativeReady() {
   return evaluate(`(() => {
     // The previous onboarding dialog can remain visible and disabled while the next one opens.
     for (const [prompt, label] of [["预览版说明", "继续"], ["添加一个 API Key", "稍后配置"]]) {
-      if (!document.body.innerText.includes(prompt)) continue;
+      if (!document.body?.innerText.includes(prompt)) continue;
       [...document.querySelectorAll("button:enabled")].find(button => button.innerText.trim() === label)?.click();
       return false;
     }
@@ -61,21 +63,27 @@ async function nativeReady() {
   })()`);
 }
 try {
+  // Use the same VM-visible mount root as the built plugins, even from a temporary checkout.
+  const probe = resolve(artifacts, "native-recovery-host.mjs");
+  await copyFile(new URL("./native-recovery-host.mjs", import.meta.url), probe);
   await run("docker", ["run", "-d", "--rm", "--name", container, "-p", "127.0.0.1::3091",
     "-e", "PROBE_CONSOLE_URL=" + consoleServer.url.origin,
     "-v", resolve(artifacts, "workbench") + ":/opt/mothership/workbench:ro",
     "-v", resolve(artifacts, "appearance") + ":/opt/mothership/appearance:ro",
-    "-v", resolve("packages/dsh-integration/__tests__/native-recovery-host.mjs") + ":/probe.mjs:ro",
+    "-v", probe + ":/probe.mjs:ro",
     "--entrypoint", "node", process.env.CLOUD_DSH_TEST_IMAGE ?? "mothership-dsh:0.1.0", "/probe.mjs"]);
   const mapping = (await run("docker", ["port", container, "3091/tcp"])).stdout.trim();
   const clusterUrl = new URL("http://" + mapping);
   await until(async () => (await fetch(new URL("/__probe/control", clusterUrl)).catch(() => null))?.ok, "native DSH readiness");
   const initialize = () => {
-    workbench = createWorkbench({ identity: { actor: async headers => headers.get("cookie")?.includes("identity=fixture") ? actor : null },
+    workbench = createWorkbench({ platformOrigin: consoleServer.url, identity: { actor: async headers => headers.get("cookie")?.includes("identity=fixture") ? actor : null },
       appearance: () => brand,
+      workbenchAppearance: async id => ({ brand, theme: id === userId ? theme : null }),
       cloudRelease: { consoleOrigin: consoleServer.url.origin,
         descriptor: { format: 1, bootstrapApi: 1, dshVersion: "1.0.0", sha256: "a".repeat(64), bytes: 42 } },
       workspaces: { ownedTarget: async (current, org, id) => current.userId === userId && org === organizationId && id === workspaceId ? target : null,
+        ownedConnection: async (current, org, id) => current.userId === userId && org === organizationId && id === workspaceId ?
+          { target: restarting ? null : target } : null,
         adminTarget: async () => { throw Error("Not used"); } },
       cluster: { url: clusterUrl, key: "fixture" }, relaySecret: "fixture-relay", domain: "localhost", port, secure: false,
       viewer: async () => Response.json({ name: actor.name, email: actor.email, organizationName: "恢复测试组织" }) });
@@ -116,6 +124,31 @@ try {
   brand = enterprise;
   await evaluate('window.dispatchEvent(new Event("focus"))');
   await until(async () => (await brandState()).name === enterprise.name, "selected brand restored");
+  for (const contribution of [illustrated, standard, null]) {
+    theme = contribution;
+    await evaluate('window.dispatchEvent(new Event("focus"))');
+    await until(async () => {
+      const state = await brandState();
+      return state.name === enterprise.name && (theme ? state.token.includes(theme.light.brand) : state.token === selected.token);
+    }, "managed theme selection or revocation");
+    if (theme === illustrated) {
+      await until(() => evaluate('document.querySelector(".ms-dsh-theme-scene")?.naturalWidth > 0'), "native hero image");
+      for (const [width, height] of [[1440, 900], [390, 844], [320, 640], [1280, 600]]) {
+        await browser("set", "viewport", String(width), String(height));
+        await until(() => evaluate(`innerWidth === ${width} && document.documentElement.scrollWidth <= innerWidth`), "theme viewport " + width);
+        await sleep(400);
+        const bounds = await evaluate(`(() => {
+          const scene = document.querySelector(".ms-dsh-theme-scene").getBoundingClientRect();
+          return { width: scene.width, height: scene.height, left: scene.left, right: scene.right };
+        })()`);
+        await browser("screenshot", join(output, width === 1440 ? "illustrated.png" : "illustrated-" + width + ".png"));
+        assert(bounds.width >= Math.min(width * .7, 520) && bounds.height > 0 && bounds.left >= 0 && bounds.right <= width,
+          "native panorama must fit the conversation at " + width + " " + JSON.stringify(bounds));
+      }
+      await browser("set", "viewport", "1440", "900");
+    } else assert.equal(await evaluate('!!document.querySelector(".ms-dsh-theme-scene")'), false);
+  }
+  console.log("PASS native theme selection, artwork and withdrawal");
   console.log("PASS native brand refresh, title, favicon, palette and fallback without reloading");
   assert.equal(await evaluate("window.opener === null"), true);
   await browser("tab", "t1");
@@ -123,7 +156,15 @@ try {
   await browser("tab", "t2");
   const openAccount = async () => {
     await until(nativeReady, "onboarding settled after focus");
-    return browser("find", "role", "button", "click", "--name", "恢复测试成员，账号菜单", "--exact");
+    await until(() => evaluate(`(() => {
+      const button = document.querySelector(".ms-dsh-account-trigger");
+      if (!button) return false;
+      const r = button.getBoundingClientRect();
+      return r.left >= 0 && r.width > 0 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest("button") === button;
+    })()`), "visible account menu trigger");
+    if (!await evaluate('!!document.querySelector(".ms-dsh-account-menu:popover-open")'))
+      await browser("find", "role", "button", "click", "--name", "恢复测试成员，账号菜单", "--exact");
+    await browser("wait", ".ms-dsh-account-menu:popover-open");
   };
   await openAccount();
   await browser("click", ".ms-dsh-account-menu:popover-open a");
@@ -156,6 +197,8 @@ try {
     await browser("find", "role", "button", "click", "--name", "取消", "--exact");
   }
   await browser("set", "viewport", "1440", "900");
+  await until(() => evaluate('innerWidth === 1440 && !!document.querySelector("[data-sidebar-toggle]")'), "desktop rail after mobile");
+  await evaluate('Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished)).then(() => true)');
   await openAccount();
   await evaluate('window.__beforeRestart = true; history.replaceState(null, "", "#restart-return")');
   await browser("find", "role", "button", "click", "--name", "重启 DSH", "--exact");
@@ -169,16 +212,29 @@ try {
   await control(true);
   await until(() => evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent.includes("正在重新连接")'), "native disconnect recognition");
   assert(await evaluate('!document.querySelector(".ms-dsh-recovery button")'), "automatic recovery has no manual reconnect action");
+  restarting = true;
+  theme = illustrated;
+  await evaluate('window.dispatchEvent(new Event("focus"))');
+  await until(() => evaluate('!document.title.includes("恢复测试成员")'), "account unavailable during restart");
+  assert.equal((await brandState()).name, enterprise.name);
   await sleep(7000);
+  restarting = false;
   await control(false);
   await until(() => evaluate('!document.querySelector(".ms-dsh-recovery-status")'), "automatic native recovery");
   assert.equal(await evaluate("window.__recoveryProbe"), "same-page");
   assert(await evaluate('!document.querySelector(".ms-dsh-recovery button")'), "successful recovery keeps the manual action hidden");
   console.log("PASS native generation loss, bounded retries and recovery without reloading");
+  await until(() => evaluate('document.querySelector(".ms-dsh-theme-scene")?.naturalWidth > 0 && document.title.includes("恢复测试成员")'),
+    "restored theme and account on the original page after restart");
+  console.log("PASS appearance and account recover after an authorized cloud restart");
   // A gateway restart drops only its process-local ticket, while the original platform login remains valid.
   await gateway.stop();
   initialize();
   await until(() => evaluate('document.querySelector(".ms-dsh-recovery button")?.title.includes("工作台访问已失效")'), "401 terminates native retries");
+  await until(async () => (await brandState()).name === "Mothership" && await evaluate('!document.querySelector(".ms-dsh-theme-scene")'),
+    "denied connection removes prior brand and theme without a focus event");
+  await until(() => evaluate('!document.title.includes("恢复测试成员") && !document.querySelector(".ms-dsh-account-name")?.textContent.includes("恢复测试成员")'),
+    "denied connection removes the old account without a focus event");
   assert(await evaluate('!!document.querySelector(".ms-dsh-recovery button")'), "authorization failure exposes manual recovery");
   assert(await evaluate('document.querySelector(".ms-dsh-recovery").innerText.trim() === "重新连接" && document.querySelector(".ms-dsh-recovery").getBoundingClientRect().bottom <= document.querySelector(".ms-dsh-account-trigger").getBoundingClientRect().top'), "one recovery row above the account");
   for (const [width, height] of [[1440, 900], [390, 844], [320, 720]]) {
@@ -187,9 +243,20 @@ try {
     assert(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "recovery does not overflow the viewport");
   }
   await browser("set", "viewport", "1440", "900");
+  // The responsive sidebar can remain collapsed after the mobile checks.
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+  if (await evaluate(`!!document.querySelector('button[aria-label="打开侧边栏"]')?.getClientRects().length`))
+    await browser("find", "role", "button", "click", "--name", "打开侧边栏", "--exact");
+  await until(() => evaluate(`(() => {
+    const button = document.querySelector(".ms-dsh-recovery button");
+    if (!button) return false;
+    const r = button.getBoundingClientRect();
+    return r.left >= 0 && r.width > 0 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest("button") === button;
+  })()`), "desktop reconnect action");
   await browser("find", "role", "button", "click", "--name", "重新连接工作台", "--exact");
   await until(async () => (await browser("get", "url")).stdout.trim() === workspaceOrigin + "/#recovery-return", "reauthorized browser handoff preserving the original path");
   await until(nativeReady, "native ready after handoff");
+  await until(() => evaluate('document.querySelector(".ms-dsh-theme-scene")?.naturalWidth > 0'), "theme restored after fresh handoff");
   console.log("PASS gateway restart → 401 → explicit reconnect → console identity check → fresh handoff");
   if (!process.argv.includes("--skip-deadline")) {
     await control(true);
@@ -203,6 +270,11 @@ try {
     console.log("PASS expired recovery remains terminal after online/focus events");
   }
 } catch (error) {
+  console.error("Client state", await evaluate(`({
+    appearance: document.documentElement.dataset.mothershipAppearance, managed: !!window.__MOTHERSHIP_WORKBENCH__?.consoleUrl,
+    plugins: window.__DSH_BOOT__?.entries?.map(row => row.id).filter(name => name.startsWith("@mothership/")),
+    workbench: performance.getEntriesByType("resource").filter(row => row.name.includes("/api/v1/workbench/")).map(row => [new URL(row.name).pathname, row.responseStatus])
+  })`).catch(() => null));
   console.error("Browser state:", await evaluate('({hidden:document.hidden,status:document.querySelector(".ms-dsh-recovery-status")?.textContent,requests:performance.getEntriesByType("resource").filter(row=>row.name.includes("/api/")).slice(-8).map(row=>({path:new URL(row.name).pathname,status:row.responseStatus}))})').catch(() => null));
   console.error("Native fixture:", (await run("docker", ["logs", container, "--tail", "15"]).catch(() => ({ stdout: "", stderr: "" }))));
   await browser("find", "role", "button", "click", "--name", "Show Error", "--exact").catch(() => {});

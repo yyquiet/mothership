@@ -127,5 +127,12 @@
   "references_one": "{{count}} reference",
   "keptSuccessfulItemsShowingNewResults_one": "Kept {{count}} successful item. Showing new results for failed items only.",
   "importDrafts": "Import selected as drafts ({{count}})",
-  "bulkUpload": "Bulk upload"
+  "bulkUpload": "Bulk upload",
+  "skillName": "Skill name",
+  "inspectDetails": "Skill details",
+  "manageAccess": "Manage access",
+  "package": "Skill package",
+  "draftPackage": "Draft package",
+  "clearFilters": "Clear filters",
+  "pageDescription": "Manage Skill packages, releases and access."
 }

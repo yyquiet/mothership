@@ -159,6 +159,7 @@
   "persistence": "持久化",
   "pendingConfiguration": "待应用配置",
   "statusRefreshesAutomaticallyAfterServerConfirmation": "状态会自动刷新，服务端确认操作完成后更新。",
+  "retryWorkspaceDeletion": "重试删除工作台及数据",
   "retryAction": "重试操作",
   "runDiagnostics": "运行诊断",
   "computeInstance": "计算实例",
@@ -205,5 +206,15 @@
   "leaseDays": "{{count}} 天",
   "leaseMinutes": "{{count}} 分钟",
   "leaseSeconds": "{{count}} 秒",
-  "admissionChecks": "请核对{{scope}}的连接、调度状态与清单完整性，并检查{{capacity}}。"
+  "admissionChecks": "请核对{{scope}}的连接、调度状态与清单完整性，并检查{{capacity}}。",
+  "workspaceOwner": "所属成员",
+  "workspaceConfiguration": "工作台配置",
+  "searchWorkspaceOrMember": "搜索工作台、成员或组织",
+  "cloudWorkspaceDescription": "选择云端工作台或已登记的本地设备。",
+  "cloudWorkspaceOnlyDescription": "查看云端工作台状态与运行资源。",
+  "computeRunning": "计算实例运行中",
+  "noMatchingWorkspaces": "没有符合条件的工作台",
+  "noAssignedWorkspaces": "暂无已分配工作台",
+  "clearWorkspaceFilters": "清空筛选",
+  "workspaceForMember": "{{name}} 的工作台"
 }

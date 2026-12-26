@@ -271,5 +271,14 @@
   "revokeAccepted": "This invitation was already accepted and can’t be revoked. Refresh the list.",
   "revokeRevoked": "This invitation was already revoked. Refresh the list.",
   "revokeExpired": "This invitation has expired and can’t be revoked. Refresh the list and send a new invitation if needed.",
-  "passwordUnavailable": "This account has no sign-in password. Contact your administrator."
+  "passwordUnavailable": "This account has no sign-in password. Contact your administrator.",
+  "organizationOverview": "Organization overview",
+  "searchOrganizations": "Search organization names",
+  "searchUsersOrOrganizations": "Search name, email or organization",
+  "accountInformation": "Account information",
+  "noMatchingOrganizations": "No matching organizations",
+  "noOrganizations": "No organizations",
+  "noMatchingUsers": "No matching users",
+  "noUsers": "No users",
+  "clearFilters": "Clear filters"
 }

@@ -5,14 +5,21 @@ import { KnowledgeDetail, ResourcePreference } from "./preferences.mjs";
 import { dshUsageReasons, dshWorkbenchReconnectEvent } from "../../contracts.ts";
 
 const categories = [
-  { id: "model", get label() { return msg("modelsUsage"); }, get title() { return msg("availableModels"); } },
-  { id: "skill", label: "Skills", get title() { return msg("availableSkills"); } },
-  { id: "mcp", label: "MCP", get title() { return msg("availableMCPServices"); } },
-  { id: "knowledge", get label() { return msg("knowledgeBases"); }, get title() { return msg("availableKnowledgeBases"); } },
-  { id: "extensionResource", get label() { return msg("extensionResources"); }, get title() { return msg("availableExtensionResources"); } },
-  { id: "agent", label: "Agents", get title() { return msg("availableAgents"); } },
+  { id: "model", labelKey: "modelsUsage", titleKey: "availableModels" },
+  { id: "skill", labelKey: "skills", titleKey: "availableSkills" },
+  { id: "mcp", labelKey: "mcp", titleKey: "availableMCPServices" },
+  { id: "knowledge", labelKey: "knowledgeBases", titleKey: "availableKnowledgeBases" },
+  { id: "extensionResource", labelKey: "extensionResources", titleKey: "availableExtensionResources" },
+  { id: "agent", labelKey: "agents", titleKey: "availableAgents" },
 ];
-const kindLabel = { get model() { return msg("model"); }, skill: "Skill", mcp: "MCP", get knowledge() { return msg("knowledgeBases"); }, get extensionResource() { return msg("extensionResources"); }, agent: "Agent" };
+const kindLabel = {
+  get model() { return msg("model"); },
+  get skill() { return msg("skill"); },
+  get mcp() { return msg("mcp"); },
+  get knowledge() { return msg("knowledgeBases"); },
+  get extensionResource() { return msg("extensionResources"); },
+  get agent() { return msg("agent"); },
+};
 const currency = formatter(Intl.NumberFormat, { style: "currency", currency: "CNY", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const unitPrice = formatter(Intl.NumberFormat, { style: "currency", currency: "CNY", maximumFractionDigits: 8 });
 const count = formatter(Intl.NumberFormat);
@@ -135,7 +142,7 @@ function ResourceTabs({ category, id, catalog, select }) {
   return h("div", { className: "msr-tabs", role: "tablist", "aria-label": msg("resourceCategories"), onKeyDown: handleKey }, categories.map(tab => {
     const selected = tab.id === category;
     return h(Button, { key: tab.id, id: `${id}-${tab.id}`, role: "tab", "aria-selected": selected, tabIndex: selected ? 0 : -1,
-      "aria-controls": `${id}-content`, onClick: () => select(tab.id) }, h("span", null, tab.label), catalog &&
+      "aria-controls": `${id}-content`, onClick: () => select(tab.id) }, h("span", null, msg(tab.labelKey)), catalog &&
       h("span", { className: "msr-counter" }, catalog.unavailableKinds?.includes(tab.id) ? "—" : catalog.resources.filter(item => item.kind === tab.id).length));
   }));
 }
@@ -222,6 +229,8 @@ function Usage({ snapshot, expanded, toggle, retry }) {
 function ResourceList({ category, snapshot, query, setQuery, open, refresh, changePreference }) {
   const { catalog, status, refreshing } = snapshot;
   const [filter, setFilter] = useState("all");
+  const resourceName = msg(category.labelKey);
+  const title = msg(category.titleKey);
   const items = catalog.resources.filter(item => item.kind === category.id);
   const unavailable = catalog.unavailableKinds?.includes(category.id);
   const ordinary = ["skill", "mcp", "knowledge", "extensionResource"].includes(category.id);
@@ -230,13 +239,13 @@ function ResourceList({ category, snapshot, query, setQuery, open, refresh, chan
   const term = query.trim().toLocaleLowerCase();
   const results = items.filter(item => [item.name, item.key, item.description].some(value => value.toLocaleLowerCase().includes(term)) &&
     (filter === "all" || item.preference && item.preference.enabled === (filter === "on")));
-  return h("section", { className: "msr-list-area", "aria-label": category.title },
+  return h("section", { className: "msr-list-area", "aria-label": title },
     ordinary && h("div", { className: "msr-preference-explanation" }, h(ResourceIcon, { name: "info", size: 16 }),
       h("div", null, h("strong", null, msg("onlyAffectsStandardChatsInThisWorkspace")), h("p", null, msg("enabledOnFirstGrantChangesApplyAfter")))),
-    h("div", { className: "msr-list-heading" }, h("div", null, h("h2", null, category.title),
+    h("div", { className: "msr-list-heading" }, h("div", null, h("h2", null, title),
       h("p", { className: "msr-muted" }, msg("providedByMothership", { v0: catalog.context.organizationName, v1: category.id === "model" ? msg("personalQuotaIsSharedAcrossOrganizations")
         : unavailable ? msg("verificationUnavailable") : ordinary ? msg("enabled2", { v0: controllable.filter(item => item.preference.enabled).length, v1: controllable.length }) : "" }))),
-    h(Search, { label: msg("search", { v0: category.label }), value: query, onChange: setQuery, placeholder: msg("searchByNameKeyOrPurpose") })),
+    h(Search, { label: msg("search", { v0: resourceName }), value: query, onChange: setQuery, placeholder: msg("searchByNameKeyOrPurpose") })),
     ordinary && h("div", { className: "msr-filters", "aria-label": msg("standardChatAvailability") },
       ...[["all", msg("all")], ["on", msg("enabled")], ["off", msg("disabled")]].map(([value, text]) =>
         h(Button, { key: value, "aria-pressed": filter === value, onClick: () => setFilter(value) }, text)),
@@ -270,7 +279,7 @@ function ResourceList({ category, snapshot, query, setQuery, open, refresh, chan
           ...item.usedByAgents.map(agent => h(Button, { key: agent.versionId, disabled: status !== "ready",
             onClick: event => open(agent, event.currentTarget) }, `${agent.name} · v${agent.number}`))));
     }))
-      : h(Placeholder, { title: unavailable ? msg("couldNotLoad", { v0: category.label }) : term ? msg("noMatchingResources") : msg("noAccessibleResourcesInThisCategory"),
+      : h(Placeholder, { title: unavailable ? msg("couldNotLoad", { v0: resourceName }) : term ? msg("noMatchingResources") : msg("noAccessibleResourcesInThisCategory"),
         message: unavailable ? msg("retryWhenReconnectedOtherResourcesAndPersonal") : term ? msg("tryADifferentNameKeyOrPurpose") : filter !== "all" ? msg("selectAllToSeeMore") : msg("yourOrganizationHasNotGrantedYouAccess"),
         action: term ? msg("clearSearch") : filter !== "all" ? msg("viewAll") : !refreshing && msg("retry"), onAction: term ? () => setQuery("") : filter !== "all" ? () => setFilter("all") : refresh }),
     h("div", { className: "msr-list-count" }, h("span", { "aria-live": "polite" }, unavailable ? msg("cannotVerifyThisCategoryRightNow") : msg("accessibleResources", { v0: term ? `${results.length} / ` : "", v1: items.length })),

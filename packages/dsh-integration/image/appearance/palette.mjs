@@ -3,13 +3,18 @@ import { brandPalettes, colors as c, darkColors as d, fontFamily } from "@mother
 export const packageId = "@mothership/dsh-appearance";
 export const bootMarker = "/* mothership-appearance-bootstrap */";
 const pair = (light, dark = light) => ({ light, dark });
+const nativeFonts = {
+  system: fontFamily,
+  sans: 'Arial, "PingFang SC", "Microsoft YaHei", sans-serif',
+  serif: 'Georgia, "Songti SC", SimSun, serif',
+};
 
 // DSH owns color-scheme; shared CSS variables must follow it without a second preference store.
-const themeVariables = (c, d) => `:root{--ms-font:${fontFamily};${Object.entries(c)
+const themeVariables = (c, d, font = fontFamily) => `:root{--ms-font:${font};${Object.entries(c)
   .map(([name, value]) => `--ms-${name}:light-dark(${value},${d[name]})`).join(";")}}`;
 
 /** Native theme layers retain DSH's durable light/dark/system preference. */
-const mapTokens = (c, d) => ({
+const mapTokens = (c, d, font = fontFamily) => ({
   "--dsw-alias-bg-base": pair(c.paper, d.paper),
   "--dsw-alias-bg-layer-1": pair(c.surface, d.surface),
   "--dsw-alias-bg-layer-2": pair(c.surface, d.surface),
@@ -23,14 +28,14 @@ const mapTokens = (c, d) => ({
   "--dsw-alias-label-secondary": pair(c.muted, d.muted),
   "--dsw-alias-label-tertiary": pair(c.placeholder, d.placeholder),
   "--dsw-alias-label-caption": pair(c.muted, d.muted),
-  "--dsw-alias-label-on-color": pair(c.surface, d["on-brand"]),
+  "--dsw-alias-label-on-color": pair(c["on-brand"], d["on-brand"]),
   "--dsw-alias-border-l1": pair(c.divider, d.divider),
   "--dsw-alias-border-l2": pair(c.divider, d.divider),
   "--dsw-alias-border-l3": pair(c.border, d.border),
   "--dsw-alias-border-l4": pair(c.border, d.border),
   "--dsw-alias-border-selected": pair(c.brand, d.brand),
   "--dsw-alias-brand-primary": pair(c.brand, d.brand),
-  "--dsw-alias-brand-text": pair(c.brand, d.brand),
+  "--dsw-alias-brand-text": pair(c.link ?? c.brand, d.link ?? d.brand),
   "--dsw-alias-brand-primary-new-colorprimary-new-color": pair(c.brand, d.brand),
   "--dsw-alias-state-business-primary": pair(c.brand, d.brand),
   "--dsw-alias-state-business-tertiary": pair(c.subtle, d.subtle),
@@ -64,16 +69,17 @@ const mapTokens = (c, d) => ({
   "--dsw-radius-sm": pair("8px"),
   "--dsw-radius-md": pair("12px"),
   "--dsw-radius-lg": pair("16px"),
-  "--dsh-font-family-text-default": pair(fontFamily),
+  "--dsh-font-family-text-default": pair(font),
 });
 
 /** Default native mappings remain available before a gateway reply. */
 export const tokens = mapTokens(c, d);
 
-/** Brand strings are never interpolated into native styles or token tables. */
-export function nativeAppearance(brand) {
-  const { light, dark } = brandPalettes(brand);
-  return { tokens: mapTokens(light, dark), css: themeVariables(light, dark) + appearanceCss };
+/** The managed projection is checked by readDshWorkbenchTheme before reaching native tokens. */
+export function nativeAppearance(brand, theme) {
+  const { light, dark } = theme ?? brandPalettes(brand);
+  const font = theme ? (nativeFonts[theme.font] ?? fontFamily) : fontFamily;
+  return { tokens: mapTokens(light, dark, font), css: themeVariables(light, dark, font) + appearanceCss };
 }
 
 /** Only stable slot anchors are styled; CSS Modules implementation names are deliberately excluded. */
@@ -98,7 +104,27 @@ html[data-mothership-appearance] [data-slot="sidebar"] {
 }
 html[data-mothership-appearance] [data-slot="sidebar.brand.mark"] { color: var(--ms-accent); }
 html[data-mothership-appearance] [data-slot="sidebar.brand.name"] { color: var(--ms-on-forest); min-width: 0; }
-.ms-dsh-brand-name { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ${fontFamily}; font-size: 16px; font-weight: 600; letter-spacing: -.3px; }
+.ms-dsh-brand-name { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ms-font); font-size: 16px; font-weight: 600; letter-spacing: -.3px; }
+/* The native hero frame provides positioning and isolates decoration below its content. */
+html[data-mothership-appearance] .ms-dsh-theme-scene {
+  position: absolute;
+  z-index: -1;
+  inset-block-start: 0;
+  inset-inline: 0;
+  inline-size: 100%;
+  block-size: auto;
+  aspect-ratio: 3 / 1;
+  /* Keep the panorama in the upper part of the available space, even in a short window. */
+  max-block-size: clamp(0px, calc((100% - 224px) / 2), min(320px, 32dvh));
+  object-fit: cover;
+  object-position: center;
+  mask-image: linear-gradient(to bottom, black 68%, transparent);
+  pointer-events: none;
+}
+html[data-mothership-appearance] .ms-dsh-theme-scene[hidden] { display: none; }
+@media (max-width: 720px) {
+  html[data-mothership-appearance] .ms-dsh-theme-scene { aspect-ratio: 2.2 / 1; }
+}
 
 `;
 

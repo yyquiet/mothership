@@ -176,5 +176,14 @@
   "stderrAuth": "认证失败",
   "stderrMissing": "找不到文件或命令",
   "stderrTimeout": "请求超时",
-  "stderrOther": "进程产生错误输出"
+  "stderrOther": "进程产生错误输出",
+  "serviceName": "服务名称",
+  "inspectDetails": "MCP 详情",
+  "manageAccess": "管理授权",
+  "draftConnectionType": "草稿连接方式",
+  "publishedTools": "已发布工具",
+  "reviewConnectionDiagnostics": "最近一次连接诊断失败，请查看运行诊断并核对服务配置。",
+  "sessionCount": "{{count}} 个会话",
+  "clearFilters": "清空筛选",
+  "pageDescription": "管理服务连接、工具与运行状态。"
 }

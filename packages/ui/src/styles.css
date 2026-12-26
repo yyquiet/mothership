@@ -1,8 +1,8 @@
 :root { font-family: var(--ms-font); color-scheme: light; }
-body { margin: 0; background: var(--ms-paper); color: var(--ms-ink); -webkit-font-smoothing: antialiased; }
+body { margin: 0; font-size: var(--ms-font-size); background: var(--ms-paper); color: var(--ms-ink); -webkit-font-smoothing: antialiased; }
 button, input, textarea, select { font: inherit; }
 ::selection { background: var(--ms-accent); color: var(--ms-on-accent); }
-:focus-visible { outline: 2px solid var(--ms-brand); outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--ms-link); outline-offset: 3px; }
 .ms-appearance-switcher { flex: none; }
 @media (max-width: 760px) { .ms-appearance-label { display: none; } }
 
@@ -11,36 +11,29 @@ button, input, textarea, select { font: inherit; }
 .ms-brand-mark { display: flex; flex: none; width: 32px; color: var(--ms-accent); }
 .ms-brand-image { width: 100%; aspect-ratio: 1; object-fit: contain; }
 .ms-brand-mark svg { width: 100%; }
-.ms-page { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
-.ms-page-heading { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 16px; padding-bottom: 22px; border-bottom: 1px solid var(--ms-divider); }
-.ms-page-heading h2.ant-typography { margin: 0 0 8px; font-size: 28px; font-weight: 600; letter-spacing: -.7px; }
-.ms-page-heading .ant-typography-secondary { max-width: 800px; margin-bottom: 0; line-height: 1.9; }
-.ms-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.ms-page { display: flex; flex-direction: column; gap: var(--ms-spacing); min-width: 0; }
+.ms-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ms-toolbar-gap); }
 .ms-toolbar.ant-form-inline { align-items: flex-start; row-gap: 12px; }
 .ms-toolbar.ant-form-inline .ant-form-item { margin: 0; }
 .ms-toolbar .ant-select { min-width: 138px; }
 .ms-subheading.ant-typography { margin: 6px 0 0; font-size: 17px; }
 .ms-page .ant-table-wrapper { min-width: 0; }
-.ms-page .ant-table-container { border: 1px solid var(--ms-divider); border-radius: 12px; overflow: hidden; }
+.ms-page .ant-table-container { border: 1px solid var(--ms-divider); border-radius: var(--ms-card-radius); overflow: hidden; }
 .ms-page .ant-table-thead > tr > th { font-size: 12px; font-weight: 500; white-space: nowrap; }
 .ms-page .ant-table-cell { overflow-wrap: anywhere; }
 .ms-table-date-time { display: inline-flex; flex-direction: column; white-space: nowrap; overflow-wrap: normal; }
 .ms-page .ant-table-cell .ant-btn-link { height: auto; padding: 0; text-align: left; white-space: normal; }
-.ms-page .ant-tag { border-radius: 5px; }
-.ms-version { margin-bottom: 16px; padding: 18px; border: 1px solid var(--ms-divider); border-radius: 12px; background: var(--ms-paper); }
+.ms-version { margin-bottom: 16px; padding: 18px; border: 1px solid var(--ms-divider); border-radius: var(--ms-inset-radius); background: var(--ms-paper); }
 .ms-version summary { margin-top: 14px; color: var(--ms-muted); cursor: pointer; overflow-wrap: anywhere; }
-.ms-version pre { max-height: 380px; overflow: auto; padding: 14px; border-radius: 8px; background: var(--ms-surface); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.ms-version pre { max-height: 380px; overflow: auto; padding: 14px; border-radius: var(--ms-code-radius); background: var(--ms-surface); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .ms-history-entry { padding: 12px 0; border-bottom: 1px solid var(--ms-divider); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; color: var(--ms-muted); }
 .ms-section-error { margin-bottom: 16px; }
 .ms-file-input { max-width: 100%; font-size: 12px; color: var(--ms-muted); }
-.ms-file-input::file-selector-button { margin-right: 10px; padding: 8px 12px; border: 1px solid var(--ms-border); border-radius: 8px; background: var(--ms-paper); color: var(--ms-ink); cursor: pointer; }
+.ms-file-input::file-selector-button { margin-right: 10px; padding: 8px 12px; border: 1px solid var(--ms-border); border-radius: var(--ms-control-radius); background: var(--ms-paper); color: var(--ms-ink); cursor: pointer; }
 .identity-user-list, .identity-user-details { width: 100%; min-width: 0; }
 .identity-user-search { width: 100%; max-width: 340px; }
 .identity-organization-filter { min-width: 180px; }
 .identity-role-filter { min-width: 150px; }
-.identity-user-cell { display: flex; align-items: center; gap: 12px; }
-.identity-user-cell > div { min-width: 0; }
-.identity-user-email { display: block; overflow-wrap: anywhere; font-size: 12px; }
 .identity-membership-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
 .identity-membership-heading h5.ant-typography { margin: 0; }
 .ant-drawer-body { overflow-wrap: anywhere; }
@@ -49,7 +42,7 @@ button, input, textarea, select { font: inherit; }
 .ms-work-drawer-footer { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
 .ms-work-drawer-footer > div { width: 100%; }
 .ms-work-drawer-footer > .ant-space { justify-content: flex-end; }
-.ms-work-drawer .ant-drawer-footer { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.ms-work-drawer .ant-drawer-footer { padding-bottom: max(calc(var(--ms-spacing) * 2 / 3), env(safe-area-inset-bottom)); }
 
 @media (prefers-reduced-motion: reduce) {
   .ant-drawer-content-wrapper, .ant-drawer-mask, .ant-modal, .ant-modal-mask,
@@ -59,9 +52,7 @@ button, input, textarea, select { font: inherit; }
 }
 
 @media (max-width: 760px) {
-  .ms-page { gap: 20px; }
-  .ms-page-heading { padding-bottom: 18px; }
-  .ms-page-heading h2.ant-typography { font-size: 24px; }
+  .ms-page { gap: min(var(--ms-spacing), 24px); }
   .ms-toolbar.ant-form-inline .ant-form-item { flex: 1 1 200px; }
   .ms-toolbar.ant-form-inline .ant-select { width: 100% !important; }
   .ms-page .ant-table-tbody > tr > td { padding: 14px 12px; }
@@ -72,6 +63,8 @@ button, input, textarea, select { font: inherit; }
 }
 
 .ms-cell-note { display: block; color: var(--ms-muted); font-size: 12px; font-weight: normal; line-height: 1.6; }
+.ms-mono { font-family: var(--ms-font-mono); overflow-wrap: anywhere; }
+.ms-tabular { font-variant-numeric: tabular-nums; }
 .ms-full-width { width: 100%; }
 @media (max-width: 600px) {
   .ms-calendar-popup :is(.ant-picker-date-panel, .ant-picker-month-panel, .ant-picker-year-panel, .ant-picker-decade-panel) { max-width: calc(100vw - 64px); }
@@ -84,7 +77,6 @@ button, input, textarea, select { font: inherit; }
 .ms-form-grid .ant-input-number { width: 100%; }
 .ant-drawer-body .ant-alert + .ant-form-item, .ant-modal-body .ant-radio-group + .ant-alert { margin-top: 16px; }
 
-.ms-resource-drawer .ant-drawer-body { padding: 0; }
 .ms-resource-detail-heading { display: flex; align-items: flex-start; gap: 24px; padding: 24px; border-bottom: 1px solid var(--ms-divider); }
 .ms-resource-detail-title { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .ms-resource-detail-title .ant-typography { margin: 0; }
@@ -96,7 +88,7 @@ button, input, textarea, select { font: inherit; }
 .ms-resource-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .ms-resource-history-entry { display: flex; gap: 20px; align-items: flex-start; padding-bottom: 12px; border-bottom: 1px solid var(--ms-divider); }
 .ms-resource-references { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
-.ms-resource-reference { padding: 16px; border: 1px solid var(--ms-border); border-radius: 9px; overflow-wrap: anywhere; }
+.ms-resource-reference { padding: 16px; border: 1px solid var(--ms-border); border-radius: var(--ms-inset-radius); overflow-wrap: anywhere; }
 .ms-resource-instructions { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
 .ms-resource-grant-organizations { display: flex; flex-wrap: wrap; gap: 12px 20px; width: 100%; }
 @media (max-width: 760px) {
@@ -114,3 +106,118 @@ button, input, textarea, select { font: inherit; }
 }
 .ms-failure-details summary { cursor: pointer; }
 .ms-failure-details code { user-select: all; }
+
+a[href] { color: var(--ms-link); }
+:root :is(.ant-drawer-header, .ant-drawer-body) { padding: var(--ms-spacing); }
+:root .ant-drawer-title { font-size: min(var(--ms-heading-size), calc(var(--ms-font-size) + 4px)); }
+@media (max-width: 760px) {
+  :root :is(.ant-drawer-header, .ant-drawer-body) { padding: min(var(--ms-spacing), 20px); }
+}
+:root .ms-resource-drawer .ant-drawer-body { padding: 0; }
+
+/* Keep the panorama out of the flow. Long translations and zoom can grow the heading. */
+.ms-page-heading {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  background: var(--ms-scene-paper);
+  border-bottom: 1px solid var(--ms-divider);
+  color: var(--ms-scene-ink);
+  margin-inline: calc(-1 * var(--ms-scene-inset, 0px));
+  padding: calc(var(--ms-scene-top, 20px) + 4px) var(--ms-scene-inset, 24px) 28px;
+  min-height: clamp(168px, 13vw, 228px);
+  display: flex;
+  flex-flow: column nowrap;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 20px;
+}
+.ms-page-heading > :not(.ms-page-heading-scene) {
+  max-width: 42%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ms-page-heading h2.ant-typography {
+  margin: 0 0 8px;
+  font-size: var(--ms-heading-size);
+  font-weight: 600;
+  color: inherit;
+  line-height: 1.38;
+}
+.ms-page-heading .ant-typography.ant-typography-secondary {
+  max-width: 800px;
+  margin-bottom: 0;
+  color: var(--ms-scene-muted);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+.ms-page-heading .ant-btn {
+  max-width: 100%;
+  min-height: var(--ms-control-height);
+  height: auto;
+  white-space: normal;
+}
+.ms-page-heading .ant-btn.ant-btn-primary:not(:disabled) {
+  background: var(--ms-scene-brand);
+  color: var(--ms-scene-on-brand);
+  border-color: transparent;
+  font-weight: 600;
+}
+.ms-page-heading .ant-btn.ant-btn-primary:not(:disabled):hover { background: var(--ms-scene-brand-hover); }
+.ms-page-heading .ant-btn:disabled { color: var(--ms-scene-muted); background: var(--ms-scene-surface); }
+.ms-page-heading-scene {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+}
+.ms-page-heading-scene:empty { display: none; }
+.ms-page-heading-scene img { width: 100%; height: 100%; object-fit: cover; object-position: 64% center; display: block; }
+.ms-page-heading-scene::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--ms-scene-paper) 87%, transparent), transparent 50%),
+    linear-gradient(color-mix(in srgb, var(--ms-scene-paper) 60%, transparent), transparent 29%, transparent 78%, color-mix(in srgb, var(--ms-scene-paper) 70%, transparent));
+}
+
+/* Workbench and directory headings share the same image and actions. */
+@media (min-width: 761px) {
+  .ms-page-heading[data-resource="workspace"] { min-height: max(240px, 26.39cqw); }
+  .ms-page-heading[data-resource="workspace"] .ms-page-heading-scene img { object-fit: contain; }
+}
+@media (min-width: 761px) and (max-width: 1230px) {
+  .ms-page-heading { gap: 12px; padding-bottom: 20px; }
+  .ms-page-heading .ant-typography-secondary { font-size: max(12px, calc(var(--ms-font-size) - 1px)); }
+}
+@media (max-width: 1230px) {
+  .ms-page-heading h2.ant-typography { font-size: max(var(--ms-font-size), calc(var(--ms-heading-size) - 2px)); }
+}
+@media (max-width: 760px) {
+  .ms-page-heading {
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 0;
+    padding-block: 16px 20px;
+    gap: 12px;
+  }
+  .ms-page-heading > :not(.ms-page-heading-scene) { max-width: 100%; }
+  .ms-page-heading > :first-child { flex-basis: 100%; }
+  .ms-page-heading-scene img { object-position: 90% 52%; }
+  .ms-page-heading-scene::after {
+    background: linear-gradient(90deg, var(--ms-scene-paper), color-mix(in srgb, var(--ms-scene-paper) 78%, transparent));
+  }
+}
+
+span:is(.ms-emblem, .ms-brand-image) { position: relative; }
+.ms-emblem { display: inline-block; width: 19px; height: 19px; flex: none; }
+.ms-icon-mask { position: absolute; inset: 0; background: currentColor; mask: center / contain no-repeat; }
+.ms-resource-section-heading h4 .ms-emblem {
+  width: 18px;
+  height: 18px;
+  margin-inline-end: 8px;
+  vertical-align: -3px;
+}

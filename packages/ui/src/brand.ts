@@ -124,13 +124,24 @@ export function createBrandStore(read: (signal: AbortSignal) => Promise<unknown>
       return () => listeners.delete(listener);
     },
     refresh,
-    start() {
-      window.addEventListener("focus", onFocus);
+    start({ onVisible = false } = {}) {
+      let pending: ReturnType<typeof setTimeout> | undefined;
+      const resume = () => {
+        if (!onVisible) return onFocus();
+        // A visibility event and focus often arrive together. Keep the final refresh
+        // even if an earlier request finished before the user returned again.
+        clearTimeout(pending);
+        if (document.visibilityState !== "hidden") pending = setTimeout(onFocus, 50);
+      };
+      if (onVisible) document.addEventListener("visibilitychange", resume);
+      window.addEventListener("focus", resume);
       window.addEventListener("mothership:appearance-change", refresh);
       void refresh();
       return () => {
         revision++;
-        window.removeEventListener("focus", onFocus);
+        clearTimeout(pending);
+        if (onVisible) document.removeEventListener("visibilitychange", resume);
+        window.removeEventListener("focus", resume);
         window.removeEventListener("mothership:appearance-change", refresh);
       };
     },

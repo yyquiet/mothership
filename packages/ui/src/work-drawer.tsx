@@ -1,7 +1,8 @@
-import { translate, translatedText, useT } from "./i18n";
+import { translatedText, useT } from "./i18n";
 import { Button, Drawer, Form, Modal, type ButtonProps, type DrawerProps } from "antd";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePageLeaveRegistration } from "./page-leave-guard";
+import "./work-drawer.css";
 
 type WorkDrawerProps = Omit<DrawerProps, "onClose" | "footer" | "extra"> & {
   onClose: () => void;
@@ -22,7 +23,7 @@ type WorkDrawerProps = Omit<DrawerProps, "onClose" | "footer" | "extra"> & {
 };
 
 /** Shared work surface: fixed actions, responsive width, and explicit dismissal of unsaved input. */
-export function WorkDrawer({ onClose, onSubmit, submitText = translate("common.save"), submitting = false, submitButtonProps, cancelButtonProps,
+export function WorkDrawer({ onClose, onSubmit, submitText, submitting = false, submitButtonProps, cancelButtonProps,
   dirty, navigationDirty, navigationConfirming, footer, extra, children, size = 560, className, styles, ...props }: WorkDrawerProps) {
   const t = useT();
   const [formDirty, setFormDirty] = useState(false);
@@ -43,7 +44,7 @@ export function WorkDrawer({ onClose, onSubmit, submitText = translate("common.s
   }
   const actions = footer === undefined ? <>
     <Button {...cancelButtonProps} disabled={submitting || cancelButtonProps?.disabled} onClick={close}>{t("common.cancel")}</Button>
-    <Button type="primary" {...submitButtonProps} loading={submitting} onClick={onSubmit}>{submitText}</Button>
+    <Button type="primary" {...submitButtonProps} loading={submitting} onClick={onSubmit}>{submitText ?? t("common.save")}</Button>
   </> : typeof footer === "function" ? footer(close) : footer;
   return <>
     <Drawer {...props} size={size} placement="right" push={false} className={["ms-work-drawer", className].filter(Boolean).join(" ")}

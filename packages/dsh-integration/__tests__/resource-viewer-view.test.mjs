@@ -1,16 +1,5 @@
 import { expect, test } from "bun:test";
-import { buildSync } from "esbuild";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-
-const require = createRequire(new URL("../../../app/package.json", import.meta.url));
-const react = require("react");
-const { renderToStaticMarkup } = require("react-dom/server");
-const serverReact = { ...react, useSyncExternalStore: (subscribe, getSnapshot) => react.useSyncExternalStore(subscribe, getSnapshot, getSnapshot) };
-const bundle = buildSync({ entryPoints: [fileURLToPath(new URL("../image/resources/view.mjs", import.meta.url))],
-  bundle: true, platform: "node", format: "cjs", external: ["react"], write: false });
-const view = { exports: {} };
-new Function("require", "module", "exports", bundle.outputFiles[0].text)(id => id === "react" ? serverReact : require(id), view, view.exports);
+import { renderPanel, withResourceLocale } from "./resource-viewer-fixture.mjs";
 
 const version = { versionId: "0d6b6d30-3b30-45ae-abf4-03a2d3aa83aa", number: 1, name: "模型 A", current: true };
 const model = { ...version, id: "17906032-cd11-4165-9806-7eea584b9f71", kind: "model", key: "model-a", description: "模型用途", access: "direct", versions: [version] };
@@ -21,10 +10,7 @@ const quota = { budget: 8, configuredBudget: null, used: 0, remaining: 8, paused
   resetCount: 0, nextResetAt: period.nextResetAt, syncError: null };
 
 function render(snapshot, navigation = {}) {
-  const data = { catalog, status: "ready", usage: null, usageStatus: "ready", stack: [], ...snapshot };
-  return renderToStaticMarkup(react.createElement(view.exports.ResourcePanel, {
-    viewer: { getSnapshot: () => data }, navigation: { category: "model", breakdown: false, query: "", ...navigation },
-  }));
+  return renderPanel(catalog, snapshot, navigation);
 }
 
 test("extension resources display only projected inputs and escape text results", () => {
@@ -66,6 +52,19 @@ test("Agent knowledge dependencies disclose that ordinary off choices do not dis
   expect(html).toContain("知识库");
   expect(html).toContain("产品手册");
   expect(html).toContain("此 Agent 仍可用");
+});
+
+test.each([
+  ["zh", "知识库", "可访问的知识库", "搜索知识库", "暂时无法读取知识库"],
+  ["en", "Knowledge bases", "Available knowledge bases", "Search Knowledge bases", "Could not load Knowledge bases"],
+])("%s resource labels, search and failure messages use the native dictionary", (language, label, title, search, failure) => {
+  withResourceLocale(language, () => {
+    const html = render({ catalog: { ...catalog, unavailableKinds: ["knowledge"] } }, { category: "knowledge" });
+    expect(html).toContain(`<span>${label}</span>`);
+    expect(html).toContain(`<h2>${title}</h2>`);
+    expect(html).toContain(`aria-label="${search}"`);
+    expect(html).toContain(failure);
+  });
 });
 
 test("an unavailable knowledge source is shown as a temporary failure rather than missing authorization", () => {

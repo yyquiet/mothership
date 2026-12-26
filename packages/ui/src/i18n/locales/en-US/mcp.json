@@ -178,5 +178,15 @@
   "stderrAuth": "Authentication failed",
   "stderrMissing": "File or command not found",
   "stderrTimeout": "Request timed out",
-  "stderrOther": "The process wrote to stderr"
+  "stderrOther": "The process wrote to stderr",
+  "serviceName": "Service name",
+  "inspectDetails": "MCP details",
+  "manageAccess": "Manage access",
+  "draftConnectionType": "Draft connection type",
+  "publishedTools": "Published tools",
+  "reviewConnectionDiagnostics": "The latest connection diagnostic failed. Review runtime diagnostics and check the service configuration.",
+  "sessionCount": "{{count}} sessions",
+  "sessionCount_one": "{{count}} session",
+  "clearFilters": "Clear filters",
+  "pageDescription": "Manage service connections, tools and runtime status."
 }

@@ -159,6 +159,7 @@
   "persistence": "Persistence",
   "pendingConfiguration": "Pending configuration",
   "statusRefreshesAutomaticallyAfterServerConfirmation": "Status refreshes automatically after server confirmation.",
+  "retryWorkspaceDeletion": "Retry deleting workspace and data",
   "retryAction": "Retry action",
   "runDiagnostics": "Run diagnostics",
   "computeInstance": "Compute instance",
@@ -208,5 +209,15 @@
   "leaseMinutes_one": "{{count}} minute",
   "leaseSeconds": "{{count}} seconds",
   "leaseSeconds_one": "{{count}} second",
-  "admissionChecks": "Check connectivity, scheduling status and inventory completeness for {{scope}}. Then check {{capacity}}."
+  "admissionChecks": "Check connectivity, scheduling status and inventory completeness for {{scope}}. Then check {{capacity}}.",
+  "workspaceOwner": "Workspace owner",
+  "workspaceConfiguration": "Workspace configuration",
+  "searchWorkspaceOrMember": "Search workspace, member or organization",
+  "cloudWorkspaceDescription": "Choose your cloud workspace or a registered local device.",
+  "cloudWorkspaceOnlyDescription": "View your cloud workspace status and computing resources.",
+  "computeRunning": "Compute instance running",
+  "noMatchingWorkspaces": "No matching workspaces",
+  "noAssignedWorkspaces": "No assigned workspaces",
+  "clearWorkspaceFilters": "Clear filters",
+  "workspaceForMember": "Workspace for {{name}}"
 }

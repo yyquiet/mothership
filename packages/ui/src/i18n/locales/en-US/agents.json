@@ -132,5 +132,12 @@
   "httpToolCount_one": "HTTP · {{count}} tool",
   "stdioToolCount_one": "stdio · {{count}} tool",
   "dependencyIssue": "{{kind}} “{{name}} · v{{version}}” · {{reason}}",
-  "dependencyAccess": "{{kind}} “{{name}} · v{{version}}” · Access does not cover this Agent"
+  "dependencyAccess": "{{kind}} “{{name}} · v{{version}}” · Access does not cover this Agent",
+  "agentName": "Agent name",
+  "inspectDetails": "Agent details",
+  "manageAccess": "Manage access",
+  "dependenciesUnverified": "Dependencies unverified",
+  "grantsDoNotIncludeDependencies": "Members also need access to the resources this Agent uses. Granting access to an Agent does not grant access to its dependencies.",
+  "clearFilters": "Clear filters",
+  "pageDescription": "Manage Agent instructions, dependencies and access."
 }

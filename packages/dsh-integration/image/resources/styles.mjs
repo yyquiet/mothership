@@ -81,7 +81,8 @@ export const resourceStyles = `
 .ms-dsh-resources .msr-buckets :where(th,td):last-child { text-align: end; white-space: nowrap; }
 .ms-dsh-resources .msr-buckets td span { display: block; font-size: 11px; }
 .ms-dsh-resources .msr-list-heading { margin-block-end: 16px; }
-.ms-dsh-resources .msr-list-heading > div { min-width: 0; }
+.ms-dsh-resources .msr-list-heading > div { min-width: 0; overflow-wrap: anywhere; }
+.ms-dsh-resources .msr-list-heading .msr-search { flex: none; }
 .ms-dsh-resources .msr-list-heading p { margin-block-start: 4px; }
 :where(.ms-dsh-resources,.ms-dsh-resource-dialog) .msr-search { display: inline-flex; align-items: center; gap: 8px; width: 236px; min-width: 0; max-width: 100%; border: 1px solid var(--ms-border, var(--dsw-alias-border-l3)); border-radius: 8px; padding: 7px 10px; color: var(--ms-muted, var(--dsw-alias-label-secondary)); background: var(--ms-field, var(--dsw-alias-bg-layer-1)); }
 :where(.ms-dsh-resources,.ms-dsh-resource-dialog) .msr-search:focus-within { outline: 2px solid var(--ms-brand, var(--dsw-focus-ring-color)); outline-offset: 1px; }
