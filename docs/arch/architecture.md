@@ -81,7 +81,7 @@ mothership/
 | `console-sdk` | 主仓内部类型、静态契约检查与 ZIP 构建，不独立发布 | Bun，不依赖平台内部包 |
 | `extension-resources` | 根据生效的工具声明发布资源，核验直接和 Agent 调用 | 统一发布、受控类型读取和 Agent 授权回调 |
 | `identity` | 拥有账号、姓名与密码修改、邀请、组织和成员关系；提供当前组织与角色的可信查询。平台用户管理、组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |
-| `ui` | 浏览器主题、品牌和页面组件；`theme`、`brand` 子入口提供不依赖组件的共享数据，供 DSH 外观构建复用；根 Provider 统一控制控制层页面及浮层，遵循[界面规范](../developer/ui-guidelines.md) | React、Ant Design、Ant Design Icons |
+| `ui` | 浏览器主题、品牌和页面组件；`theme`、`brand` 子入口提供不依赖组件的共享数据，供 DSH 外观构建复用；根 Provider 统一控制控制层页面及浮层，遵循[界面规范](../developer/ui-guidelines.md) | React、Ant Design、Ant Design Icons、控制台 SDK 的主题类型 |
 | `sandboxes` | 拥有云端成员工作台、目录与挂载适配、数据清理意图和回执、工作台与工具沙盒的用途隔离和内置资源策略；判断成员可访问哪个实例，区分计算资源状态与 DSH 就绪 | opensandbox-cluster，通过包内 HTTP 客户端 |
 | `workbenches` | 拥有本地工作台登记、配对、访问来源、发行清单和重启操作。通过 identity 锁定成员资格，应用网关使用其设备验证与在线索引 | PostgreSQL、入站设备 WSS |
 | `local-workbench-launcher` | 原生 Node 启动器，按平台与工作台 ID 隔离本机密钥、历史、进程与配置。负责循环续票、原机恢复、DSH 启停及数据回拨 | 独立 npm 锁文件、原生 DSH 发行物与受管插件 |

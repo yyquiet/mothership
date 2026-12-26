@@ -138,6 +138,7 @@ cd mothership
 | [当前架构](docs/arch/architecture.md) | 包职责、模块边界与运行结构 |
 | [开发规范](docs/developer/development.md) | 本地开发、测试与模块创建 |
 | [HTTP API 契约](docs/developer/development.md#http-api) | REST 路径、版本、响应格式、协议例外与变更验收 |
+| [控制台设计系统](docs/developer/design-system/README.md) | 视觉基础、页面模式、组件索引与视觉验收 |
 | [界面规范](docs/developer/ui-guidelines.md) | 品牌、共享主题与页面组件 |
 
 更多内容见[完整文档目录](docs/README.md)。

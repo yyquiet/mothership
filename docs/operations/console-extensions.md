@@ -22,9 +22,117 @@
 2. 在测试副本按[开发指南](../developer/console-plugin-development.md)改写为 `extension.ts`，保留包键、平台字段名称和类型、任务键、资源协议及 `default` 文件空间，递增包版本。每个包预先构建并验证。旧格式不能直接启动、上传或在新控制层重新选用。
 3. 在维护窗口迁移数据库，逐一上传新包核对并确认，重启后检查安装 ID、配置、文件、授权与任务状态。格式 1 的历史模型授权可以查看和撤销，选用声明模型用途的格式 2 包后才能新增授权。新版本的历史回退只选格式 2，不回滚配置与文件。若必须恢复到格式 1，停止新版并成套恢复旧镜像、数据库、对象和原密钥，不混用新旧数据。
 
+## 主题安装与恢复
+
+> 已试用 #102 中间构建的环境先按[中间版本升级与回退](#中间版本升级与回退)核对数据库，普通主线升级直接执行下列步骤。
+
+内置深绿由宿主提供，使用部署品牌调色。成员可跟随平台或明确选择内置深绿。外部主题通过独立 ZIP 安装，`host` 范围必须包含当前宿主契约 `2.2.0`。自定义图标使用包内静态图标蒙版。没有有效主题时显示内置外观。
+
+1. 备份数据库与扩展对象后，在控制层部署环境运行 `bun run db:migrate`。从主线升级只新增 `0015_extension_themes`。确认主题偏好表的 `key` 可以为空，再更新并重启控制层、更新 Web。核对内置深绿只有一项、平台默认和个人偏好符合预期。
+2. 请勿用相同版本覆盖已有制品。按[打包说明](../developer/theme-extension.md)生成独立 ZIP，逐个上传，核对身份、摘要、图像来源、目标端和明暗预览。确认后按原步骤重启控制台，检查实际运行版本；仅上传或选择期望版本不会改变默认值。
+3. 在「控制台扩展」的主题策略中设置平台默认和允许成员自选的范围，保存后无需再重启。成员从右上角外观菜单选择主题或跟随平台。其他已打开的页面重新聚焦或恢复可见时刷新，持续打开的页面可手动刷新。不需要更改交接方式或强制直连。
+4. `EXTENSION_THEME_SELECTION_INVALID` / `EXTENSION_THEME_POLICY_INVALID`（422）表示选择已失效或配置无效；`EXTENSION_STATE_CHANGED`（409）需重新打开策略核对修订。`EXTENSION_THEME_STORAGE_TIMEOUT`（503）表示主题写入等锁或执行超时，本次变更已回滚，排查数据库后重试。统计不可用时先重试读取，不按零人使用处理；其他扩展仍可管理。移除允许项会清除对应个人选择。停用前核对默认状态、自选资格和自选账号数。在对应安装的扩展审计中按动作或操作人查阅主题的策略变化。内置深绿无安装 ID，策略事件保存在同一事件表中。若是平台默认主题，先在主题管理切换到替代主题，或在停用窗口明确确认使用内置外观。自选账号数不含跟随平台的成员。策略修订或自选人数变化时，控制台会拒绝旧确认。关闭确认框，重新打开并读取最新影响。使用过 #102 中间版本的管理员须刷新旧标签页，确保提交停用时带上核对过的 `themeRevision` 和 `themeSelections`。停用主题会一并清除其默认引用、自选范围及相应偏好。卸载仍须先停用并重启。重装后需重新配置。
+5. 换版重启后若候选主题归档失效，检查目标失败记录和运行摘要。上次仍在运行的静态主题通过重新校验后可继续生效。可选择「回选运行版本」核对预览并恢复目标，也可以修复目标包后重启。选择「停用」会清理策略和账号偏好。安全模式或启动失败时若没有可回选的运行版本，取消待启用的主题也需要明确确认停用及其影响。两版都失效时回退到内置深绿，必要时通过安全模式恢复管理。停用后不会重启旧代次。不要为排障直接清除账号偏好。
+
+### 中间版本升级与回退
+
+以下步骤只适用于试用过 #102 中间构建的数据库。先停止写入，保存同一时间点的数据库全量备份、对象存储快照、控制层与运行包版本。在隔离副本上还原并演练。核对 `drizzle.__drizzle_migrations` 中的 `created_at`、`hash` 与实际表结构，检查策略、偏好及模型数据。版本号相同也可能对应不同 SQL。遇到未知版本、缺项、结构不符或存在后续迁移时停止，不要直接执行本段。
+
+| 起点 | 识别依据 | 处理 |
+| --- | --- | --- |
+| 主线至 `0014` | 不存在主题表 | 执行标准迁移，最终 `0015` 的时间戳为 `1797958885165`，SQL 摘要以交付包为准 |
+| 中间 `0015` | 同一时间戳，摘要以 `aaab54f5` 或 `df6280f9` 开头 | 偏好键非空。前一版还缺少按键统计自选人数用的索引，后续版本也可能沿用该结构 |
+| 中间 `0016` | `1798007346746`，摘要以 `cec15989`、`807a6399` 或 `0c96bf32` 开头 | 三版都放宽偏好键。前两版还可能执行过深绿迁移，先核对下方数据和归档 |
+| 中间 `0017` | `1798117316391`，摘要以 `90d5cfa7` 或 `c2ceef8d` 开头 | 前一版只加列，后一版还回填固定故障。两版都要检查已有同步故障、`last_error` 和 `test_result` |
+
+**早期深绿迁移。** 即使已经执行 `0017`，也要核对 `0016` 的实际摘要。先比对 `forest-theme` 的制品、安装记录、卸载事件和 `cleanup_digests`。
+
+- 开发期的 `cec15989` 按清单中的 `theme` 字段和名称「深绿 · Forest」识别主题，同名定制包也可能受影响。逐版比对[官方制品的三个摘要](https://github.com/yyquiet/mothership/blob/14d7a71/app/drizzle/0016_builtin_forest.sql)。出现非官方制品时，下方事务会中止。先从该次迁移前的备份和审计核实受影响的账号与制品，单独制定恢复方案。
+- `807a6399` 按上述三个摘要识别主题，仅在当时全部版本为官方制品且尚未卸载时转换。`0c96bf32` 仅放宽偏好键。
+
+逐项核实平台默认变更、`builtin:forest` 自选资格、空键偏好、修订及排队或已删除的 ZIP，与后续重装、策略调整区分。按切换前实际状态保留这些数据，不重复执行清理，不猜测原偏好，不复活已卸载制品。需要恢复到原转换之前时须另有那一时点的完整数据库和对象备份。无法判定时中止切换。
+
+中间版本的 Drizzle 时间戳已达到或超过最终 `0015`，`bun run db:migrate` 不会自动修正差异。转换保留原迁移记录。若偏好键已可空、按键索引已存在且模型表没有 `sync_failure_id`，请比对最终结构及迁移交接记录，确认已转换后跳过下列事务。其余情况先在还原副本中核对每条记录和结构，再执行一次事务。`0017` 的非空故障标记恢复为原固定诊断，原有候选测试报告不变。若存在已删除模型、其他错误或失败报告与标记重叠，事务整体回滚，保留原库并逐条确认故障处理结果后重新演练。禁止直接覆盖诊断或修改迁移记录。
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+DO $bridge$
+DECLARE
+  latest bigint;
+BEGIN
+  SELECT max(created_at) INTO latest FROM drizzle.__drizzle_migrations;
+  IF latest IS NULL OR latest NOT IN (1797958885165, 1798007346746, 1798117316391)
+     OR EXISTS (
+       WITH expected(stamp, hashes) AS (VALUES
+         (1797958885165, ARRAY['aaab54f53aeeb67bd5bdb008404495e58f249b58939b64b48bfe7300b62ee461',
+                         'df6280f92c2c454e47710d96f4b264b00e9e8a2c7eeb9312fc73f44e0fceca8b']),
+         (1798007346746, ARRAY['cec159890c0f44d61207f7cd1f8f0c666556f07bc223ec4b30415ae21a0a2b6f',
+                         '807a6399c71c76af2610a629648a1348836cbc3f5d74efaa538e74ac443487ad',
+                         '0c96bf32ccf5807d10ae8d7a89594788608cf8e476543be07101750d910faaac']),
+         (1798117316391, ARRAY['90d5cfa7e6a8e4ebd3faace3f09d983e6b45075f4373904844211578b0395c29',
+                         'c2ceef8d4f873bb8d61f680afbc8a8f0e86122b785eb4043bcbd30f7b0f4b85f'])
+       )
+       SELECT 1 FROM expected e LEFT JOIN drizzle.__drizzle_migrations m ON m.created_at = e.stamp
+       WHERE e.stamp <= latest GROUP BY e.stamp
+       HAVING count(m.created_at) <> 1 OR NOT bool_and(m.hash = ANY(e.hashes))
+     ) OR EXISTS (
+       SELECT 1 FROM drizzle.__drizzle_migrations WHERE created_at >= 1797958885165
+         AND created_at NOT IN (1797958885165, 1798007346746, 1798117316391)
+     ) THEN RAISE EXCEPTION 'Unexpected migration history';
+  END IF;
+  IF EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations WHERE created_at = 1798007346746
+             AND hash = 'cec159890c0f44d61207f7cd1f8f0c666556f07bc223ec4b30415ae21a0a2b6f')
+     AND EXISTS (SELECT 1 FROM public.console_extension_artifact WHERE key = 'forest-theme'
+       AND digest NOT IN (
+         'dd5546f241cef9b0832e2e2da29aa7b429a837f14fb982c8b699cf497882ec62',
+         'a8d8b9d266cd3be05edf2428218c0c5d75d0ea91450aa4b14801b275730795f7',
+         '45e72b982f245932e48cca14658d64f468350c70d49a88cf5a6b9914ca6e56e1'
+       )) THEN RAISE EXCEPTION 'Review custom Forest archives before conversion';
+  END IF;
+  IF EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations WHERE created_at = 1797958885165
+             AND hash = 'aaab54f53aeeb67bd5bdb008404495e58f249b58939b64b48bfe7300b62ee461') THEN
+    CREATE INDEX console_extension_theme_preference_key_idx
+      ON public.console_extension_theme_preference USING btree (key);
+  END IF;
+  IF latest = 1797958885165 THEN
+    ALTER TABLE public.console_extension_theme_preference ALTER COLUMN key DROP NOT NULL;
+  ELSIF latest = 1798117316391 THEN
+    LOCK TABLE public.gateway_models IN ACCESS EXCLUSIVE MODE;
+    IF EXISTS (SELECT 1 FROM public.gateway_models WHERE sync_failure_id IS NOT NULL
+      AND (last_error IS NOT NULL OR deleted_at IS NOT NULL OR test_result->>'ok' = 'false')) THEN
+      RAISE EXCEPTION 'Review overlapping model diagnostics before downgrade';
+    END IF;
+    UPDATE public.gateway_models
+      SET last_error = '模型网关同步失败，请确认 LiteLLM 服务与数据库可用后重试。'
+      WHERE sync_failure_id IS NOT NULL;
+    ALTER TABLE public.gateway_models DROP COLUMN sync_failure_id;
+  END IF;
+END $bridge$;
+COMMIT;
+```
+
+**正式切换。** 演练通过后，在停写窗口停止旧控制层、任务与清理进程，更新并校验成套备份。再次核对正式库和副本的起点、摘要、结构及差异。在正式库执行同一已演练事务一次，或切换至按最终停写快照完成相同处理的副本。失败时保持停写，回滚未提交事务或恢复整套备份。成功后执行 `bun run db:migrate`，逐项比对空库初始化后的列、默认值、主外键、检查约束及索引。核对安装、卸载事件、清理队列、策略、账号偏好、模型记录数与故障摘要。无偏好行跟随平台，空键表示明确选用深绿。换用配套控制层和 Web，验证登录、管理、工作台和健康检查后再恢复写入。后续新增迁移的时间戳必须晚于已部署的最高时间戳。
+
+**回退必须使用同一恢复点。** 恢复中间版本须停写并成套恢复原数据库、对象存储与对应构建。禁止在已移除 `sync_failure_id` 的库上单独回退到依赖该列的 `0017` 控制层。旧迁移记录仍在，重跑不会补列或恢复 UUID。中间 `0015` 也不接受空偏好键。开放写入后回退须先保存增量并核对差异。运行包可以晚于控制层更新，已升级工作台仍能解析旧控制层的裸品牌响应。
+
+### 试用主题升级与工作台兼容
+
+使用过旧版试验包的环境请先准备符合[视觉声明](../developer/theme-extension.md#视觉声明)的新版 ZIP。移除布局、文案、编号图片与其他废弃字段，保留包键并递增版本。旧清单会触发契约校验失败，不能直接复用原版本。建议在旧控制层先将默认切回内置深绿，保留允许自选的键。升级控制层、Web 与数据库后上传新版，按正常流程重启并恢复平台默认。核对登录、个人选择和工作台。停用旧安装会清除自选偏好，升级时无需卸载。回退至早期试验版时按同一恢复点还原，保留旧制品。
+
+| 控制层 | 云端或本地运行包 | 结果 |
+| --- | --- | --- |
+| 新 | 旧 | 未声明视觉能力，返回裸 `Brand` 或 `null`，保留旧品牌 |
+| 新 | 新 | 使用 `?visualTheme=1` 获取品牌和有效视觉主题。目标关闭或权限撤销后回退，语言由原生服务同步 |
+| 回退旧版 | 新 | 识别裸品牌或空值，撤下此前的外部主题与插画 |
+
+运行包由成员确认更新，控制层先升级。新旧响应与客户端回退分支保留到 [#112](https://github.com/yyquiet/mothership/issues/112) 确认升级和回退窗口结束。切勿对工作台品牌接口启用共享缓存。
+
 ## 安装或升级
 
-回退前先查看版本记录。清单不符合当前宿主契约的历史包会显示为不可用，直接请求切换也会被拒绝，目标版本和修订号保持不变。需要使用该版本的功能时，按当前契约更新源码、递增版本并重新打包。
+主题包和声明 MCP 整空间只读的包，其 `host` 范围须包含 `2.2.0`。其他包可以匹配 `2.1.0`，未使用操作文件传输时还可以匹配 `2.0.0`。精确版本、`~` 和 `^` 均按该范围判断。上传预检发现宿主版本不匹配时返回 `EXTENSION_SDK_VERSION_INCOMPATIBLE`，不要通过修改已发布 ZIP 绕过预检。
+
+回退前先查看版本记录。清单不符合当前契约的历史包会显示为不可用。直接请求切换会返回 `EXTENSION_CONTRACT_INVALID`，目标版本和修订号保持不变。需要使用该版本的功能时，按当前契约更新源码、递增版本并重新打包。
 
 宿主契约 2.2 不再支持 MCP 文件资源的 `pathField`。升级前确认已安装、待切换、回退或重装用的包及保留的草稿、历史版本均无此依赖。有依赖时先暂停升级，不要直接替换为 `readAll`：它允许读取整个空间。换包时遇到 `EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE`，检查同键资源的文件范围（含已撤回版本），保留旧键原声明，使用新键独立发布和授权。详见[只读文件](../developer/console-plugin-development.md#mcp-资源的只读文件)。
 

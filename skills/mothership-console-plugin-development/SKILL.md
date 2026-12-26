@@ -1,11 +1,18 @@
 ---
 name: mothership-console-plugin-development
-description: 在独立企业仓库开发、审查、打包或升级 Mothership 控制台扩展，处理控制台页面、企业目录与知识库策略、只读资源和共享品牌。原生 DSH 应用、工作台插件投稿与 Bundle 审核使用 mothership-plugin-development。
+description: 在独立企业仓库开发、审查、打包或升级 Mothership 控制台扩展，处理控制台页面、企业目录与知识库策略、只读资源、部署品牌和静态视觉主题（控制台、登录页与受管工作台）。原生 DSH 应用、工作台插件投稿与 Bundle 审核使用 mothership-plugin-development。
 ---
 
 # 开发 Mothership 控制台扩展
 
 先看目标安装入口。「管理 → 控制台扩展 → 扩展管理」接受本 Skill 的 ZIP。成员在 DSH 安装的应用走原生插件流程。若任务是平台新增扩展点，先说明现有契约缺什么，不在企业包里引用平台源码或访问内部表。
+
+## 先判断是否为主题
+
+- 改企业名称、Logo、固定登录标题和说明或深绿品牌主色，走 `appearance`。需要独立明暗色板、尺寸、字体、插画、图标或工作台舷窗，走 `contributes.theme`。两者都需要时分包。扩展自有文案仍走 `locales` 和 `useText()`。
+- 主题仅声明静态视觉数据。导航、按钮、工具栏、抽屉及页面布局由宿主维护。控制台、DSH 和各插件使用自己的译文。
+- **纯主题任务走这条路径即可**。先读目标主仓的[主题扩展规范](../../docs/developer/theme-extension.md)，把[最小示例](../../examples/console-extensions/minimal-theme/)两个 TS 文件复制到插件仓库，换键与版本。保留本地静态导出，不导入宿主 SDK，不加业务或代码入口。明确是否启用 `targets.login`、`targets.workbench`，舷窗需 `scene`。
+- 从主仓打包，按[验证](../../docs/developer/theme-extension.md#验证)用实际 ZIP 测试外观，再按素材选择专项测试。提交给使用者时附 ZIP、SHA-256、版本、素材授权、适用终端、实际验证和未验项。安装或换版按[主题安装与恢复](../../docs/operations/console-extensions.md#主题安装与恢复)执行。下方业务入口、权限与服务端流程仅适用于其他类型扩展。
 
 ## 错误处理
 
@@ -26,8 +33,8 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 ## 按需求添加贡献
 
-- **品牌**。`appearance` 可用 `name`、`title`、`loginHeading`、`loginCopy`、`logo`、`favicon` 和 `loginBackground`。图片只用 PNG data URL。`preset` 选 forest、ocean 或 plum，也可只填 `primary` 六位十六进制色。品牌全实例公开，保留明暗偏好。
-- **页面与挂载项**。`web.mjs` 命名导出 `register({React,ui,api})`，返回 `{pages:{键:组件},slots:{键:组件}}`。用宿主 React.createElement 和 ui 的 Button、Input、Alert、Space、Card、Typography、Form。根据 `api.canCall(key)` 显示写入口，调用 `api.call(key,input?,signal?)`。后台仍须验证权限，不信任页面传入的账号、组织和资源归属。
+- **品牌（`appearance`）**。用于部署级企业品牌：`name`、`title`、`loginHeading`、`loginCopy`、`logo`、`favicon` 和 `loginBackground`（图片只用 PNG data URL），`preset` 选 forest、ocean 或 plum，也可只填 `primary` 六位十六进制色。品牌全实例公开，保留明暗偏好，可与其他扩展能力同包。
+- **页面与挂载项**。`web.mjs` 命名导出 `register({React,ui,api})`，返回 `{pages:{键:组件},slots:{键:组件}}`。用宿主 React.createElement 和 ui 的 Button、Input、Alert、Space、Card、Typography、Form，视觉与间距遵循[品牌与视觉基础](../../docs/developer/design-system/foundations.md)和[页面模式](../../docs/developer/design-system/patterns.md)（复用 `--ms-*` 变量与语义状态，不写死色值或像素圆角）。根据 `api.canCall(key)` 显示写入口，调用 `api.call(key,input?,signal?)`。后台仍须验证权限，不信任页面传入的账号、组织和资源归属。
 - **流式操作**。只给 POST 声明 `stream:true`，服务端用异步生成器逐段返回符合 `output` 的对象，页面用 `for await (const part of api.stream(key,input,signal))` 消费。限时 5 分钟，空闲 60 秒断开，累计数据帧上限 4 MiB。不重放失败请求。自定义进度无需模型；模型用途必须显式填写 `stream: true` 或 `stream: false`，至少一个为真时才提供 `models.stream`。使用 `models.chat()` 或迭代 `models.stream()` 的 `{content}` 还需清单声明 `models`、管理员授权和独立预算。
 - **跨扩展服务**。用 `services.provides` 和 `services.consumes` 共享契约。普通操作按 `services.别名.方法` 调用；流式操作不开放代理。可选依赖可能被关闭，后台任务须逐个检查方法授权。多实现按调用方和别名选择，重启失败不自动切换实现或拉起历史 ZIP。参见[服务契约与调用](../../docs/developer/console-plugin-development.md#服务契约与调用)。
 - **定时任务**。声明 `capabilities.scheduler` 用途与任务清单，在 `activate()` 返回同键 `schedules` 处理器，不私建定时器。任务无用户身份，配置只读，模型和文件仍需包声明与授权。响应 `signal` 并等待全部操作退出。参见[任务契约](../../docs/developer/console-plugin-development.md#定时任务)。
