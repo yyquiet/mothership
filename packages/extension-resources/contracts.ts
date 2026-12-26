@@ -3,6 +3,8 @@ export type ResourceDeclaration = {
   key: string;
   title: string;
   protocol: number;
+  /** 文件空间随发布版本冻结，未声明时没有文件权限。 */
+  storage?: { space: string; readAll: true };
   fields: Record<string, string>;
   inputs: Record<string, string>;
   tool: string;
@@ -20,7 +22,7 @@ export type ResourceNavigation = {
 };
 
 /** Immutable compatibility requirements without template content or grants. */
-export type ResourceProtocol = Pick<ResourceDeclaration, "key" | "protocol" | "tool" | "fields" | "inputs">;
+export type ResourceProtocol = Pick<ResourceDeclaration, "key" | "protocol" | "tool" | "fields" | "inputs" | "storage">;
 
 /** Administrative projection of an active, server-owned type registration. */
 export type ResourceType = ResourceDeclaration & ResourceNavigation & { installationId: string; type: string; generation: string };

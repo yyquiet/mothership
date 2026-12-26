@@ -79,6 +79,8 @@ export function createResourceRoutes(deps: ExtensionResourceDependencies, resour
       enabled: t.Optional(t.Boolean()),
       withdrawnVersionId: t.Optional(uuid),
     }) })
+    .get("/api/v1/runtime/extension-resources/:id/files/:ticket", ({ request, params }) => runtime(request, params.id, params.ticket),
+      { params: t.Object({ id: uuid, ticket: uuid }) })
     .all("/api/v1/runtime/extension-resources/:id", ({ request, params }) => runtime(request, params.id),
       { params: t.Object({ id: uuid }), parse: "none" });
 }

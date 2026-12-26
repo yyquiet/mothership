@@ -58,7 +58,7 @@ test("independent gateway and device upgrades use component paths", () => {
   expect(classify(download, "GET")).toBe("binary");
   report("GET", download);
   for (const path of ["/downloads/cloud-dsh/v1/bundles/:sha256", "/downloads/local-workbench/releases/:releaseId/:file",
-    ...["bootstrap.sh", "bootstrap.ps1", "release.json"].map(file => "/downloads/local-workbench/v1/" + file)]) {
+    ...["bootstrap.sh", "bootstrap.ps1", "release.json", "manage.cmd", "manage.sh", "manage.mjs"].map(file => "/downloads/local-workbench/v1/" + file)]) {
     expect(nativeProtocol(path)).toBe("release artifacts and bootstrap scripts");
     report("GET", path);
   }
@@ -128,6 +128,9 @@ test("assembled feature routes have a documented transport and version", async (
       "GET /api/organizations/:organizationId/models/catalog",
     ]);
     expect(seen).toContain("GET /api/v1/runtime/manifest");
+    expect(seen).toContain("PUT /api/v1/extensions/:id/files/:ticket");
+    expect(seen).toContain("GET /api/v1/extensions/:id/files/:ticket");
+    expect(seen).toContain("GET /api/v1/runtime/extension-resources/:id/files/:ticket");
     expect(seen).toContain("GET /api/app-exports/:id/download");
     expect(seen).toContain("POST /api/v1/runtime/app-exports/claims");
     expect(seen).toContain("PUT /api/v1/runtime/app-exports/:id/uploads/:part");

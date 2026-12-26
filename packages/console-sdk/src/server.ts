@@ -6,6 +6,9 @@ export interface ChatInput {
   messages: { role: "system" | "user" | "assistant"; content: string }[];
 }
 
+/** 相对当前平台的受控地址，使用时仍须携带签发入口的身份。expiresAt 为毫秒时间戳。 */
+export type FileTicket = { url: string; expiresAt: number; size: number };
+
 /** 相对路径限定在当前安装实例。跨版本共享，文件格式和访问范围由扩展维护。 */
 export interface ExtensionStorage {
   /** 按 UTF-8 读取；文件不存在时返回 null。 */
@@ -17,7 +20,14 @@ export interface ExtensionStorage {
   /** 写入或覆盖，单文件不超过 16 MiB。GET 操作不能写入或删除。 */
   write(path: string, data: string | Uint8Array): Promise<void>;
   delete(path: string): Promise<void>;
+  /** 仅声明 transfers 的操作可用。上传还要求非 GET 和写权限，下载要求读权限。 */
+  stat?(path: string): Promise<{ size: number } | null>;
+  createUploadTicket?(path: string, size: number): Promise<FileTicket>;
+  createDownloadTicket?(path: string): Promise<FileTicket>;
 }
+
+/** 仅 readAll 资源的 MCP 调用可用。路径相对于声明的文件空间，不能指定安装实例或切换空间。 */
+export type ResourceStorage = Required<Pick<ExtensionStorage, "read" | "readBytes" | "list" | "stat" | "createDownloadTicket">>;
 
 /** 只有当前调用持有代理；可选依赖没有可用实现时该属性不存在。 */
 type Consumers<T extends Extension> = NonNullable<NonNullable<T["services"]>["consumes"]>;
@@ -96,19 +106,22 @@ export interface ScheduleInvocation<T extends Extension = Extension> extends Pic
   scheduledAt: string;
   config: Pick<Invocation["config"], "read">;
 }
-/** Only declared handlers and tools may be returned by activate. */
+type ResourceHandler = (request: {
+  definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal;
+  /** 工作台表单调用没有 MCP 运行身份，因此不提供文件代理。 */
+  storage?: ResourceStorage;
+}) => string | Promise<string>;
+
 export interface Contribution {
   services?: Record<string, Record<string, (request: ServiceInvocation) => unknown>>;
   schedules?: Record<string, (request: ScheduleInvocation) => void | Promise<void>>;
   handlers?: Record<string, (request: Invocation) => unknown>;
-  resources?: Record<
-    string,
-    (request: { definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal }) => string | Promise<string>
-  >;
+  resources?: Record<string, ResourceHandler>;
   dispose?: () => void | Promise<void>;
 }
 type Activated<T extends Extension | undefined> = T extends Extension
-  ? Omit<Contribution, "handlers" | "services" | "schedules"> & ([OperationOf<T>] extends [never] ? { handlers?: never } : { handlers: Handlers<T> })
+  ? Omit<Contribution, "handlers" | "services" | "schedules" | "resources"> & ([OperationOf<T>] extends [never] ? { handlers?: never } : { handlers: Handlers<T> })
+    & { resources?: Record<NonNullable<T["contributes"]["resources"]>[number]["key"], ResourceHandler> }
     & (T extends { services: { provides: object } } ? { services: TypedServices<T> } : { services?: never })
     & { schedules?: Record<string, (request: ScheduleInvocation<T>) => void | Promise<void>> }
   : Contribution;

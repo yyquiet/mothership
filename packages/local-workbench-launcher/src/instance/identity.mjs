@@ -95,7 +95,8 @@ export async function resumeIdentity(path, platform, workbench, request = fetch)
 }
 
 /** Writes the key and redemption id before submitting a pair proof, allowing response-loss recovery. */
-export async function pair({ root, platform, workbench, pairing, code, projectDirectory, releaseId }, request = fetch) {
+export async function pair({ root, platform, workbench, pairing, code, projectDirectory, releaseId, expectedGeneration,
+  confirmedInstance, confirmedPending }, request = fetch) {
   if (!uuid(pairing) || (code !== undefined && !encoded(code, 32))) throw new LauncherError("PAIR_ARGS");
   const path = instancePath(root, platform, workbench);
   return withPairLock(path, async () => {
@@ -103,6 +104,12 @@ export async function pair({ root, platform, workbench, pairing, code, projectDi
     if (active?.pairingId === pairing) return active;
     const pendingPath = join(path, "identity", "pending.json");
     let pending = await readRecord(pendingPath);
+    // The platform can be ahead after binding another computer. Fence the local records
+    // shown at confirmation separately, under the same lock as pending-key creation.
+    if ((expectedGeneration !== undefined && active && active.bindingGeneration > expectedGeneration) ||
+        (confirmedInstance !== undefined && (active?.instanceId ?? null) !== confirmedInstance) ||
+        (confirmedPending !== undefined && (pending?.redemptionId ?? null) !== confirmedPending))
+      throw new LauncherError("GENERATION_CHANGED");
     if (pending?.pairingId !== pairing) pending = null;
     if (pending && !valid(pending, platform, workbench)) throw new LauncherError("PAIR_RECORD");
     const call = platformClient(platform, request);

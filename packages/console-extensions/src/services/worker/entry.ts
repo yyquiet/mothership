@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Activate, Contribution, Invocation } from "@mothership/console-sdk/server";
+import type { Activate, Contribution, Invocation, ResourceStorage } from "@mothership/console-sdk/server";
 import type { Boot, Command, Event } from "./protocol";
 import { lockWorker } from "./lock";
 
@@ -55,6 +55,11 @@ class Execution {
       read: path => request("read", path), readBytes: path => request("readBytes", path),
       exists: path => request("exists", path), list: (dir = "") => request("list", dir),
       write: (path, data) => request("write", path, data), delete: path => request("delete", path),
+      ...(message.transfers && {
+        stat: path => request("stat", path),
+        createUploadTicket: (path, size) => request("upload", path, size),
+        createDownloadTicket: path => request("download", path),
+      }),
     } : undefined;
     const chat: Invocation["models"] = models ? {
       chat: input => request("chat", input),
@@ -83,7 +88,13 @@ class Execution {
         const value = await api.services![call.key][call.method]({ input: call.input, signal, services, actor: Object.freeze(call.actor) });
         send({ type: "result", id, value });
       } else if (call.kind === "resource") {
-        const value = await api.resources![call.key]({ definition: call.definition, input: call.input, signal });
+        const storage: ResourceStorage | undefined = message.resourceStorage ? {
+          list: (dir = "") => request("list", dir),
+          read: path => request("read", path), readBytes: path => request("readBytes", path),
+          stat: path => request("stat", path), createDownloadTicket: path => request("download", path),
+        } : undefined;
+        const value = await api.resources![call.key]({ definition: call.definition, input: call.input, signal,
+          ...(storage && { storage }) });
         send({ type: "result", id, value });
       } else if (call.kind === "schedule") {
         await api.schedules![call.key]({ ...capabilities, ...call.task, installationId, scheduleKey: call.key, config: { read } });
@@ -121,7 +132,8 @@ async function boot(message: Boot) {
   try {
     installationId = message.installationId;
     lockWorker(installationId);
-    const mod: { activate: Activate } = await import("data:text/javascript;base64," + Buffer.from(message.source).toString("base64"));
+    const mod: { activate: (context: Parameters<Activate>[0]) => typeof api | Promise<typeof api> } =
+      await import("data:text/javascript;base64," + Buffer.from(message.source).toString("base64"));
     api = await mod.activate({ installationId });
     if (!api || typeof api !== "object") throw new Error();
     for (const kind of ["handlers", "resources", "schedules"] as const) {

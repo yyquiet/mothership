@@ -66,3 +66,30 @@ try {
   $env:MOTHERSHIP_LOCAL_WORKBENCH_ROOT = $previousRoot
   if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }
+
+# Run the double-click wrapper without installing Node or touching a live workspace.
+$directory = Join-Path ([IO.Path]::GetTempPath()) ("manager " + [Guid]::NewGuid())
+try {
+  [void][IO.Directory]::CreateDirectory($directory)
+  $template = Get-Content -LiteralPath "$PSScriptRoot\..\..\bootstrap\manage.cmd" -Encoding UTF8 -Raw
+  $runtime = $source.Substring(0, $source.IndexOf('$version = ')) -replace '(?s)# BEGIN COMMAND ARGUMENTS.*?# END COMMAND ARGUMENTS', ''
+  $entry = $template.Substring(0, $template.IndexOf('@RUNTIME@')) + $runtime
+  foreach ($language in @("zh-CN", "en-US")) {
+    $cmd = $entry.Replace("@WORKBENCH_LANGUAGE@", $language) -replace '\r?\n', "`r`n"
+    [IO.File]::WriteAllText((Join-Path $directory "manager.cmd"), $cmd, [Text.UTF8Encoding]::new($false))
+    $start = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, '/d /c "manager.cmd <nul 2>error.txt"')
+    $start.WorkingDirectory = $directory
+    $start.UseShellExecute = $false
+    $start.EnvironmentVariables["MOTHERSHIP_LOCAL_WORKBENCH_ROOT"] = "PRIVATE_SENTINEL"
+    $child = [Diagnostics.Process]::Start($start)
+    if (!$child.WaitForExit(15000)) { $child.Kill(); throw "Manager did not exit." }
+    $result = [IO.File]::ReadAllText((Join-Path $directory "error.txt")).Trim()
+    $expected = if ($language -eq "en-US") { "The data root must be an absolute path." } else { [string][char]0x6570 + [char]0x636e }
+    if ($child.ExitCode -ne 1 -or !$result.StartsWith($expected) -or $result.Contains("PRIVATE_SENTINEL")) {
+      throw "Unsafe or untranslated manager error ($language)."
+    }
+    Write-Host "PASS manager failure ($language)"
+  }
+} finally {
+  if (Test-Path -LiteralPath $directory) { Remove-Item -LiteralPath $directory -Recurse -Force }
+}

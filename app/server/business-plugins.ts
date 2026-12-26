@@ -392,6 +392,7 @@ export async function assembleBusiness(
         db,
         identity,
         access,
+        runtimeReference,
         registry: extensions.registry,
         dependencyReferences: (actor, ids, connection): Promise<ResourceReference[]> =>
           agents.dependencyReferences(actor, ids, connection),

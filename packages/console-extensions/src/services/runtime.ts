@@ -14,7 +14,8 @@ import { installations, type Row } from "../repositories/installations";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 import { loadError, activationFailure, loadFailure, type LoadFailure } from "../errors";
 import { readArchive } from "./archive";
-import { storageFor } from "./storage";
+import { invalidTicket, storageFor, transferFile } from "./storage";
+import { fileTickets } from "./file-tickets";
 import { configuration } from "../configuration";
 import { canConfigure, settings, permitted, invoke, organizationEntry, modelAccess } from "./operations";
 import type { ConfigScope } from "@mothership/console-sdk";
@@ -63,6 +64,7 @@ export function createRuntime(deps: Dependencies) {
   const builtins = deps.services ?? [];
   const repo = installations(deps.db, deps, builtins);
   const live = new Map<string, Live>();
+  const tickets = fileTickets();
   // 发布事务成功之前，暂存实例仍由宿主持有，不能假定数据库已有清理标记。
   const retiring = new Map<string, GenerationScope>();
   // 仅连续的在线授权操作可推进生效修订，不能跳过其他绑定或制品的待重启变更。
@@ -342,20 +344,41 @@ export function createRuntime(deps: Dependencies) {
           installationId: item.id,
           generation: item.generation,
           packageKey: item.manifest.key,
+          canSaveDraft: tx => repo.canSaveDraft(tx, item.id, item.generation, r),
           recordUnavailable: mode === "invocation" && !enabled(r.feature) ? (actorId, requestId) => {
             const missing = r.feature && item.graph[r.feature].some(dep => !dep.optional &&
               dep.key.startsWith("services.") && !plan.routes.get(item.id)?.has(dep.key.slice(9)));
             return recordDenial(deps.db, item, actorId, requestId, "resources." + r.key, r.feature,
               enabled() ? "EXTENSION_FEATURE_BLOCKED" : "EXTENSION_SERVICE_UNAVAILABLE", [missing ? "serviceMissing" : "serviceDown"]);
           } : undefined,
-          async run({ definition, input, signal, actorId, requestId, authorize }) {
+          download: r.storage ? async (token, binding, request, authorize) => {
+            const { subject, transfer } = tickets.resolve(token, request.method, item.id, item.generation);
+            if (subject.kind !== "resource" || subject.key !== r.key || subject.binding !== binding || transfer.method !== "GET" || !deps.objectStore)
+              throw invalidTicket();
+            const response = await transferFile(deps.objectStore, repo.files, item, transfer, request, async () => {
+              await authorize();
+              tickets.resolve(token, request.method, item.id, item.generation);
+            });
+            if (!(response instanceof Response)) throw invalidTicket();
+            return response;
+          } : undefined,
+          async run({ definition, input, signal, actorId, requestId, authorize, workspace }) {
             // 发布服务可能已持有旧的资源描述；执行时再核对停用与运行代次。
             if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
             await admit(item, r.feature, actorId, requestId, "resources." + r.key, { background: false }, signal);
             // 宿主检查依赖期间可能撤销发布授权或 Agent 固定版本，不能先把定义交给 Worker。
             await authorize();
+            const storage = r.storage;
             const result = await item.worker!.channel.request({ kind: "resource", key: r.key, definition, input },
-              AbortSignal.any([signal, item.scope.signal]));
+              AbortSignal.any([signal, item.scope.signal]), storage && workspace ? active => {
+                const issue = tickets.issuer({ kind: "resource", id: item.id, generation: item.generation, key: r.key, ...workspace });
+                const files = storageFor(deps.objectStore, repo.files, item, active, false, item.manifest, storage.space, issue)!;
+                // 只暴露已核验空间的只读操作，不注册通用读写代理。
+                return { authorize, resourceStorage: {
+                  list: files.list, read: files.read, readBytes: files.readBytes,
+                  stat: files.stat!, createDownloadTicket: files.createDownloadTicket!,
+                } };
+              } : undefined);
             if (typeof result !== "string") throw new ExtensionError(502, "资源返回格式无效", "EXTENSION_OUTPUT_INVALID");
             return result;
           },
@@ -719,6 +742,35 @@ export function createRuntime(deps: Dependencies) {
         },
       });
     },
+    async transfer(principal: () => Promise<ExtensionActor>, request: Request, id: string, token: string) {
+      const actor = await principal();
+      const { row, item } = await find(id);
+      const ticket = tickets.resolve(token, request.method, id, item.generation);
+      const { subject, transfer } = ticket;
+      if (subject.kind !== "operation" || !executable(row, item) || !deps.objectStore) throw invalidTicket();
+      const op = item.manifest.operations.find(o => o.key === subject.key && o.transfers);
+      if (!op) throw invalidTicket();
+      const { userId, member } = subject;
+      const checkPrincipal = (current: ExtensionActor) => {
+        if (current.userId !== userId || !permitted(current, op) || (member &&
+          (current.member?.id !== member.id || current.member.organizationId !== member.organizationId || current.member.generation !== member.generation)))
+          throw invalidTicket();
+      };
+      // 先拒绝冒用票据的请求，避免以签发者身份触发依赖检查和审计。
+      checkPrincipal(actor);
+      const authorize = async () => {
+        await admit(item, op.feature, userId, requestIdFor(request), "operations." + op.key, { background: false }, request.signal);
+        if (!await repo.active(id, item.generation)) throw invalidTicket();
+        // 依赖检查可能等待模型授权或预算查询，开始传输和最终交付都不能复用等待前的权限。
+        checkPrincipal(await principal());
+      };
+      await authorize();
+      if (transfer.method === "PUT") tickets.consume(token, ticket);
+      return transferFile(deps.objectStore, repo.files, row, transfer, request, async () => {
+        await authorize();
+        if (transfer.method === "GET") tickets.resolve(token, request.method, id, item.generation);
+      });
+    },
     async call(principal: () => Promise<ExtensionActor>, request: Request, id: string, operation: string, input: unknown, streaming = false) {
       const actor = await principal();
       const { row, item } = await find(id);
@@ -728,9 +780,12 @@ export function createRuntime(deps: Dependencies) {
       try {
         if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面", "EXTENSION_GENERATION_CHANGED");
         if (!executable(row, item)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
+        const member = op && organizationEntry(op) ? actor.member : undefined;
+        const issue = op?.transfers ? tickets.issuer({ kind: "operation", id, generation: item.generation, key: operation,
+          userId: actor.userId, member: member && { id: member.id, organizationId: member.organizationId, generation: member.generation } }) : undefined;
         return await invoke(repo, deps, row, item.manifest, item.contracts, item.worker, actor, request, operation, input,
           manage.retain, principal, streaming ? manage.trackStream : undefined, item.scope.signal, router?.scope(id),
-          (feature, signal) => admit(item, feature, actor.userId, trace, "operations." + operation, { background: false }, signal), denied);
+          (feature, signal) => admit(item, feature, actor.userId, trace, "operations." + operation, { background: false }, signal), denied, issue);
       } catch (error) {
         if (error instanceof ExtensionError && error.code !== "EXTENSION_FEATURE_BLOCKED" && error.code !== "EXTENSION_CALL_CANCELLED" &&
           (error.status === 401 || error.status === 403 || error.status === 409 || error.status === 503)) await denied?.(error.code);

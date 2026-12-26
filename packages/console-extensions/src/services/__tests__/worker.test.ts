@@ -208,6 +208,22 @@ test("安装间并发额度独立，满载时拒绝新调用，完成后归还�
   } finally { gate.resolve(); await Promise.all([one.close(), two.close()]); }
 });
 
+test("资源整空间代理只允许单路径读请求，拒绝伪造空间、写入、删除和上传", async () => {
+  const caps = new Capabilities({ authorize: async () => {}, resourceStorage: {
+    list: async () => ["file"], read: async path => path, readBytes: async () => null, stat: async () => ({ size: 4 }),
+    createDownloadTicket: async path => ({ url: "/" + path, size: 4, expiresAt: 1000 }),
+  } }, signal());
+  for (const method of ["read", "readBytes", "list", "stat", "download"]) {
+    await expect(caps.handle(method, [])).rejects.toMatchObject({ status: 403 });
+    await expect(caps.handle(method, ["other", "file"])).rejects.toMatchObject({ status: 403 });
+  }
+  await expect(caps.handle("write", ["file", "data"])).rejects.toMatchObject({ status: 403 });
+  await expect(caps.handle("upload", ["file", 4])).rejects.toMatchObject({ status: 403 });
+  for (const method of ["delete", "exists"]) await expect(caps.handle(method, ["file"])).rejects.toMatchObject({ status: 403 });
+  const unbound = new Capabilities({ authorize: async () => {} }, signal());
+  await expect(unbound.handle("download", ["file"])).rejects.toMatchObject({ status: 403 });
+});
+
 test("仅声明普通聊天时 Worker 不暴露流式方法，直接请求也被宿主拒绝", async () => {
   const instance = worker(`export function activate(){return {handlers:{run:({models}) => typeof models.stream}}}`);
   const bind = () => ({ ...access(), models: { async chat() { return { content: "普通回答" }; } } });

@@ -33,7 +33,8 @@ export function createResourceService(deps: ExtensionResourceDependencies) {
   }
 
   /** Direct forms and MCP share the exact version, validated invocation, timeout and final authorization. */
-  async function execute(check: () => ReturnType<typeof authorize>, input: unknown, signal: AbortSignal, requestId: string, tool?: string) {
+  async function execute(check: () => ReturnType<typeof authorize>, input: unknown, signal: AbortSignal, requestId: string, tool?: string,
+    workspace?: { binding: string; versionId: string }) {
     async function available() {
       const result = await check();
       if (result.type.recordUnavailable) {
@@ -55,7 +56,7 @@ export function createResourceService(deps: ExtensionResourceDependencies) {
     }
     async function dispatch() {
       deadline.throwIfAborted();
-      const text = await type.run({ definition: { ...values }, input: args, signal: deadline, actorId, requestId, authorize: recheck });
+      const text = await type.run({ definition: { ...values }, input: args, signal: deadline, actorId, requestId, authorize: recheck, workspace });
       if (typeof text !== "string" || text.length > 65_536) throw new Error();
       await recheck();
       return { text };
