@@ -1,22 +1,24 @@
 import { errorMessage, useT } from "@mothership/ui/i18n";
 import { businessPages, memberPages } from "./business-pages";
 import { useExtensionNavigation } from "./extension-navigation";
-import { extensionSlots } from "@mothership/console-extensions/web";
+import { useConsoleTheme, usePublicTheme } from "./console-theme";
+import { extensionSlots, useMemberTheme } from "@mothership/console-extensions/web";
 import type { KnowledgeServiceStatus } from "@mothership/knowledge/contracts";
 import { Alert, App, Button, Drawer, Dropdown, Layout, Space, Spin } from "antd";
 import { FailureText, PermissionContext, Brand, ApartmentOutlined, AppearanceSwitcher, LanguageSwitcher, MenuOutlined, UserOutlined,
-  AppstoreOutlined, MenuUnfoldOutlined, WorkDrawer, useBrand, usePageLeaveGuard } from "@mothership/ui";
-import { useBlocker, useNavigate, useRouterState } from "@tanstack/react-router";
+  AppstoreOutlined, MenuUnfoldOutlined, WorkDrawer, useBrand, usePageLeaveGuard, ThemeEmblem,
+  isResourceBrowserEntry, ResourceBrowserHistory } from "@mothership/ui";
+import { useNavigate, useRouter, useRouterState, type RouterHistory } from "@tanstack/react-router";
 import { readWorkbenchReconnect, type WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import { QueryClientProvider, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChangeNameDrawer, ChangePasswordDrawer, LoginPage, OrganizationsPage,
   type Organization } from "@mothership/identity/web";
 import { workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
 import { forAccount, request } from "./api";
 import { createAccountQueryClient } from "./account-query-client";
 import { prepareOrganizationSelection } from "./organization-selection";
-import { basePage, canManage, modeDestination, pageInfo, pageMode, pageScope, readNavigationPreferences,
+import { basePage, canManage, groupedNavigationSections, modeDestination, pageInfo, pageMode, pageScope, readNavigationPreferences,
   rememberConsolePage, resolveConsolePage, restoreNavigationPreferences, saveNavigationPreferences,
   type ConsoleMode, type NavigationPreferences, type Page } from "./console-navigation";
 import { ConsoleSidebar, navigationIcon } from "./console-sidebar";
@@ -28,6 +30,7 @@ type AccountNotice = { name?: string; accept: () => Promise<void> };
 
 function Login({ onChanged }: { onChanged: () => Promise<void> }) {
   const t = useT();
+  usePublicTheme();
   const sessions = useQuery({ queryKey: ["account-sessions"], queryFn: () => request<{ id: string; name: string; email: string }[]>("/api/account-sessions") });
   const activate = useMutation({ mutationFn: async (id: string) => {
     await request(`/api/account-sessions/${id}/activate`, "POST", {});
@@ -80,6 +83,8 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   const t = useT();
   const client = useQueryClient();
   const api = useMemo(() => forAccount(actor.userId), [actor.userId]);
+  const visual = useMemberTheme(api);
+  useConsoleTheme(notice ? undefined : visual.theme);
   const navigate = useNavigate();
   const search = useRouterState({ select: state => state.location.searchStr });
   const { message } = App.useApp();
@@ -96,6 +101,8 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   const [contentEpoch, setContentEpoch] = useState(0);
   const [mobile, setMobile] = useState(() => matchMedia("(max-width: 1000px)").matches);
   const mounted = useRef(true), switchLock = useRef(false);
+  const restoreSidebarFocus = useRef(false);
+  const drawerWasOpen = useRef(false);
   const context = useRef({ page, generation: 0 });
   if (context.current.page !== page) context.current = { page, generation: context.current.generation + 1 };
   const org = organizations.data?.find(item => item.id === (reconnect?.organizationId ?? preferences.organizationId))
@@ -118,7 +125,21 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
     });
   }, [actor.userId]);
 
-  useBlocker({ shouldBlockFn: async () => !(await requestLeave()), enableBeforeUnload: false });
+  const history: RouterHistory = useRouter().history;
+  const writeResourceHistory = useCallback((action: "push" | "replace", state: object) => {
+    // Let the router allocate the entry key and index used to undo a blocked traversal.
+    history[action](history.location.href, state, { ignoreBlocker: true });
+    history.flush();
+  }, [history]);
+  // useBlocker omits the hash and history state. Only an inspector traversal at the exact same URL is local.
+  useEffect(() => history.block({
+    enableBeforeUnload: false,
+    blockerFn: async ({ action, currentLocation, nextLocation }) => {
+      if (action !== "PUSH" && action !== "REPLACE" && currentLocation.href === nextLocation.href &&
+          (isResourceBrowserEntry(currentLocation.state) || isResourceBrowserEntry(nextLocation.state))) return false;
+      return !(await requestLeave());
+    },
+  }), [history, requestLeave]);
   useEffect(() => {
     setNameOpen(false); setPasswordOpen(false);
     setActionKey(undefined);
@@ -131,8 +152,26 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
     const media = matchMedia("(max-width: 1000px)");
     const change = () => { setMobile(media.matches); if (!media.matches) setMenuOpen(false); };
     media.addEventListener("change", change);
+    // A newly opened tab can resize between the initial render and listener registration.
+    change();
     return () => media.removeEventListener("change", change);
   }, []);
+  useLayoutEffect(() => {
+    if (!restoreSidebarFocus.current) return;
+    restoreSidebarFocus.current = false;
+    // Wait for the replacement control to be available after the sidebar changes.
+    document.getElementById(preferences.sidebarHidden ? "console-sidebar-expand" : "console-sidebar-collapse")?.focus({ preventScroll: true });
+  }, [preferences.sidebarHidden]);
+  useEffect(() => {
+    const justClosed = drawerWasOpen.current && !menuOpen;
+    drawerWasOpen.current = menuOpen;
+    if (!mobile || !justClosed) return;
+    // The drawer releases its focus trap during passive effect cleanup.
+    const focused = document.activeElement;
+    if (focused === document.body || focused?.closest(".mobile-navigation")) {
+      document.getElementById("console-sidebar-expand")?.focus({ preventScroll: true });
+    }
+  }, [menuOpen, mobile]);
   useEffect(() => {
     if (organizations.isPending || extensions.loading || extensions.error) return;
     if (page !== current) {
@@ -153,9 +192,8 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   function toggleSidebar() {
     if (mobile) setMenuOpen(value => !value);
     else {
+      restoreSidebarFocus.current = true;
       updatePreferences(previous => ({ ...previous, sidebarHidden: !previous.sidebarHidden }));
-      // The clicked control unmounts or becomes hidden; retain keyboard access at its counterpart.
-      requestAnimationFrame(() => document.getElementById(preferences.sidebarHidden ? "console-sidebar-collapse" : "console-sidebar-expand")?.focus());
     }
   }
   async function changeOrganization(id: string) {
@@ -199,12 +237,23 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   const menuItem = ({ key, label, icon }: typeof header[number]) => ({ key, label: <span className="extension-action-label" title={label}>{label}</span>,
     icon: navigationIcon(icon ?? "AppstoreOutlined"), onClick: () => setActionKey(key) });
   if (extensions.loading || page !== current || organizations.isPending && (scope === "organization" || page !== basePage(page))) return <Spin fullscreen/>;
-  const sidebarProps = { access, current, preferences, onPage: goTo, onMode: changeMode, onToggle: toggleSidebar,
-    onGroups: (openGroups: NavigationPreferences["openGroups"]) => updatePreferences(previous => ({ ...previous, openGroups })) };
+  const sections = groupedNavigationSections(access, mode);
+  const sidebarProps = { access, current, mode, sections, admin, sidebarHidden: preferences.sidebarHidden,
+    onPage: goTo, onMode: changeMode, onToggle: toggleSidebar };
   const toggleLabel = mobile ? t("console.openNavigation") : preferences.sidebarHidden ? t("console.showSidebar") : t("console.hideSidebar");
+  const sectionTitle = sections.find(section => section.pages.includes(current))?.title;
+  const headerScope = scope === "organization" ? <OrganizationSwitcher organizations={organizations.data ?? []} selected={org}
+    loading={switching || organizations.isPending}
+    disabled={switching || organizations.isPending || organizations.isError} onChange={id => changeOrganization(id)}/>
+    : <span className="header-scope" title={scope === "personal" ? t("console.personalMe") : t("common.platformAllOrganizations")}>
+      <ThemeEmblem kind={scope === "personal" ? "user" : "organization"}
+        fallback={scope === "personal" ? <UserOutlined/> : <ApartmentOutlined/>}/>
+      <span>{scope === "personal" ? t("console.personal") : t("common.allOrganizations")}</span>
+    </span>;
   return <Layout className={["shell", preferences.sidebarHidden ? "sidebar-hidden" : ""].join(" ")}>
-    <Layout.Sider id="console-sidebar" className="shell-sidebar" width={240}><ConsoleSidebar {...sidebarProps}/></Layout.Sider>
-    <Drawer rootClassName="mobile-navigation" title={<Brand/>} placement="left" open={menuOpen} onClose={() => setMenuOpen(false)} size={268}>
+    <Layout.Sider id="console-sidebar" className="shell-sidebar" width={224}><ConsoleSidebar {...sidebarProps}/></Layout.Sider>
+    <Drawer rootClassName="mobile-navigation" title={<Brand/>} placement="left" open={menuOpen} onClose={() => setMenuOpen(false)} size={232}
+      focusable={{ focusTriggerAfterClose: false }}>
       <ConsoleSidebar {...sidebarProps} mobile/>
     </Drawer>
     <Layout className="shell-main">
@@ -212,13 +261,15 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
         {(mobile || preferences.sidebarHidden) && <Button id="console-sidebar-expand" className="sidebar-toggle" type="text" icon={mobile ? <MenuOutlined/> : <MenuUnfoldOutlined/>}
           aria-label={toggleLabel} title={toggleLabel} aria-controls={mobile ? undefined : "console-sidebar"}
           aria-expanded={mobile ? menuOpen : false} onClick={toggleSidebar}/>}
-        {scope === "organization" ? <OrganizationSwitcher organizations={organizations.data ?? []} selected={org}
-          loading={switching || organizations.isPending}
-          disabled={switching || organizations.isPending || organizations.isError} onChange={changeOrganization}/>
-          : <span className="header-scope">{scope === "personal" ? <UserOutlined/> : <ApartmentOutlined/>}
-            {scope === "personal" ? t("console.personalMe") : t("common.platformAllOrganizations")}</span>}
-        <span className="header-breadcrumb"><span>/</span><strong title={info.label}>{info.label}</strong></span>
+        <span className="header-breadcrumb">
+          {sectionTitle && <>
+            <span className="header-section-title" title={sectionTitle}>{sectionTitle}</span>
+            <span className="header-breadcrumb-separator" aria-hidden="true">›</span>
+          </>}
+          <strong title={info.label}>{info.label}</strong>
+        </span>
       </div><div className="header-actions">
+        <div className="header-organization">{headerScope}</div>
         {header.length === 1 ? <Button className="extension-action" type="text" icon={navigationIcon(header[0].icon ?? "AppstoreOutlined")}
           title={header[0].label} aria-label={header[0].label} onClick={() => setActionKey(header[0].key)}/> : header.length > 1 &&
           <Dropdown trigger={["click"]} placement="bottomRight" menu={{ items: header.map(menuItem) }}
@@ -226,7 +277,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
             <Button className="extension-action" type="text" icon={<AppstoreOutlined/>} aria-label={t("console.extensionShortcuts")} title={t("console.extensionShortcuts")}/>
           </Dropdown>}
         <LanguageSwitcher variant="menu" className="header-language"/>
-        <AppearanceSwitcher/>
+        <AppearanceSwitcher {...(notice ? {} : visual.picker)}/>
         <AccountMenu actor={actor} api={accountApi} mobile={mobile} actions={account.map(menuItem)} onChanged={onChanged} onPrepare={() => {
           setNameOpen(false); setPasswordOpen(false); setContentEpoch(value => value + 1);
         }} onSettings={kind => { setNameOpen(kind === "name"); setPasswordOpen(kind === "password"); }}/>
@@ -240,8 +291,10 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
       {passwordOpen && <ChangePasswordDrawer api={accountApi} onClose={() => setPasswordOpen(false)}/>}
       {nameOpen && <ChangeNameDrawer api={accountApi} name={actor.name} onClose={() => setNameOpen(false)}/>}
       <div className="shell-intro"><span className="shell-eyebrow">{mode === "manage" ? t("console.adminConsole") : t("common.workspace")} · {scope === "platform" ? t("console.platform") : scope === "personal" ? t("console.personal") : org?.name ?? t("console.teamsAndOrganizations")}</span><p>{"description" in info ? info.description : info.resource?.description ?? info.label}</p></div>
+      <ResourceBrowserHistory.Provider value={writeResourceHistory}>
       <PermissionContext.Provider value={scope === "organization" ? permissions : actor.permissions ?? {}}>
       <Layout.Content className="content" key={JSON.stringify([scope, scope === "organization" && [org?.id, org?.memberId, org?.permissions, org?.inviteRoles, org?.assignableRoles], contentEpoch])}>
+        {visual.error && <Alert type="error" showIcon closable onClose={visual.dismiss} title={<FailureText failure={visual.error}/>}/>}
         {extensions.schedulerWarning && <Alert type="warning" showIcon title={t("console.couldNotRefreshSchedulerStatusShowing")}
           action={<Button onClick={extensions.retry}>{t("common.retry")}</Button>}/>}
         {scope === "organization" && current !== "/organizations" && organizations.error && <Alert type="error" title={<FailureText failure={organizations.error}/>}
@@ -267,6 +320,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
             workspaces:memberWorkspaces.isSuccess ? memberWorkspaces.data.map(w => ({ memberId:w.memberId, status:workspaceStatus(w), persistent:w.persistent })) : undefined })}
       </Layout.Content>
       </PermissionContext.Provider>
+      </ResourceBrowserHistory.Provider>
     </Layout>
   </Layout>;
 }

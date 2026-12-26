@@ -1,3 +1,4 @@
+import type { MessageKey } from "@mothership/ui/i18n";
 import type { ResourceDependencyImpact, ResourceImpactProposal, ResourceReference, SystemResourceEntry, SystemVersion } from "@mothership/publications/contracts";
 import type { ResourcePageProps } from "@mothership/publications/web";
 import type { SkillDefinition, SkillManifest } from "../contracts";
@@ -14,6 +15,25 @@ export type SkillAction =
 /** Returns the current version, including a current pointer to a withdrawn version. */
 export function currentSkillVersion(entry: SkillEntry) {
   return entry.versions.find(({ id }) => id === entry.currentVersionId);
+}
+
+/** Publication state and activation remain independent, including a withdrawn current pointer. */
+export function skillBrowserStatuses(entry: SkillEntry) {
+  type Status = { key: MessageKey; tone: "success" | "warning" | "error" | "neutral" };
+  const version = currentSkillVersion(entry);
+  const statuses: [Status, Status, ...Status[]] = [
+    { key: !version ? "common.pendingRelease" : version.withdrawnAt ? "common.currentVersionWithdrawn" : "common.published2",
+      tone: !version ? "warning" : version.withdrawnAt ? "error" : "success" },
+    { key: entry.enabled ? "common.enabled" : "common.disabled", tone: entry.enabled ? "neutral" : "warning" },
+  ];
+  if (version && entry.draft) statuses.push({ key: "common.unpublishedDraftAvailable", tone: "warning" });
+  return statuses;
+}
+
+export function skillRowStatuses(entry: SkillEntry) {
+  const [publication, activation, ...additional] = skillBrowserStatuses(entry);
+  if (!entry.enabled || publication.key !== "common.published2") return [publication, activation, ...additional];
+  return [{ ...activation, tone: "success" as const }, ...additional];
 }
 
 /** Preserves the entrypoint bytes of read-only legacy versions in the admin viewer. */

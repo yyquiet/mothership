@@ -28,6 +28,8 @@ async function click(name) {
     const wanted = ${JSON.stringify(name)}.replace(/\\s/g, '');
     return [...document.querySelectorAll('button')].findIndex(button => {
       if (button.textContent.replace(/\\s/g, '') !== wanted) return false;
+      if (!button.getClientRects().length || button.closest('[aria-hidden="true"]')) return false;
+      button.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
       const rect = button.getBoundingClientRect();
       return rect.width > 0 && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
     });
@@ -37,9 +39,20 @@ async function click(name) {
 }
 async function selectTab(name) {
   await wait("!document.getAnimations().some(a => a.playState === 'running')");
-  await browser("eval", `[...document.querySelectorAll('[role="tab"]')].find(t => t.textContent === ${JSON.stringify(name)} && t.getClientRects().length)?.scrollIntoView({ block: 'nearest', inline: 'center' })`);
-  await browser("find", "role", "tab", "click", "--name", name, "--exact");
-  await wait(`[...document.querySelectorAll('[role="tab"]')].some(t => t.textContent === ${JSON.stringify(name)} && t.getAttribute('aria-selected') === 'true')`);
+  const tab = `[...document.querySelectorAll('.ant-drawer-open [role="tab"]')].find(t => t.textContent.trim().endsWith(${JSON.stringify(name)}) && t.getClientRects().length)`;
+  await wait(`!!(${tab})`);
+  await browser("eval", `(${tab}).scrollIntoView({ block: "nearest", inline: "center", behavior: "instant" })`);
+  // Wait for the live drawer's tab to be reachable after closing the publication modal.
+  await wait(`(() => {
+    const el = ${tab};
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  })()`);
+  // Verify the keyboard path on the same visible tab after the pointer hit test.
+  await browser("focus", await evaluate(`"#" + CSS.escape((${tab}).id)`));
+  await browser("press", "Enter");
+  await wait(`[...document.querySelectorAll('[role="tab"]')].some(t => t.textContent.trim().endsWith(${JSON.stringify(name)}) && t.getAttribute('aria-selected') === 'true')`);
 }
 
 /** Asserts the actual pointer target and focus, rather than only a visible DOM node or z-index. */
@@ -60,10 +73,11 @@ async function assertConfirmationOnTop() {
 try {
   for (const [width, height] of [[1440, 900], [1280, 720], [768, 1024], [390, 844], [320, 720]]) {
     await browser("set", "viewport", String(width), String(height));
-    await browser("set", "media", width >= 1280 ? "light" : "dark");
+    await browser("set", "media", width >= 1280 ? "light" : "dark", "reduced-motion");
     for (const entry of ["列表编辑", "新建", "详情编辑", "草稿概览", "版本列表"]) {
       await browser("open", fixture);
-      await wait("!!document.querySelector('tr[data-row-key=\"agent-fixture\"]')");
+      await browser("wait", ".ms-resource-row-button");
+      if (entry !== "新建" && width < 880) await browser("click", ".ms-resource-row-button");
       console.log(`Checking ${width}px ${entry}`);
       if (entry === "新建") {
         await click("新建 Agent");
@@ -96,6 +110,8 @@ try {
     }
   }
   await browser("open", fixture + "?blocked=1");
+  await browser("wait", ".ms-resource-row-button");
+  await browser("click", ".ms-resource-row-button");
   await click("编辑");
   await click("检查并发布");
   await browser("wait", "--text", "发布检查未通过");

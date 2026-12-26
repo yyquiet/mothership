@@ -1,3 +1,6 @@
+import { useState } from "react";
+import type { VisualTheme } from "@mothership/ui/theme";
+import { SetConsoleTheme, usePublicTheme } from "./console-theme";
 import { createRoot } from "react-dom/client";
 import { App } from "antd";
 import { readApiData } from "@mothership/api/client";
@@ -14,7 +17,7 @@ import { isPage, paths, type Page } from "./console-navigation";
 import { request } from "./api";
 import "./style.css";
 
-function Invitation() { return <InvitationPage api={request}/>; }
+function Invitation() { usePublicTheme(); return <InvitationPage api={request}/>; }
 
 /** Keeps account state mounted across console routes, including browsers without persistent storage. */
 function RootView() {
@@ -46,9 +49,10 @@ const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!;
 let previousTitle: string | undefined;
 function ConsoleRoot({ brand }: { brand: Brand }) {
   const { locale } = useLanguage();
-  return <ThemeProvider locale={locale} brand={brand}>
+  const [visualTheme, setVisualTheme] = useState<VisualTheme>();
+  return <SetConsoleTheme.Provider value={setVisualTheme}><ThemeProvider locale={locale} brand={brand} visualTheme={visualTheme}>
     <App><QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider></App>
-  </ThemeProvider>;
+  </ThemeProvider></SetConsoleTheme.Provider>;
 }
 
 appearance.subscribe(() => {

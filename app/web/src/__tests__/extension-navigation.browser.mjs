@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { resolve } from "node:path";
 import { unpack } from "@mothership/console-sdk";
 import { buildExtension } from "@mothership/console-sdk/build";
+import { standard, illustrated } from "./theme-fixture.ts";
 import { success, failure } from "./api-fixture.ts";
 
 const run = promisify(execFile);
@@ -15,7 +16,16 @@ const waitText = text => browser("wait", "--text", text);
 const viewport = width => browser("set", "viewport", String(width), "844");
 const switchLanguage = language => browser("eval", `localStorage.setItem("mothership:language", "${language}");
   window.dispatchEvent(new StorageEvent("storage", { key: "mothership:language", newValue: "${language}" }))`);
-const fits = async () => assert(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "page overflows viewport");
+async function fits() {
+  // Background tabs may suspend animation frames while the responsive shell reflows.
+  const measure = () => evaluate("({ width: innerWidth, scroll: document.documentElement.scrollWidth })");
+  let size = await measure();
+  if (size.scroll > size.width) {
+    await browser("wait", "350");
+    size = await measure();
+  }
+  assert(size.scroll <= size.width, `page width ${size.scroll} exceeds viewport ${size.width}`);
+}
 // 入场准备帧已有完整尺寸但动画尚未开始，不能只看文字或 getAnimations()。
 async function clickAction(title) {
   const selector = `.ant-dropdown:not(.ant-dropdown-hidden):not(.ant-slide-up):not(.ant-slide-down) .extension-action-label[title="${title}"]`;
@@ -54,11 +64,16 @@ let catalog = [item], types = [report, draft], fail = false, catalogDelay = 0;
 const requests = [];
 const saves = [];
 const note = "a".repeat(8180);
+let themePolicy = { revision: 0, allowedKeys: [], defaultKey: null };
+let themePolicyRefreshGate;
+const themePolicyConflictRefresh = Promise.withResolvers();
+const themePolicyWrites = [];
 let restarts = 0, unavailableUntil = 0, interruptedReads = 0;
 let restartMode = "automatic", recoveryReads = 0;
 let worker = "running";
 let runtimeCleanup, stopped = false, cleanupAttempts = 0;
-let removable;
+let removable, selectedTheme = null, impactReads = 0;
+const disableAttempts = [];
 let retries = 0;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
@@ -111,16 +126,54 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
       code: cleanupPending ? "EXTENSION_CLEANUP_FAILED" : undefined });
   }
   if (path === "/api/console-extensions") {
+    if (themePolicyRefreshGate) {
+      themePolicyConflictRefresh.resolve();
+      await themePolicyRefreshGate.promise;
+    }
     const health = recoveryReads > 0 ? "recovering" : worker;
     if (recoveryReads > 0) recoveryReads--;
     return success({
-      items: removable ? [removable] : [{ id: item.id, key: item.key, generation: stopped ? null : item.generation, runtimeCleanup,
+      items: removable ? [{ ...removable, themeImpact: undefined }] : [{ id: item.id, key: item.key, generation: stopped ? null : item.generation, runtimeCleanup,
         worker: stopped ? undefined : health, desired: stopped ? null : item.digest, running: item.digest,
         revision: 1, configRevision: 0, failure: null, uninstalled: false, cleanupPending: false, bindings: 0,
         history: [{ manifest: navigation, digest: item.digest, available: true }] }],
-      builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
+      builtins: [], storage: true, safe: false, serviceRevision: 0, serviceChanges: false, contractVersion: "2.0.0",
       restart: { pending: false, mode: restartMode, bootId: String(restarts), snapshot: "test" },
     });
+  }
+  if (path === "/api/console-extensions/demo-theme/selection" && request.method === "PUT") {
+    disableAttempts.push(await request.json());
+    selectedTheme = null;
+    return failure(409, "EXTENSION_STATE_CHANGED", "Stale");
+  }
+  if (path === "/api/console-extensions/theme") {
+    if (request.method === "PUT") {
+      selectedTheme = (await request.json()).key;
+      removable.themeImpact.selections = selectedTheme ? 1 : 0;
+      return success(null);
+    }
+    const choices = removable?.key === "demo-theme" ? [{ key: removable.key, name: "Demo" }] : [];
+    const theme = selectedTheme || themePolicy.revision === 3 ? illustrated : null;
+    return success({ choices, defaultKey: null, selectedKey: selectedTheme, theme });
+  }
+  if (path === "/api/console-extensions/theme/theme-impact") {
+    impactReads++;
+    return success(removable.themeImpact);
+  }
+  if (path === "/api/console-extensions/theme/policy") {
+    if (!actor.permissions["extension.manage"]) return failure(403, "PERMISSION_DENIED", "Denied");
+    if (request.method === "PUT") {
+      const next = await request.json();
+      themePolicyWrites.push(next);
+      if (next.revision !== themePolicy.revision) return failure(409, "EXTENSION_STATE_CHANGED", "Stale");
+      themePolicy = { ...next, revision: next.revision + 1 };
+      return success({ success: true });
+    }
+    if (themePolicyRefreshGate) {
+      themePolicyConflictRefresh.resolve();
+      await themePolicyRefreshGate.promise;
+    }
+    return success({ ...themePolicy, choices: [{ key: "builtin:forest", name: "Forest" }, { key: "forest", name: "Forest" }, { key: "other", name: "Forest" }] });
   }
   if (path === "/api/console-extensions/appearance") return success(null);
   if (path === "/api/console-extensions/catalog") {
@@ -176,11 +229,91 @@ const clickPage = (title, scope = ".shell-sidebar") => browser("click", `${scope
 try {
   await browser("set", "media", "light", "reduced-motion");
   actor.permissions["extension.uninstall"] = "all";
+  removable = { id: "theme", key: "demo-theme", revision: 1, configRevision: 0, generation: "active", running: "demo", desired: "demo",
+    uninstalled: false, cleanupPending: false, bindings: 0, themeImpact: null,
+    history: [{ manifest: { ...navigation, theme: standard }, digest: "demo", available: true }] };
+  await open("/console-extensions");
+  await browser("wait", ".console-ext-ops .ant-switch:enabled");
+  assert.equal(impactReads, 0, "status reads should not aggregate account preferences");
+  await browser("click", ".console-ext-ops .ant-switch");
+  await waitText("暂时无法核实主题使用情况");
+  assert.equal(await evaluate('document.querySelector(".ant-modal-footer .ant-btn-primary").disabled'), true);
+  await switchLanguage("en-US");
+  await waitText("Theme usage is unavailable");
+  await browser("press", "Escape");
+  await wait('!document.querySelector(".ant-modal-mask")');
+  removable.themeImpact = { revision: 4, isDefault: false, allowed: true, selections: 0 };
+  // Chromium pauses dropdown entrance animations in a background tab.
+  if (await evaluate("document.hidden")) await browser("tab", "t1");
+  await wait('!document.getAnimations().some(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity)');
+  await browser("click", ".ms-appearance-switcher");
+  const choice = '.ant-dropdown:not(.ant-dropdown-hidden) [data-menu-id$="theme:demo-theme"]';
+  await wait(`(() => {
+    const el = document.querySelector('${choice}');
+    const box = el?.getBoundingClientRect();
+    return box?.width > 0 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+      el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  })()`);
+  const summaryReads = 'performance.getEntriesByType("resource").filter(e => e.name.endsWith("/api/console-extensions")).length';
+  const beforeSelection = await evaluate(summaryReads);
+  await browser("focus", choice);
+  await browser("press", "Enter");
+  await wait(`getComputedStyle(document.documentElement).getPropertyValue("--ms-brand").trim() === "${illustrated.light.brand}"`);
+  assert.equal(await evaluate(summaryReads), beforeSelection);
+  await browser("click", ".console-ext-ops .ant-switch");
+  await waitText("Disabling removes this theme");
+  await wait('document.querySelector(".ant-modal")?.innerText.includes("Accounts with this preference · 1")');
+  await browser("wait", ".ant-modal:not([class*=zoom]) .ant-modal-footer .ant-btn-primary:enabled");
+  removable.themeImpact.selections = 2;
+  await browser("click", ".ant-modal-footer .ant-btn-primary");
+  await waitText("The extension state has changed");
+  await wait(`getComputedStyle(document.documentElement).getPropertyValue("--ms-brand").trim() === "${standard.light.brand}"`);
+  assert.deepEqual(disableAttempts, [{ digest: null, revision: 1, configRevision: 0, themeRevision: 4, themeSelections: 1 }]);
+  await wait('document.querySelector(".ant-modal-footer .ant-btn-primary").disabled');
+  const beforeRefresh = await evaluate(summaryReads);
+  await browser("press", "Escape");
+  await wait('!document.querySelector(".ant-modal-mask")');
+  await wait(`${summaryReads} > ${beforeRefresh}`);
+  await browser("click", ".console-ext-ops .ant-switch");
+  await wait('document.querySelector(".ant-modal")?.innerText.includes("Accounts with this preference · 2")');
+  removable.themeImpact = null;
+  await browser("tab", "t1");
+  await wait('!document.hidden');
+  await evaluate('window.dispatchEvent(new Event("visibilitychange"))');
+  await wait('document.querySelector(".ant-modal")?.innerText.includes("Theme usage is unavailable")');
+  assert(await evaluate('document.querySelector(".ant-modal-footer .ant-btn-primary").disabled && !document.querySelector(".ant-modal").innerText.includes("Disabling removes this theme")'));
+  await browser("press", "Escape");
+  await wait('!document.querySelector(".ant-modal-mask")');
+  // A failed cold start has no live digest to undo to. Even a pending replacement must warn before revoking.
+  for (const isDefault of [true, false]) {
+    removable = { ...removable, running: null, generation: null,
+      themeImpact: { revision: 5, isDefault, allowed: true, selections: 4 } };
+    await open("/console-extensions");
+    await wait(`document.body.innerText.includes("demo-theme") && document.querySelector(".console-ext-ops .ant-btn-link")?.getClientRects().length > 0`);
+    await browser("click", ".console-ext-ops .ant-btn-link");
+    await waitText(isDefault ? "Accounts following the platform" : "Accounts using this theme");
+    assert(!(await evaluate('document.querySelector(".ant-modal")?.innerText.includes("Undo pending changes")')));
+    await browser("press", "Escape");
+    await wait('!document.querySelector(".ant-modal-mask")');
+  }
+  removable = { ...removable, running: "demo", generation: "kept", desired: "next",
+    failure: { code: "EXTENSION_ARCHIVE_MISSING" }, history: [...removable.history,
+      { manifest: { ...navigation, version: "2.0.0", theme: standard }, digest: "next", available: true }] };
+  await open("/console-extensions");
+  await waitText("The previous theme is still running");
+  await waitText("Restore running version");
+  await browser("find", "role", "button", "click", "--name", "Disable", "--exact");
+  await waitText("Accounts using this theme");
+  await browser("press", "Escape");
+  await wait('!document.querySelector(".ant-modal-mask")');
+  await switchLanguage("zh-CN");
   for (const [width, key] of [[1440, "demo-ok"], [390, "demo-ok"], [390, "demo-pending"]]) {
     removable = { id: "demo", key, revision: 1, configRevision: 0, generation: null, running: null, desired: null,
       uninstalled: false, cleanupPending: false, bindings: 0, history: [{ manifest: navigation, digest: "demo", available: true }] };
     await viewport(width);
     await open("/console-extensions");
+    // Refocus after changing the emulated viewport; hidden tabs suspend the modal entrance frame.
+    await browser("tab", "t1");
     await waitText(key);
     await browser("fill", ".console-ext-search input", "demo");
     const before = await evaluate("location.href");
@@ -208,9 +341,13 @@ try {
     assert.equal(removable.revision, 2);
     if (pending) {
       await browser("click", ".console-ext-toolbar .ant-select");
-      await browser("click", '.ant-select-item-option[title="已卸载"]');
+      const removed = '.ant-select-dropdown:not(.ant-select-dropdown-hidden):not(.ant-slide-up):not(.ant-slide-down) .ant-select-item-option[title="已卸载"]';
+      await browser("wait", removed);
+      await browser("click", removed);
+      await wait("location.search === '?status=removed'");
       await browser("find", "text", "重试清理", "click", "--exact");
       await waitText("重试清理 demo-pending");
+      await wait("!document.getAnimations().some(a => a.playState === 'running')");
       await browser("click", ".ant-modal-footer .ant-btn-primary");
       await waitText("重新安装");
       await waitText("安装包已清理");
@@ -386,6 +523,63 @@ try {
   assert.equal(worker, "running");
   assert.equal(restarts, 0);
   await viewport(1440);
+  const openThemeSelector = async expected => {
+    await browser("find", "text", "主题管理", "click", "--exact");
+    await waitText(expected);
+    await wait('document.querySelector(".ant-drawer-open .ant-select-single")?.getBoundingClientRect().right <= innerWidth && !document.querySelector(".ant-drawer-content-wrapper[class*=motion]")');
+    await browser("click", ".ant-drawer-open .ant-select-single");
+  };
+  await openThemeSelector("平台默认主题");
+  await wait(`document.querySelector('.ant-select-item-option[title="Forest · forest"]')?.getBoundingClientRect().width > 0 &&
+    !document.querySelector('.ant-select-dropdown[class*="slide-"], .ant-drawer-content-wrapper[class*="-enter"]')`);
+  assert(await evaluate(`!!document.querySelector('.ant-select-item-option[title="Forest · other"]')`));
+  await browser("click", '.ant-select-item-option[title="Forest · forest"]');
+  await wait('document.querySelector(".ant-drawer-open .ant-drawer-footer .ant-btn-primary")?.disabled === false');
+  await browser("click", ".ant-drawer-open .ant-drawer-footer .ant-btn-primary");
+  await wait('!document.querySelector(".ant-drawer-open")');
+  assert.deepEqual(themePolicy, { defaultKey: "forest", allowedKeys: [], revision: 1 });
+  await openThemeSelector("Forest");
+  const builtinForest = '.ant-select-item-option[title="深绿（系统内置）"]';
+  await wait(`document.querySelector('${builtinForest}')?.getBoundingClientRect().width > 0 &&
+    !document.querySelector('.ant-select-dropdown[class*="slide-"]')`);
+  await browser("click", builtinForest);
+  await wait('!document.querySelector(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")');
+  await browser("click", ".ant-drawer-open .ant-select-multiple");
+  await wait(`document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden) ${builtinForest}')?.getBoundingClientRect().width > 0 &&
+    !document.querySelector('.ant-select-dropdown[class*="slide-"]')`);
+  assert(await evaluate(`!!document.querySelector('.ant-select-dropdown:not(.ant-select-dropdown-hidden) [title="Forest · forest"]')`));
+  await browser("click", `.ant-select-dropdown:not(.ant-select-dropdown-hidden) ${builtinForest}`);
+  await browser("click", ".ant-drawer-open .ant-drawer-title");
+  await wait('!document.querySelector(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")');
+  await browser("click", ".ant-drawer-open .ant-drawer-footer .ant-btn-primary");
+  await wait('!document.querySelector(".ant-drawer-open")');
+  assert.deepEqual(themePolicy, { defaultKey: null, allowedKeys: ["builtin:forest"], revision: 2 });
+  // A 409 conflict must unlock closing the policy drawer even if background GETs stall.
+  await openThemeSelector("深绿（系统内置）");
+  await wait(`document.querySelector('.ant-select-item-option[title="Forest · forest"]')?.getBoundingClientRect().width > 0 &&
+    !document.querySelector('.ant-select-dropdown[class*="slide-"]')`);
+  await browser("click", '.ant-select-item-option[title="Forest · forest"]');
+  themePolicy = { ...themePolicy, revision: 3 };
+  themePolicyRefreshGate = Promise.withResolvers();
+  await browser("click", ".ant-drawer-open .ant-drawer-footer .ant-btn-primary");
+  await Promise.race([themePolicyConflictRefresh.promise, Bun.sleep(5000).then(() => assert.fail("Missing theme policy refresh"))]);
+  await waitText("扩展状态已变化，请刷新后重试");
+  await wait(`getComputedStyle(document.documentElement).getPropertyValue("--ms-brand").trim() === "${illustrated.dark.brand}"`);
+  assert(await evaluate('document.querySelector(".ant-drawer-open .ant-drawer-footer .ant-btn-primary").disabled && !document.querySelector(".ant-drawer-open .ant-drawer-close").disabled'));
+  await browser("click", ".ant-drawer-open .ant-drawer-close");
+  await wait('!document.querySelector(".ant-drawer-open")');
+  themePolicyRefreshGate.resolve();
+  themePolicyRefreshGate = undefined;
+  assert.equal(themePolicyWrites.filter(entry => entry.revision === 2).length, 1);
+  assert.equal(themePolicy.revision, 3);
+  await openThemeSelector("深绿（系统内置）");
+  await wait(`document.querySelector('.ant-select-item-option[title="Forest · other"]')?.getBoundingClientRect().width > 0 &&
+    !document.querySelector('.ant-select-dropdown[class*="slide-"]')`);
+  await browser("click", '.ant-select-item-option[title="Forest · other"]');
+  await browser("click", ".ant-drawer-open .ant-drawer-footer .ant-btn-primary");
+  await wait('!document.querySelector(".ant-drawer-open")');
+  assert.deepEqual(themePolicy, { defaultKey: "other", allowedKeys: ["builtin:forest"], revision: 4 });
+  assert(!await evaluate('document.body.innerText.includes("主题策略审计")'));
   await waitText("重启控制台");
   await waitText("企业扩展安装包为 ZIP，最大 64 MiB");
   await browser("find", "text", "重启控制台", "click", "--exact");
@@ -499,6 +693,7 @@ try {
   console.error(await evaluate("({ path: location.pathname, width: innerWidth, scroll: document.documentElement.scrollWidth, text: document.body.innerText.slice(0, 500) })"));
   throw error;
 } finally {
+  themePolicyRefreshGate?.resolve();
   await browser("close").catch(() => {});
   await server.stop(true);
 }

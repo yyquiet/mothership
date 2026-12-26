@@ -6,10 +6,12 @@ import { useMutation } from "@tanstack/react-query";
 
 export type MemberAction = "remove" | "disable" | "restore";
 /** Confirms the membership change and, for removal, its workspace disposition. */
-export function MemberActionModal({ action, member, workspace, canDeleteWorkspace, api, base, onClose, onSaved }: {
+type MemberActionProps = {
   canDeleteWorkspace: boolean; action: MemberAction; member: { id: string; generation: string; name: string }; workspace?: { persistent: boolean } | null; base: string;
   api: <T>(path: string, method?: string, data?: unknown) => Promise<T>; onClose: () => void; onSaved: () => void;
-}) {
+};
+
+export function MemberActionModal({ action, member, workspace, canDeleteWorkspace, api, base, onClose, onSaved }: MemberActionProps) {
   const t = useT();
   const [choice, setChoice] = useState("retain");
   const remove = action === "remove", disable = action === "disable";

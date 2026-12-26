@@ -24,8 +24,8 @@ type VersionRow = { id: string; version?: Version };
 /** Runtime state is independent of the release pointer and of candidate test results. */
 export function runtimeLabel(state?: McpTestReport["state"] | null, sessions = 0) {
   if (state === "running") return <Tag color="processing">{translate("mcp.runningDiagnostics")}</Tag>;
-  if (sessions) return <Tag color="success">{translate("mcp.running")} {sessions} {translate("mcp.sessions")}</Tag>;
   if (state === "failed") return <Tag color="error">{translate("common.connectionError")}</Tag>;
+  if (sessions) return <Tag color="success">{translate("mcp.running")} {sessions} {translate("mcp.sessions")}</Tag>;
   if (state === "passed") return <Tag color="success">{translate("mcp.lastConnectionSuccessful")}</Tag>;
   return <Tag>{translate("mcp.onDemandNoSessions")}</Tag>;
 }
@@ -57,8 +57,8 @@ function Runtime({ version, current, report, sessions, busy, onCheck, onStop, pi
 }
 
 /** Five-tab MCP inspector. Version-specific mutations capture the selected version and resource revision. */
-export function McpDetail({ api, entry, previewDraft, generation, close, edit, grant, open = true }: { api: Api; entry: McpEntry; previewDraft: boolean; generation: number;
-  open?: boolean; close: () => void; edit: () => void; grant: () => void;
+export function McpDetail({ api, entry, previewDraft, generation, initialTab, close, edit, grant, open = true }: { api: Api; entry: McpEntry; previewDraft: boolean; generation: number;
+  initialTab?: "runtime"; open?: boolean; close: () => void; edit: () => void; grant: () => void;
 }) {
   const t = useT();
   const permissions = usePermissions();
@@ -66,7 +66,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   const screens = Grid.useBreakpoint();
   const current = currentMcpVersion(entry);
   const [choice, select] = useState(previewDraft ? "draft" : undefined);
-  const [tab, setTab] = useState(previewDraft ? "versions" : "config");
+  const [tab, setTab] = useState(previewDraft ? "versions" : initialTab ?? "config");
   useEffect(() => { if (previewDraft) { select("draft"); setTab("versions"); } }, [generation, previewDraft]);
   const [toolOpen, setToolOpen] = useState(false);
   const [history, setHistory] = useState(false), [notes, setNotes] = useState(""), [action, confirm] = useState<McpConfirmation>();

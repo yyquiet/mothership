@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { GatewayModel, QuotaAccount } from "../../contracts";
-import { testRequestId, canEnableCandidate, currency, modelPrice, previewQuota, quotaAccess, quotaRows, resolveScope, usageQuery, validateUsageDates } from "../gateway-view";
+import { testRequestId, canEnableCandidate, currency, hasWorkbenchGrant, matchesModelSearch, matchesModelStatus, modelPrice, nextModelAction, previewQuota, quotaAccess, quotaRows, resolveScope, usageQuery, validateUsageDates } from "../gateway-view";
 
 const model: GatewayModel = {
   id: "model-id", name: "Writer", alias: "writer", hasApiKey: true, enabled: true, organizationIds: null,
-  revision: 3, activeRevision: 2, testStatus: "verified", lastError: null, testedAt: "2026-11-27T00:00:00Z",
+  userIds: [], grantRevision: 1, revision: 3, activeRevision: 2, testStatus: "verified", lastError: null, testedAt: "2026-11-27T00:00:00Z",
   testResult: { ok: true, checks: (["connection", "completion", "stream", "usage"] as const).map(id => ({ id, status: "passed" as const })), testedAt: "2026-11-27T00:00:00Z" },
   config: { protocol: "openai", baseURL: "https://example.com/v1", model: "upstream", contextWindow: 1024,
     inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false },
@@ -41,9 +41,44 @@ describe("model gateway view rules", () => {
   });
 
   test("legacy basic verification cannot activate a tool-capable candidate", () => {
-    expect(canEnableCandidate({ ...model, config: { ...model.config, supportsTools: true } })).toBe(false);
-    expect(canEnableCandidate({ ...model, config: { ...model.config, supportsTools: true }, testResult: { ...model.testResult!,
+    const legacy = { ...model, config: { ...model.config, supportsTools: true } };
+    expect(canEnableCandidate(legacy)).toBe(false);
+    expect(matchesModelStatus(legacy, "untested")).toBe(true);
+    expect(canEnableCandidate({ ...legacy, testResult: { ...model.testResult!,
       checks: [...model.testResult!.checks, { id: "tools", status: "passed" }, { id: "toolResult", status: "passed" }] } })).toBe(true);
+  });
+
+  test("filters by activation and candidate status independently", () => {
+    const failedCandidate: GatewayModel = { ...model, testStatus: "failed", lastError: "probe failed",
+      testResult: { ok: false, testedAt: model.testedAt!, checks: [{ id: "connection", status: "failed", message: "probe failed" }] } };
+    expect(matchesModelStatus(failedCandidate, "enabled")).toBe(true);
+    expect(matchesModelStatus(failedCandidate, "failed")).toBe(true);
+    expect(matchesModelStatus(failedCandidate, "disabled")).toBe(false);
+    expect(matchesModelStatus(failedCandidate, "configurationError")).toBe(false);
+    const both = { ...failedCandidate, lastError: "sync failed" };
+    expect(matchesModelStatus(both, "configurationError")).toBe(true);
+    expect(matchesModelStatus(both, "failed")).toBe(true);
+    expect(matchesModelStatus({ ...model, lastError: "sync failed" }, "configurationError")).toBe(true);
+    expect(nextModelAction(failedCandidate)).toBe("test");
+  });
+
+  test("matchesModelSearch matches model id, name, alias, and upstream model id", () => {
+    expect(matchesModelSearch(model, "")).toBe(true);
+    expect(matchesModelSearch(model, "  MODEL-ID  ")).toBe(true);
+    expect(matchesModelSearch(model, "writer")).toBe(true);
+    expect(matchesModelSearch(model, "UPSTREAM")).toBe(true);
+    expect(matchesModelSearch(model, "unknown")).toBe(false);
+  });
+
+  test("recommends grants, verification, or activation using the actual readiness conditions", () => {
+    const extensionOnly = { ...model, enabled: false, organizationIds: [], extensionIds: ["extension"] };
+    expect(hasWorkbenchGrant(extensionOnly)).toBe(false);
+    expect(nextModelAction(extensionOnly)).toBe("grant");
+    expect(nextModelAction({ ...extensionOnly, userIds: ["member"] })).toBe("enable");
+    expect(nextModelAction({ ...extensionOnly, organizationIds: ["organization"] })).toBe("enable");
+    expect(nextModelAction({ ...model, config: { ...model.config, supportsTools: true } })).toBe("test");
+    expect(nextModelAction(model)).toBe("enable");
+    expect(nextModelAction({ ...model, activeRevision: model.revision })).toBeUndefined();
   });
 
   test("only writes selected organizations when scope requires them", () => {

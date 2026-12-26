@@ -76,7 +76,7 @@ async function statusOptions(label) {
   await browser("click", `[aria-label="${label}"]`);
   await browser("wait", ".ant-select-item-option-content");
   const values = await evaluate("[...document.querySelectorAll('.ant-select-item-option-content')].map(el => el.innerText)");
-  await browser("click", ".ms-page .ant-table");
+  await browser("press", "Escape");
   await wait("!document.querySelector('.ms-toolbar [aria-expanded=true]')");
   return values;
 }
@@ -110,8 +110,8 @@ try {
   await see("This task is already running.");
   assert.deepEqual(writes, []);
   await browser("open", server.url.origin + "/skills");
-  await browser("wait", ".skill-name-link");
-  await browser("click", ".skill-name-link");
+  await browser("wait", ".ms-resource-inspector");
+  await clickButton("View");
   const searchFiles = ".skill-directory input";
   await browser("wait", searchFiles);
   await ready();
@@ -131,7 +131,7 @@ try {
   await see("You do not have permission to perform this plugin action.");
   await browser("open", server.url.origin + "/mcp");
   await see("Accounting");
-  await see("Name / Key");
+  await see("Service name");
   const search = 'input[placeholder="Search by name, key or tool"]';
   await browser("fill", search, service.id);
   await see("No matching MCP services");
@@ -164,7 +164,7 @@ try {
   await changeLanguage("en-US");
   await see("Organization Administrator");
   await see("审阅员");
-  assert.equal(await evaluate('document.querySelector(".sidebar-brand > span").textContent'), "Enterprise Agent Platform");
+  assert.equal(await evaluate('document.querySelector(".sidebar-brand .ms-brand-name").textContent'), "Mothership");
   for (const width of [1440, 375]) {
     await browser("set", "viewport", String(width), "812");
     // After the storage tab closes, Chromium can defer media query events on a hidden page.

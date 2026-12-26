@@ -6,7 +6,9 @@ import type { ReactNode } from "react";
 import { FailureText, TableDateTime, WorkDrawer } from "@mothership/ui";
 import type { OrganizationIds, ResourceReference, SystemPublicationEvent, SystemPublicationOperation } from "../contracts";
 import type { ResourcePageProps } from "./index";
+import { organizationGrantLabels } from "./grant-policy";
 import { resourceScopeLabel } from "./organization-grant";
+import "./resource-detail.css";
 
 type Api = ResourcePageProps["api"];
 
@@ -14,12 +16,14 @@ type Api = ResourcePageProps["api"];
 export function OrganizationScope({ api, organizationIds, userIds, expanded }: { api: Api; organizationIds: OrganizationIds; userIds?: string[]; expanded?: boolean }) {
   const t = useT();
   const organizations = useQuery({ queryKey: ["organizations"], enabled: !!organizationIds?.length,
+    // Selecting a different resource remounts this summary. The shell owns directory refreshes.
+    refetchOnMount: false, retryOnMount: false,
     queryFn: () => api<{ id: string; name: string }[]>("/api/organizations") });
-  const names = new Map(organizations.data?.map(({ id, name }) => [id, name]));
+  const names = organizationGrantLabels(organizations.data ?? []);
   const groups = organizationIds?.length ? organizationIds.map(id => names.get(id) ?? id).join(translate("common.listSeparator"))
     : organizationIds === null || !userIds?.length ? resourceScopeLabel(organizationIds) : "";
   return <span style={{ overflowWrap: "anywhere" }}>{groups}{!!userIds?.length && <>
-    {groups && " · "}{expanded ? t("publications.userId") + userIds.join(translate("common.listSeparator")) : t("publications.selectedUsers2", { value: userIds.length })}
+    {groups && " · "}{expanded ? t("publications.userId") + userIds.join(translate("common.listSeparator")) : t("publications.selectedUsers2", { count: userIds.length })}
   </>}</span>;
 }
 
@@ -40,13 +44,13 @@ export function SystemResourceDrawer({ title, subtitle, status, actions, onClose
   const t = useT();
   return <WorkDrawer open={open} size={1080} title={t("common.resourceDetails")} onClose={onClose} className="ms-resource-drawer" footer={null} dirty={dirty}
     mask={{ closable: true }} closable={false} extra={close => <Button onClick={close}>{t("publications.backToList")}</Button>}>
-    <div className="ms-resource-detail-heading">
+    <header className="ms-resource-detail-heading">
       <div className="ms-resource-detail-title">
         <Space wrap><Typography.Title level={4}>{title}</Typography.Title>{status}</Space>
         {subtitle && <div className="ms-cell-note">{subtitle}</div>}
       </div>
       {actions && <Space className="ms-resource-detail-actions" wrap>{actions}</Space>}
-    </div>
+    </header>
     <div className="ms-resource-detail-content">{children}</div>
   </WorkDrawer>;
 }

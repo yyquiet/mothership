@@ -1,0 +1,10 @@
+.identity-directory-entry {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.identity-directory-entry > div { min-width: 0; }

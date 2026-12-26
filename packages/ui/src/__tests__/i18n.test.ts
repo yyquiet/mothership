@@ -55,6 +55,14 @@ test("invitation messages stand alone and retry counts only describe successful 
   expect(en.t("skills.keptSuccessfulItemsShowingNewResults", { count: 2 })).toBe("Kept 2 successful items. Showing new results for failed items only.");
 });
 
+test("grant summaries distinguish one subject from several", () => {
+  const en = createTranslations(languages, "en-US");
+  expect(en.t("publications.selectedOrganizations", { count: 1 })).toBe("1 selected organization");
+  expect(en.t("publications.selectedUsers2", { count: 1 })).toBe("1 selected user");
+  expect(en.t("publications.selectedOrganizations", { count: 2 })).toBe("2 selected organizations");
+  expect(en.t("publications.selectedUsers2", { count: 2 })).toBe("2 selected users");
+});
+
 test("pending extension changes use the count and the active language", async () => {
   expect(translate("extensions.pendingRestarts", { count: 1 })).toBe("1 项变更待重启");
   await translations.changeLanguage("en-US");

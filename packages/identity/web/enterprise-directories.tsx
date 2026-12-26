@@ -1,8 +1,8 @@
 import { directorySnapshotBytes } from "../limits";
 import { MessageError, currentLanguage, failureMessage, useT } from "@mothership/ui/i18n";
-import { FailureText, FileButton, WorkDrawer, usePermissions } from "@mothership/ui";
+import { FailureText, FileButton, PageHeader, WorkDrawer, usePermissions } from "@mothership/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Card, Input, Modal, Space, Tag, Typography } from "antd";
+import { Alert, Button, Card, Empty, Input, Modal, Space, Spin, Tag, Typography } from "antd";
 import { useState } from "react";
 import type { IdentityApi } from "./user-management-types";
 
@@ -97,12 +97,12 @@ export function EnterpriseDirectories({ api }: { api: IdentityApi }) {
   const directories = useQuery({ queryKey: ["enterprise-directories"], enabled: !!permissions["extension.manage"],
     queryFn: () => api<Directory[]>(root), staleTime: 0, refetchInterval: 30000 });
   if (!permissions["extension.manage"]) return null;
-  if (directories.error) return <Alert type="error" title={t("identity.couldNotLoadEnterpriseDirectory")} description={<FailureText failure={directories.error}/>}
-    action={<Button onClick={() => void directories.refetch()}>{t("common.retry")}</Button>}/>;
-  if (!directories.data?.length) return null;
-  return <Space orientation="vertical" className="ms-full-width" size={16}>
-    <Typography.Title level={4}>{t("common.enterpriseDirectories")}</Typography.Title>
-    {directories.data.map(source => <Card key={source.id} size="small">
+  return <section className="ms-page">
+    <PageHeader title={t("common.enterpriseDirectories")} description={t("console.checkSyncStatusSnapshotsAndLinked")}/>
+    {directories.error ? <Alert type="error" title={t("identity.couldNotLoadEnterpriseDirectory")} description={<FailureText failure={directories.error}/>}
+      action={<Button onClick={() => void directories.refetch()}>{t("common.retry")}</Button>}/> :
+      directories.isPending ? <Spin/> : !directories.data?.length ? <Empty/> :
+      directories.data.map(source => <Card key={source.id} size="small">
       <Space orientation="vertical" size={12} className="ms-full-width">
         <Space wrap><strong>{source.name}</strong><Tag color={source.available ? "success" : "warning"}>
           {!source.active ? t("common.disabled") : source.frozen ? t("common.frozen") : source.available ? t("common.available") : source.revision ? t("identity.snapshotExpired") : t("identity.awaitingImport")}</Tag>
@@ -116,6 +116,7 @@ export function EnterpriseDirectories({ api }: { api: IdentityApi }) {
         </Space>}
       </Space>
     </Card>)}
-    {action && <DirectoryAction api={api} action={action} onClose={() => setAction(undefined)}/>}
-  </Space>;
+    {!directories.error && !!directories.data?.length && action &&
+      <DirectoryAction api={api} action={action} onClose={() => setAction(undefined)}/>}
+  </section>;
 }

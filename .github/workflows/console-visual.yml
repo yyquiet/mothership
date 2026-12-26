@@ -1,0 +1,107 @@
+name: Console visual review
+
+on:
+  pull_request:
+    paths:
+      - app/web/**
+      - packages/ui/**
+      - packages/*/web/**
+      - packages/console-sdk/src/theme*
+      - examples/console-extensions/minimal-theme/**
+      - scripts/check-ui-*
+      - docs/developer/design-system/**
+      - .github/workflows/console-visual.yml
+      - bun.lock
+  workflow_dispatch:
+    inputs:
+      baseline_run:
+        description: "Optional reviewed run ID with a console-screenshots artifact"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  handbook:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BUN_VERSION: "1.4.3"
+      NODE_VERSION: "24.24.0"
+      WEB_PORT: "5278"
+      BASELINE_RUN: ${{ inputs.baseline_run || vars.CONSOLE_VISUAL_BASELINE_RUN }}
+      TZ: Asia/Shanghai
+      DESIGN_SCREENSHOTS: ${{ github.workspace }}/data/design-screenshots
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install browser tooling and workspace dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+          npm install -g agent-browser@0.40.0
+          chrome=$(command -v google-chrome || true)
+          if [[ -z "$chrome" ]]; then
+            echo "google-chrome not found in PATH" >&2
+            exit 1
+          fi
+          echo "AGENT_BROWSER_EXECUTABLE_PATH=$chrome" >> "$GITHUB_ENV"
+          bun install --frozen-lockfile
+      - name: Check shared styles and components
+        run: |
+          bun run check:ui
+          bun test packages/ui/src/__tests__ app/web/src/__tests__/ui-geometry.test.ts app/web/src/__tests__/resource-browser.test.tsx
+      - name: Fetch reviewed baseline
+        if: env.BASELINE_RUN != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: console-screenshots
+          path: ${{ runner.temp }}/baseline
+          run-id: ${{ env.BASELINE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Check rendered geometry and capture examples
+        run: |
+          mkdir -p "$DESIGN_SCREENSHOTS"
+          if [[ -n "$BASELINE_RUN" ]]; then
+            if [[ ! -d "$RUNNER_TEMP/baseline" ]] || ! compgen -G "$RUNNER_TEMP/baseline/*.png" >/dev/null; then
+              echo "Expected reviewed baseline screenshots in $RUNNER_TEMP/baseline for run $BASELINE_RUN" >&2
+              exit 1
+            fi
+            export DESIGN_BASELINE="$RUNNER_TEMP/baseline"
+          fi
+          bun run --cwd app dev:web &
+          server=$!
+          trap 'kill -TERM "$server" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:$WEB_PORT/design.html" >/dev/null 2>&1; then
+              break
+            fi
+            if ! kill -0 "$server" 2>/dev/null; then
+              echo "dev:web exited before becoming ready" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:$WEB_PORT/design.html" >/dev/null
+          bun app/web/src/__tests__/design.browser.mjs
+      - name: Save screenshots and differences
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: console-screenshots
+          path: ${{ env.DESIGN_SCREENSHOTS }}/*.png
+          retention-days: 14

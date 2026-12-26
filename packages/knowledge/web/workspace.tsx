@@ -96,7 +96,7 @@ export function KnowledgeWorkspace({ detailTabs, api, resourceId, initialTab, hi
           { key: "search", label: t("knowledge.testSearch"), children: <KnowledgeSearch api={api} resourceId={resourceId} query={query} onQuery={setQuery} disabledReason={searchDisabled} onOpen={openDocument}/> },
           { key: "access", label: t("common.accessAndReferences"), children: <Space orientation="vertical" size={16} className="ms-full-width">
             <Descriptions bordered size="small" column={1} items={[
-              { key: "scope", label: t("common.access"), children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/>{permissions["knowledge.grant"] && <Button type="link" size="small" disabled={!serviceConfigured} onClick={() => onGrant(entry)}>{t("common.editAccess")}</Button>}</Space> },
+              { key: "scope", label: t("common.access"), children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/>{permissions["knowledge.grant"] && <Button type="link" size="small" disabled={!serviceConfigured || !detail.isSuccess || detail.fetchStatus !== "idle"} onClick={() => onGrant(entry)}>{t("common.editAccess")}</Button>}</Space> },
               { key: "default", label: t("common.defaultRules"), children: t("knowledge.newResourcesStartWithNoGrants") },
               { key: "status", label: t("common.resourceStatus"), children: <><AccessStatus entry={entry}/>{t("knowledge.manageActivationAndAccessSeparately")}</> },
               { key: "impact", label: t("common.revocationImpact"), children: t("common.administratorsReviewAffectedOrganizationsUsersAnd") },

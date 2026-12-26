@@ -1,10 +1,11 @@
+import "./resource-directory.css";
 import { useT } from "@mothership/ui/i18n";
 import { invitationConflict, RevocationFailure } from "./invitation-failure";
-import { Alert, Button, Modal, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Descriptions, Input, Modal, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { roleDisplayName, type RoleOption } from "./user-management-types";
-import { FailureText, PageHeader, usePermissions, type Permissions } from "@mothership/ui";
+import { FailureText, PageHeader, ResourceActions, ResourceBrowser, ResourceInspector, ResourceRowContent, ResourceSection, SearchOutlined, StatusBadge, usePermissions, type Permissions } from "@mothership/ui";
 import { MemberActionModal, type MemberAction } from "./member-action";
 import { OrganizationEditorDrawer } from "./edit-organization";
 import { InviteMemberDrawer } from "./invite-member";
@@ -35,19 +36,50 @@ export function OrganizationsPage({ api, organizations }: {
   const client = useQueryClient();
   const [editing, setEditing] = useState<Organization | "create">();
   const [changing, setChanging] = useState<Organization>();
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  const filtering = !!search.trim() || filter !== "all";
+  const emptyText = filtering ? <Space orientation="vertical">
+    {t("identity.noMatchingOrganizations")}<Button type="link" onClick={() => { setSearch(""); setFilter("all"); }}>{t("identity.clearFilters")}</Button>
+  </Space> : t("identity.noOrganizations");
+  const shown = organizations.filter(row =>
+    row.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()) &&
+    (filter === "all" || row.active === (filter === "active")));
   const update = useMutation({ mutationFn: (organization: Organization) =>
     api(`/api/organizations/${organization.id}`, "PATCH", { active: !organization.active }),
     onSuccess: async () => { await client.invalidateQueries({ queryKey: ["organizations"] }); setChanging(undefined); } });
+  const status = (row: Organization) => <StatusBadge tone={row.active ? "success" : "neutral"}>{row.active ? t("common.enabled") : t("common.disabled")}</StatusBadge>;
+  const role = (row: Organization) => row.role ? roleDisplayName(row.role, row.roleName) : t("common.none");
   return <section className="ms-page">
-    <PageHeader title={t("common.organizations")} description={t("identity.manageOrganizationNamesAndStatusMembers")}
+    <PageHeader resourceType="organization" title={t("common.organizations")} description={t("identity.manageOrganizationNamesAndStatusMembers")}
       extra={!!permissions["organization.create"] && <Button type="primary" onClick={() => setEditing("create")}>{t("identity.createOrganization")}</Button>}/>
-    <Table rowKey="id" scroll={{ x: 460 }} dataSource={organizations} columns={[
-      { title: t("common.organization"), dataIndex: "name" }, { title: t("common.status"), render: (_, row) => <Tag color={row.active ? "success" : "default"}>{row.active ? t("common.enabled") : t("common.disabled")}</Tag> },
-      ...(permissions["organization.update"] ? [{ title: t("common.actions"), fixed: "right" as const, width: 128, render: (_: unknown, row: Organization) => <Space size={8} wrap>
-        <Button type="link" onClick={() => setEditing(row)}>{t("common.edit2")}</Button>
-        <Button type="link" danger={row.active} onClick={() => { update.reset(); setChanging(row); }}>{row.active ? t("common.disable") : t("common.restore")}</Button>
-      </Space> }] : []),
-    ]}/>
+    <ResourceBrowser<Organization> items={shown} kind="organization" label={t("common.organizations")} emptyText={emptyText}
+      toolbar={<div className="ms-toolbar">
+        <Input prefix={<SearchOutlined aria-hidden="true"/>} allowClear className="identity-user-search" aria-label={t("identity.searchOrganizations")} placeholder={t("identity.searchOrganizations")}
+          value={search} onChange={event => setSearch(event.target.value)}/>
+        <Select aria-label={t("common.status")} value={filter} onChange={setFilter} options={[
+          { value: "all", label: t("common.allStatuses") }, { value: "active", label: t("common.enabled") }, { value: "inactive", label: t("common.disabled") },
+        ]}/>
+      </div>}
+      columns={[t("identity.organizationName"), t("identity.organizationRole2"), t("common.status")]}
+      renderItem={row => <ResourceRowContent identity={<Typography.Text strong>{row.name}</Typography.Text>}
+        scope={role(row)} status={status(row)}/>}
+      renderInspector={row => <ResourceInspector kind="organization" title={row.name} classification={t("common.organization")} status={status(row)}>
+        <ResourceSection title={t("identity.organizationOverview")}>
+          <Descriptions column={1} size="small" items={[
+            { key: "name", label: t("identity.organizationName"), children: row.name },
+            { key: "role", label: t("identity.organizationRole2"), children: role(row) },
+            { key: "status", label: t("common.status"), children: status(row) },
+          ]}/>
+          {permissions["organization.update"] && <ResourceActions primary={
+            <Button data-resource-handoff type="primary" onClick={() => setEditing(row)}>{t("common.edit2")}</Button>
+          }>
+            <Button data-resource-handoff type="link" danger={row.active} onClick={() => { update.reset(); setChanging(row); }}>
+              {row.active ? t("common.disable") : t("common.restore")}
+            </Button>
+          </ResourceActions>}
+        </ResourceSection>
+      </ResourceInspector>}/>
     {editing && <OrganizationEditorDrawer api={api} organization={editing === "create" ? undefined : editing} onClose={() => setEditing(undefined)}/>}
     {changing && <Modal open title={t("identity.organizationAction", { value: changing.active ? t("common.disable") : t("common.restore"), name: changing.name })} okText={changing.active ? t("common.confirmDisable") : t("identity.confirmRestore")} cancelText={t("common.cancel")}
       onOk={() => { if (!update.isPending) update.mutate(changing); }} onCancel={() => { if (!update.isPending) setChanging(undefined); }}

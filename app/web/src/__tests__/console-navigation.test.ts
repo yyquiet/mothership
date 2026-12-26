@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { canManage, modeDestination, navigationGroups, pageMode, pageScope, readNavigationPreferences,
-  rememberConsolePage, resolveConsolePage, restoreNavigationPreferences, saveNavigationPreferences } from "../console-navigation";
+import { canManage, groupedNavigationSections, modeDestination, navigationGroups, pageMode, pageScope, readNavigationPreferences,
+  rememberConsolePage, resolveConsolePage, restoreNavigationPreferences, saveNavigationPreferences, type ConsoleAccess } from "../console-navigation";
 
 const system = { permissions: { "user.read": "all", "organization.read": "all", "member.read": "all", "pool.read": "all",
   "knowledge.read": "all", "model.read": "all", "mcp.read": "all", "plugin.read": "all" } } as const;
@@ -147,4 +147,43 @@ test("调度中心要求单独的读取权限和部署开关，不能通过旧�
   expect(navigationGroups({ ...reader, schedulerEnabled: true })).toEqual([{ key: "system", pages: ["/scheduler"] }]);
   expect(resolveConsolePage("/scheduler", { ...reader, schedulerEnabled: false })).toBe("/workbench");
   expect(resolveConsolePage("/scheduler", { ...administrator, schedulerEnabled: true })).toBe("/workbench");
+});
+
+test("grouped navigation filters permitted routes and extension groups by the active work or manage area", () => {
+  const access: ConsoleAccess = {
+    permissions: system.permissions,
+    custom: new Map([["work:tools", { key: "tools", title: "Tools", order: 30 }]]),
+    dynamic: new Map([
+      ["/extensions/example/data", { key: "example.data", label: "Data", icon: "ReadOutlined", order: 15,
+        group: "resources", area: "manage", scope: "platform" }],
+      ["/extensions/example/shortcut", { key: "example.shortcut", label: "Shortcut", icon: "ApiOutlined",
+        group: "work:tools", area: "work", scope: "personal" }],
+      ["/extensions/example/standalone", { key: "example.standalone", label: "Standalone", icon: "ApiOutlined",
+        group: null, area: "work", scope: "organization" }],
+    ]),
+  };
+  const manage = groupedNavigationSections(access, "manage");
+  expect(manage.map(section => section.key)).toEqual([
+    "resources", "organization", "runtime-resources",
+  ]);
+  expect(manage[0].pages).toEqual(["/models", "/extensions/example/data", "/knowledge", "/mcp", "/plugins"]);
+  expect(manage[1].pages).toEqual(["/organizations", "/users", "/members"]);
+  expect(manage.flatMap(section => section.pages).sort()).toEqual(
+    navigationGroups(access, "manage").flatMap(group => group.pages).sort(),
+  );
+
+  const work = groupedNavigationSections(access, "work");
+  expect(work.map(section => section.key)).toEqual([
+    "personal", "work:tools", "/extensions/example/standalone",
+  ]);
+  expect(work[0].pages).toEqual(["/workbench", "/model-usage"]);
+  expect(work[1].title).toBe("Tools");
+  expect(work.flatMap(section => section.pages).sort()).toEqual(
+    navigationGroups(access, "work").flatMap(group => group.pages).sort(),
+  );
+
+  expect(groupedNavigationSections(member, "work").map(section => [section.key, section.pages])).toEqual([
+    ["personal", ["/workbench", "/model-usage"]],
+  ]);
+  expect(groupedNavigationSections(member, "manage")).toEqual([]);
 });

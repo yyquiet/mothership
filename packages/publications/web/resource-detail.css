@@ -1,0 +1,23 @@
+/* Keep the full resource workspace and its tabs, with a separated object header. */
+:root .ms-work-drawer.ms-resource-drawer .ant-drawer-body { padding: 0; }
+:root .ms-resource-detail-heading {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  padding: 24px;
+  background: var(--ms-surface);
+}
+:root .ms-resource-detail-title { flex: 1 1 260px; }
+:root .ms-resource-detail-title h4.ant-typography { font-size: 20px; line-height: 28px; }
+:root .ms-resource-detail-actions { max-width: 100%; min-width: 0; }
+:root .ms-resource-detail-actions > .ant-space-item { max-width: 100%; min-width: 0; }
+:root .ms-resource-detail-actions .ant-btn { max-width: 100%; height: auto; min-height: var(--ms-control-height); white-space: normal; }
+:root .ms-resource-detail-content > .ant-tabs > .ant-tabs-nav { margin-bottom: 20px; }
+:root .ms-resource-reference { border-width: 0 0 1px; border-radius: 0; padding: 12px 0; }
+:root .ms-resource-references { gap: 0; }
+:root .ms-resource-history-entry { flex-wrap: wrap; }
+
+@media (max-width: 760px) {
+  :root .ms-resource-detail-heading { padding: 16px; }
+  :root .ms-resource-history-entry { flex-direction: column; gap: 4px; }
+}

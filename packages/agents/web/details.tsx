@@ -1,12 +1,13 @@
-import { useT } from "@mothership/ui/i18n";
+import { useT, type MessageKey } from "@mothership/ui/i18n";
+import type { ReactNode } from "react";
 import { Alert, Button, Descriptions, Dropdown, Space, Table, Tabs, Tag, Typography } from "antd";
 import { OrganizationScope, SystemResourceDrawer, type ResourcePageProps } from "@mothership/publications/web";
-import { usePermissions, TableDateTime } from "@mothership/ui";
+import { ThemeEmblem, ResourceSection, usePermissions, TableDateTime } from "@mothership/ui";
 import type { OrganizationIds, SystemVersion } from "@mothership/publications/contracts";
 import type { AgentDefinition, DependencyKind } from "../contracts";
 import type { AgentEntry } from "./editor";
 import type { AgentAction } from "./actions";
-import { dependencyKinds, dependencyLabels, dependencyProblem, dependencySuccessor, findUnavailableDependencies, findVersion, hasUnverifiedDependencies,
+import { dependencyKinds, dependencyLabels, dependencyProblem, dependencySuccessor, dependencyUpdates, findUnavailableDependencies, findVersion, hasUnverifiedDependencies, toAgentDraft,
   preferredAgentVersion, type AgentDependencyCatalog } from "./dependencies";
 import { DependencyMeta, InstructionPreview } from "./presentation";
 
@@ -72,7 +73,7 @@ function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onActio
   const t = useT();
   const permissions = usePermissions();
   const latest = currentAgentVersion(entry);
-  const issues = findUnavailableDependencies(refs, catalog, entry.organizationIds);
+  const issues = findUnavailableDependencies(refs, catalog, entry.organizationIds, entry.userIds);
   return <Space orientation="vertical" size={16} className="ms-full-width">
     {isDraft && <Alert type="warning" title={latest ? t("agents.previewingADraftTheLiveVersion", { number: latest.number }) : t("agents.previewingAnUnpublishedDraft")}
       action={<Space wrap>
@@ -104,7 +105,7 @@ function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onActio
               <Tag color="error">{catalog[kind] ? t("agents.versionMissing") : t("agents.catalogUnavailable")}</Tag>
             </div>;
             const { resource, version } = match;
-            const problem = dependencyProblem(resource, version, entry.organizationIds);
+            const problem = dependencyProblem(resource, version, entry.organizationIds, entry.userIds);
             const next = dependencySuccessor(resource, id);
             return <div className="agent-choice agent-choice-content" key={kind + id}>
               <span>
@@ -127,6 +128,88 @@ function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onActio
       <DependencyCoverage issues={issues} unverified={hasUnverifiedDependencies(refs, catalog)} organizationIds={entry.organizationIds} userIds={entry.userIds}/>
     </section>
   </Space>;
+}
+
+/** Resolves the draft's pinned version IDs without substituting newer catalog versions. */
+export function draftDependencyRefs(entry: AgentEntry): Pick<AgentDefinition, DependencyKind> {
+  const pins = entry.draft?.definition.pins;
+  return {
+    skills: Object.values(pins?.skills ?? {}),
+    mcp: Object.values(pins?.mcp ?? {}),
+    knowledge: Object.values(pins?.knowledge ?? {}),
+    extensionResources: Object.values(pins?.extensionResources ?? {}),
+  };
+}
+
+/** Independent lifecycle, publication and dependency observations for the list and its status filter. */
+export function agentBrowserStatuses(entry: AgentEntry, catalog: AgentDependencyCatalog) {
+  type Status = { key: MessageKey; tone: "success" | "warning" | "error" | "neutral" };
+  const version = currentAgentVersion(entry);
+  const refs = version?.definition ?? draftDependencyRefs(entry);
+  const pins = version ? toAgentDraft(version.definition, catalog).pins : entry.draft?.definition.pins;
+  const statuses: [Status, Status, ...Status[]] = [
+    { key: !version ? "common.unpublished" : version.withdrawnAt ? "common.currentVersionWithdrawn" : "common.published2",
+      tone: !version ? "neutral" : version.withdrawnAt ? "error" : "success" },
+    { key: entry.enabled ? "common.enabled" : "common.disabled", tone: entry.enabled ? "neutral" : "warning" },
+  ];
+  if (entry.draft) statuses.push({ key: version ? "common.unpublishedDraftAvailable" : "common.draft", tone: "warning" });
+  if (findUnavailableDependencies(refs, catalog, entry.organizationIds, entry.userIds).length) statuses.push({ key: "agents.dependencyUnavailable", tone: "error" });
+  if (hasUnverifiedDependencies(refs, catalog)) statuses.push({ key: "agents.dependenciesUnverified", tone: "warning" });
+  if (dependencyUpdates(pins, catalog).length) statuses.push({ key: "agents.updatesAvailable", tone: "warning" });
+  return statuses;
+}
+
+export function agentRowStatuses(entry: AgentEntry, catalog: AgentDependencyCatalog) {
+  const [publication, activation, ...additional] = agentBrowserStatuses(entry, catalog);
+  if (!entry.enabled || publication.key !== "common.published2") return [publication, activation, ...additional];
+  return [{ ...activation, tone: "success" as const }, ...additional];
+}
+
+/** Summarizes the exact current publication, or the draft when there is no current release. */
+export function AgentReadiness({ api, entry, catalog, grantAction }: {
+  api: Api; entry: AgentEntry; catalog: AgentDependencyCatalog; grantAction: ReactNode;
+}) {
+  const t = useT();
+  const version = currentAgentVersion(entry);
+  const refs = version?.definition ?? draftDependencyRefs(entry);
+  const definition = version?.definition ?? entry.draft?.definition;
+  const dependencies = dependencyKinds.flatMap((kind) => (refs[kind] ?? []).map((id) => {
+    const match = findVersion(catalog[kind] ?? [], id);
+    const label = dependencyLabels[kind];
+    const problem = match && dependencyProblem(match.resource, match.version, entry.organizationIds, entry.userIds);
+    return <li key={`${kind}:${id}`}>
+      <Typography.Text strong>{match?.resource.name ?? id}</Typography.Text>
+      <span className="ms-cell-note">{match
+        ? kind === "knowledge" ? t("agents.currentUpstreamContent", { label }) : t("agents.pinnedV", { label, number: match.version.number })
+        : <>{label} · {catalog[kind] ? t("agents.versionMissing") : t("agents.catalogUnavailable")}</>}
+      </span>
+      {problem && <Typography.Text type="danger">{problem}</Typography.Text>}
+    </li>;
+  }));
+  return <>
+    <ResourceSection title={t("agents.inspectDetails")} extra={grantAction}>
+      {definition?.description && <Typography.Paragraph className="agent-version-description">{definition.description}</Typography.Paragraph>}
+      {!entry.enabled && <Typography.Paragraph type="secondary">{t("common.resourceStaysDisabledEnableAndGrant")}</Typography.Paragraph>}
+      {definition && <details key={version?.id ?? entry.id}>
+        <summary>{t("agents.instructionsReadOnly")}</summary>
+        <InstructionPreview instructions={definition.instructions}/>
+      </details>}
+    </ResourceSection>
+    <ResourceSection title={version ? t("agents.publishedResources") : t("agents.draftResources")}>
+      {dependencies.length ? <ul className="agent-change-list">{dependencies}</ul> :
+        <Typography.Text type="secondary">{t("agents.instructionsOnlyNoSystemResourcesSelected")}</Typography.Text>}
+      {hasUnverifiedDependencies(refs, catalog) &&
+        <Typography.Text type="secondary">{t("agents.cannotVerifyAccessWhileTheDependency")}</Typography.Text>}
+    </ResourceSection>
+    <ResourceSection title={<><ThemeEmblem kind="organization"/>{t("common.access")}</>}>
+      <Descriptions column={1} size="small" items={[
+        { key: "organizations", label: t("common.organization"), children: <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
+        { key: "users", label: t("publications.selectedUsers"), children: entry.userIds?.length
+          ? <OrganizationScope api={api} organizationIds={[]} userIds={entry.userIds} expanded/> : t("common.none") },
+      ]}/>
+      {dependencies.length > 0 && <Typography.Text type="secondary">{t("agents.grantsDoNotIncludeDependencies")}</Typography.Text>}
+    </ResourceSection>
+  </>;
 }
 
 function DependencyCoverage({ issues, organizationIds, userIds, unverified }: { issues: string[]; organizationIds: OrganizationIds; userIds?: string[]; unverified: boolean }) {
@@ -157,14 +240,9 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
   const isDraft = selection === "draft";
   const version = entry.versions.find(({ id }) => id === selection);
   const candidate = isDraft ? entry.draft : version;
-  const refs = isDraft ? {
-    skills: Object.values(entry.draft?.definition.pins?.skills ?? {}),
-    mcp: Object.values(entry.draft?.definition.pins?.mcp ?? {}),
-    knowledge: Object.values(entry.draft?.definition.pins?.knowledge ?? {}),
-    extensionResources: Object.values(entry.draft?.definition.pins?.extensionResources ?? {}),
-  } : version?.definition ?? {};
+  const refs = isDraft ? draftDependencyRefs(entry) : version?.definition ?? {};
   const active = entry.versions.filter(({ withdrawnAt }) => !withdrawnAt);
-  const publishedIssues = active.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds));
+  const publishedIssues = active.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds, entry.userIds));
   const more = [
     ...(permissions["agent.enable"] ? [{ key: "enabled", label: entry.enabled ? t("common.disableResource") : t("common.enableResource"), danger: entry.enabled }] : []),
     { key: "history", label: t("common.activityLog") },

@@ -7,6 +7,7 @@ export type ResourcePageProps = {
   platformAdmin?: boolean;
 };
 
+export { organizationGrantLabels } from "./grant-policy";
 export { DependencyImpactList, OrganizationGrantDrawer, resourceScopeLabel } from "./organization-grant";
 export type { OrganizationGrantEntry } from "./organization-grant";
 export { OrganizationScope, PublicationSummary, ResourceHistory, ResourceReferenceList, SystemResourceDrawer } from "./resource-detail";

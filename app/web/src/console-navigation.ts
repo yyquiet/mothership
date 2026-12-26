@@ -199,6 +199,41 @@ export function navigationGroups(access: ConsoleAccess, area: ConsoleMode = "man
   }));
 }
 
+export type NavigationSection = { key: string; title?: string; pages: Page[] };
+
+/** Flat, titled sections shared by the sidebar and breadcrumb of the active area. */
+export function groupedNavigationSections(access: ConsoleAccess, area: ConsoleMode = "manage") {
+  const isStandalone = (group: { key: string }) => group.key.startsWith("/");
+  const section = (group: { key: string; pages: Page[] }): NavigationSection => ({
+    ...group, title: isStandalone(group) ? undefined : groupInfo(group.key as NavigationGroup, access)?.title,
+  });
+
+  if (area === "work") {
+    const work = navigationGroups(access, "work");
+    const isPersonal = (group: { key: string }) => group.key === "/workbench" || group.key === "/model-usage";
+    const sections: NavigationSection[] = [
+      { key: "personal", title: translate("console.personalSpace"), pages: work.filter(isPersonal).flatMap(group => group.pages) },
+      ...work.filter(group => !isPersonal(group)).map(section),
+    ];
+    return sections.filter(group => group.pages.length > 0);
+  }
+
+  const management = navigationGroups(access);
+  const organization = management.find(group => group.key === "organization");
+  const users = management.find(group => group.key === "/users");
+  const organizationPages = [...organization?.pages ?? []];
+  if (users) organizationPages.splice(organizationPages[0] === "/organizations" ? 1 : 0, 0, ...users.pages);
+  const resources = management.find(group => group.key === "resources");
+  const isRuntime = (page: Page) => page === "/runtime" || page === "/sandbox-resources";
+  const sections: NavigationSection[] = [
+    { key: "resources", title: groupInfo("resources", access).title, pages: resources?.pages.filter(page => !isRuntime(page)) ?? [] },
+    { key: "organization", title: groupInfo("organization", access).title, pages: organizationPages },
+    { key: "runtime-resources", title: translate("console.runtimeResources"), pages: resources?.pages.filter(isRuntime) ?? [] },
+    ...management.filter(group => group.key !== "organization" && group.key !== "/users" && group.key !== "resources").map(section),
+  ];
+  return sections.filter(group => group.pages.length > 0);
+}
+
 /** Keep storage and router recognition limited to host-defined internal URLs. */
 export function isPage(value: unknown): value is Page {
   return typeof value === "string" && (Object.hasOwn(entries, value) ||

@@ -173,12 +173,12 @@ export function ExtensionResourcesPage({ api, type, types, onSelectType }: {
   if (!types && catalog.isPending) return <Spin/>;
   if (!types && catalog.error) return <Alert type="error" showIcon title={<FailureText failure={catalog.error}/>}
     action={<Button onClick={() => void catalog.refetch()}>{t("common.retry")}</Button>}/>;
-  if (!key && entries.length > 1) return <section className="ms-page">
+  if (!key && entries.length > 1) return <>
     <PageHeader title={t("extensionResources.selectResourceType")}/>
-    <Space wrap>{entries.map(row => <Button key={row.type} onClick={() => (onSelectType ?? setChoice)(row.type)}>
+    <div className="ms-extension-options">{entries.map(row => <Button key={row.type} onClick={() => (onSelectType ?? setChoice)(row.type)}>
       {row.title} · {row.type}
-    </Button>)}</Space>
-  </section>;
+    </Button>)}</div>
+  </>;
   if (!active || active.pageKey) return <Empty description={!entries.length ? t("extensionResources.noResourceTypesAvailable") : t("extensionResources.entryUnavailable")}/>;
   return <TypePage key={active.type + ":" + active.installationId + ":" + active.generation} api={resourceApi(api, active)} type={active}/>;
 }

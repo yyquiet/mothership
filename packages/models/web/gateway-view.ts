@@ -62,10 +62,52 @@ export const count = (amount: number) => countFormat().format(amount);
 export const gatewayDay = (date = new Date()) => dayFormat.format(date);
 export const gatewayTime = (date: string) => Number.isFinite(Date.parse(date)) ? gatewayTimeFormat().format(new Date(date)) : "—";
 
+/** Older catalog entries can have a passing report that lacks the currently required checks. */
+export function candidateVerification(model: GatewayModel): GatewayModel["testStatus"] {
+  if (model.testStatus === "failed") return "failed";
+  return model.testStatus === "verified" && isModelTestVerified(model.config, model.testResult) ? "verified" : "untested";
+}
+
 /** Avoid replacing the serving revision until the candidate has a successful connection test. */
 export function canEnableCandidate(model: GatewayModel) {
   return model.testStatus === "verified" && isModelTestVerified(model.config, model.testResult) &&
     (!model.enabled || model.activeRevision !== model.revision || !!model.lastError);
+}
+
+/** Extension grants do not grant access to a member's workbench. */
+export function hasWorkbenchGrant(model: GatewayModel) {
+  return model.organizationIds === null || model.organizationIds.length > 0 || !!model.userIds?.length;
+}
+
+export function hasConfigurationError(model: GatewayModel) {
+  const first = model.testResult?.checks.find(check => check.status === "failed");
+  return !!model.lastError && model.lastError !== first?.message;
+}
+
+export type ModelStatusFilter = "enabled" | "disabled" | "failed" | "untested" | "configurationError";
+
+/** Activation and candidate verification are independent, so status filters may overlap. */
+export function matchesModelStatus(model: GatewayModel, status?: ModelStatusFilter) {
+  switch (status) {
+    case "enabled": return model.enabled;
+    case "disabled": return !model.enabled;
+    case "failed": return model.testStatus === "failed";
+    case "untested": return candidateVerification(model) === "untested";
+    case "configurationError": return hasConfigurationError(model);
+    default: return true;
+  }
+}
+
+export function matchesModelSearch(model: Pick<GatewayModel, "id" | "name" | "alias" | "config">, search: string) {
+  const term = search.trim().toLocaleLowerCase();
+  return !term || [model.id, model.name, model.alias, model.config.model].some(value => value?.toLocaleLowerCase().includes(term));
+}
+
+/** Suggest the next workbench readiness step without restricting other allowed operations. */
+export function nextModelAction(model: GatewayModel): "test" | "grant" | "enable" | undefined {
+  if (candidateVerification(model) !== "verified") return "test";
+  if (!hasWorkbenchGrant(model)) return "grant";
+  if (canEnableCandidate(model)) return "enable";
 }
 
 /** Undefined denotes invalid selected scope; null denotes all active organizations. */

@@ -97,10 +97,9 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
         setOpen(next);
         if (next) { setSettingsOpen(false); void sessions.refetch(); }
       }} styles={{ root: { maxWidth: "calc(100vw - 32px)" }, menu: { maxHeight: "75dvh", overflowY: "auto" } }}>
-      <Button className="account-switcher" type="text" icon={<UserOutlined/>} loading={working} disabled={working}
-        aria-label={t("console.accountMenu")} title={`${actor.name} (${actor.email})`}>
-        <span className="account-switcher-name">{actor.name || actor.email}</span>
-      </Button>
+      <Button className="account-switcher" type="text" loading={working} disabled={working}
+        icon={<span className="account-switcher-avatar" aria-hidden="true">{Array.from(actor.name.trim() || actor.email)[0]}</span>}
+        aria-label={t("console.accountMenu")} aria-haspopup="menu" aria-expanded={open} title={`${actor.name} (${actor.email})`}/>
     </Dropdown>
     {adding && <AccountLoginDrawer api={api} onClose={() => setAdding(false)} onSignedIn={onChanged}/>}
   </>;
