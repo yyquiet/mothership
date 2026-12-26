@@ -1,6 +1,6 @@
 import { useT } from "@mothership/ui/i18n";
 import { Select } from "antd";
-import { ApartmentOutlined } from "@mothership/ui";
+import { ApartmentOutlined, ThemeEmblem } from "@mothership/ui";
 import { roleDisplayName, type Organization } from "@mothership/identity/web";
 
 /** Shows accessible organization context without mixing platform and personal data filters. */
@@ -9,9 +9,15 @@ export function OrganizationSwitcher({ organizations, selected, loading, disable
   loading: boolean; disabled: boolean; onChange: (id: string) => Promise<void>;
 }) {
   const t = useT();
-  // Reserve the header icon gutters so either horizontal popup alignment fits a phone.
   return <Select className="organization-selector" aria-label={t("console.switchOrganization")} placeholder={t("common.selectOrganization")} value={selected?.id}
-    title={selected?.name} prefix={<ApartmentOutlined/>} showSearch={{ optionFilterProp: "label" }}
+    title={selected?.name} prefix={<ThemeEmblem kind="organization" fallback={<ApartmentOutlined/>}/>}
+    variant="borderless" showSearch={{ optionFilterProp: "label" }}
+    placement="bottomRight"
+    // A centered mobile trigger can overflow on either side, so flipping alone cannot fit the popup.
+    builtinPlacements={{ bottomRight: {
+      points: ["tr", "br"], offset: [0, 4], overflow: { shiftX: true, adjustY: true, shiftY: true },
+      htmlRegion: "visible", dynamicInset: true,
+    } }}
     loading={loading} disabled={disabled} popupMatchSelectWidth={360} listHeight={320}
     styles={{ popup: { root: { maxWidth: "calc(100vw - 80px)" } } }} classNames={{ popup: { root: "organization-popup" } }}
     options={organizations.map(item => ({ value: item.id, label: item.name, disabled: !item.active }))}

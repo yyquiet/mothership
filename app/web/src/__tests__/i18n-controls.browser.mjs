@@ -38,7 +38,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     case "/api/model-gateway/usage":
     case "/api/model-gateway/mine":
       queries.push(Object.fromEntries(searchParams));
-      return success(pathname.endsWith("/mine") ? { report, quota: { budget: 0, used: 0, remaining: 0, nextResetAt: "2025-02-01" } } : report);
+      return success(pathname.endsWith("/mine") ? { report, quota: { budget: 100, used: 5, remaining: 95, resetCount: 1, nextResetAt: "2025-02-01" } } : report);
     case "/api/organizations/org/workspace-options": return success({ pools: [{ id: "pool", name: "Pool", availableNodeCount: 1,
       mode: "count", defaultLeaseSeconds: 86400, maxLeaseSeconds: 604800 }], images: ["test"] });
     case "/api/organizations/org/sandboxes": return success([workspace]);
@@ -86,6 +86,8 @@ async function enterDate(selector, value) {
 async function editWorkspace() {
   // Background tabs pause the drawer's entrance animation in Chromium.
   if (await evaluate("document.hidden")) await browser("tab", "t1");
+  await browser("click", ".ms-resource-row-button");
+  await browser("wait", "dialog[open] .ms-resource-inspector");
   await clickButton("Edit");
   await browser("wait", "#expiresAt");
   await wait("document.querySelector('#expiresAt').getBoundingClientRect().right < innerWidth");
@@ -97,6 +99,7 @@ try {
   await browser("open", server.url.origin + "/health");
   await browser("eval", "localStorage.setItem('mothership:language','en-US')");
   await customRange("/model-usage");
+  await wait('document.querySelector(".gateway-quota-metrics dt")?.textContent === "Used"');
   const apply = ".gateway-filters button[type=submit]:not(.ant-btn-loading)";
   await browser("wait", apply);
   await browser("click", apply);
@@ -105,6 +108,7 @@ try {
   await checkPopup("Today", "Su");
   await language("zh-CN");
   await see("请选择有效的开始日期和结束日期。");
+  assert.equal(await evaluate('document.querySelector(".gateway-quota-metrics dt").textContent'), "额度已用");
   await checkPopup("今天", "一");
   assert.equal(await evaluate("document.querySelector('#gateway-report-to').placeholder"), "请选择日期");
   await browser("press", "Escape");
@@ -131,7 +135,7 @@ try {
   await checkPopup("Today", "Su");
   await browser("press", "Escape");
   await browser("open", server.url.origin + "/");
-  await browser("wait", ".ant-table-row");
+  await browser("wait", ".ms-resource-row-button");
   await editWorkspace();
   await browser("click", "#expiresAt");
   await checkPopup("Now", "Su");

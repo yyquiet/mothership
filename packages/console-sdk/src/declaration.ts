@@ -2,9 +2,10 @@ import { z } from "zod";
 import type { Manifest, manifestSchema } from "./manifest";
 import { checkServices, definitions } from "./definitions";
 import { ContractError, parseSchema, toWire, type WireSchema } from "./schema";
+import { themeMetadataKeys } from "./theme";
 
 type Source = z.input<typeof manifestSchema>;
-type ContributionKeys = "pages" | "slots" | "resources" | "directory" | "knowledgePolicy" | "appearance" | "groups" | "schedules";
+type ContributionKeys = "pages" | "slots" | "resources" | "directory" | "knowledgePolicy" | "appearance" | "groups" | "schedules" | "theme";
 type Method = { input?: z.ZodObject; output: z.ZodObject };
 type Operation = Omit<NonNullable<Source["operations"]>[number], "contract"> & Method;
 type Services = NonNullable<Source["services"]>;
@@ -55,10 +56,27 @@ function extractServices(services: Extension["services"]) {
   return { signatures, services: services && { ...services, provides: compile(services.provides), consumes: compile(services.consumes) } };
 }
 
+/** Reject mixed source declarations before resolving or compiling any entry files. */
+export function assertPureThemeSource(source: Extension, server?: string, web?: string) {
+  if (source && Object.hasOwn(source, "theme"))
+    throw new ContractError("contributes.theme", "Declare the theme under contributes.");
+  if (source?.contributes?.theme === undefined) return;
+  const allowed = new Set<string>([...themeMetadataKeys, "entry", "contributes"]);
+  if (Object.keys(source).some(key => !allowed.has(key)) ||
+    Object.keys(source.contributes).some(key => key !== "theme") ||
+    (source.entry !== undefined && (!source.entry || typeof source.entry !== "object" ||
+      Array.isArray(source.entry) || Object.keys(source.entry).length)) ||
+    server !== undefined || web !== undefined)
+    throw new ContractError("contributes.theme", "Theme contributions must be static and standalone.");
+}
+
 /** 构建机提取契约；交付清单仅保留稳定引用，不携带源文件路径或函数。 */
 export function compileDeclaration(source: Extension, server?: string, web?: string) {
+  assertPureThemeSource(source, server, web);
   const { entry, contributes, services, ...metadata } = source;
   if (!contributes || typeof contributes !== "object") throw new ContractError("contributes", "缺少扩展声明");
+  if (contributes.theme !== undefined)
+    return { manifest: { ...metadata, theme: contributes.theme, format: 2, entry: {} }, contracts: { operations: {}, services: {} } };
   if ((entry?.server && !server) || (entry?.web && !web))
     throw new ContractError(entry.server && !server ? "entry.server" : "entry.web", "缺少入口内容", "SDK_ENTRY_MISMATCH");
   const compiled = extractServices(services);

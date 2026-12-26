@@ -1,5 +1,7 @@
 # Mothership 界面规范
 
+开始开发先读[Agent 界面开发入口](design-system/README.md)，根据[页面模式](design-system/patterns.md)选择结构，再查[组件索引](design-system/components.md)和[视觉验收](design-system/acceptance.md)。
+
 控制层默认使用深绿品牌，浅色模式为暖白主区和白色面板，深色模式为炭灰主区和稍亮的灰色面板。范围包括登录、邀请、管理员后台、成员入口，以及这些页面打开的抽屉、弹窗、选择器和提示。沙盒内 DSH 使用 `dsh-integration` 的外观插件映射主题和品牌，保留原生布局、会话、设置及导航交互。独立部署的 OpenSandbox Cluster 运维界面沿用上游设计。
 
 ## 部署级品牌
@@ -40,7 +42,8 @@ DSH 企业界面使用 `packages/dsh-integration/image/locale.mjs` 的 `msg()` �
 
 - 翻译集中在 `packages/ui/src/i18n/locales/<语言代码>/`。每个模块使用独立 JSON 文件，跨模块复用的文字归入 `common.json`。翻译键描述用途，动态内容通过命名参数传入。需要复数时传数字 `count`，按 i18next 规则提供对应语言的复数形式。
 - React 组件从 `@mothership/ui/i18n` 引入 `useT`，在渲染时调用 `const t = useT()` 和 `t("common.cancel")`。普通函数在调用时使用 `translate`。模块初始化阶段避免缓存翻译后的文字。路由、权限、表单值和查询键用稳定标识。
-- `useT()` 返回的函数引用在切换语言时保持不变。若 `useMemo` 或 `useEffect` 需要随语言变化重新执行，在组件中读取 `useLanguage().code` 并将语言码加入依赖数组。
+- `useT()` / `translate()` 始终使用宿主译文，动作、确认、身份、权限、费用、错误和状态均走此路径。`BaselineCopy` 可以在审核子树中进一步隔离显式展示组件，不会重写已传入的字符串。
+- 导航、页头、登录提示和业务文案均由相应宿主或插件管理。主题不提供译文，也不接管语言切换。部署级固定品牌文字保留原文。
 - 表单校验和命令式确认框会保留创建时的内容。使用 `translatedText()` 提供随语言更新的提示和按钮，必填文本可复用 `requiredTextRules(max)`。切换语言时保留输入和确认状态，避免再次触发校验或提交。
 - 使用 `currentLanguage()` 或 `useLanguage().code` 格式化本地日期、时间和数字。遵守各业务的时区、币种和精度。企业品牌、资源名称、第三方扩展提供的标题和用户输入沿用原文。
 - 角色展示统一使用 `@mothership/identity/web` 的 `roleDisplayName`。角色标识与出厂名称都匹配时翻译内置角色，部署自定义名称保留原文。筛选、提交和授权沿用服务端标识。
@@ -76,9 +79,39 @@ DSH 企业界面使用 `packages/dsh-integration/image/locale.mjs` 的 `msg()` �
 | `bun app/web/src/__tests__/workbench-language.browser.mjs` | 云端工作台启动和本地工作台等待连接期间的语言选择、跨源握手与同步 |
 | `bun app/web/src/__tests__/workbench-handoff.browser.mjs` | 双浏览器验证复制网址在交接前后均不能登录，原窗口仍可完成交接，桌面和手机分别显示中英文提示 |
 
+## 主题组件与开发手册
+
+改造现有页面时，先记录相同账号、组织和权限下的入口、数据来源、请求时机及保存结果。布局可以重排已有信息和动作。调整视口、切换主题或语言时保留用户输入和选择，不新增业务请求或改变提交与恢复语义。按[全站改造的业务边界](../design/console-redesign.md#业务边界)区分页面设计和独立业务变更。
+
+主从页将搜索和筛选传给 `ResourceBrowser.toolbar`，列名通过 `columns` 传入，行内用 `ResourceRowContent` 对齐名称、范围与状态。将章节、可用条件和操作作为 `ResourceInspector` 的子元素传入，分别使用 `ResourceSection`、`ReadinessList`、`ResourceActions`。每个资源只有一套操作与编辑流程。
+
+页面和应用壳决定布局、导航层级、操作入口和按钮主次。根 `ThemeProvider` 统一应用[视觉参数](theme-extension.md)到页面和浮层。侧栏和档案复用 `ThemeEmblem`，资源插画按类型选取。部署品牌标志优先。
+
+开发机执行 `bun run --cwd app dev:web`，打开 Vite 输出地址下的 `/design.html`。使用同源独立视口，让选择器、抽屉和确认层与页面共用一份根主题。在「基础与组件」查看卡片嵌套、标志、状态与工作抽屉，展开组件用法和代码片段。可搜索组件名和语义参数，切换深绿（系统内置）与插画档案示例、语言、明暗和宽度，查看正常、只读、长文本、空态、加载与失败示例。四个资源页面使用内存数据，授权示例只改内存，不执行真实连接、发布或删除。切换页面或示例状态会重置演示数据；切换主题不会。语言和明暗使用当前浏览器原有偏好。正式构建不包含手册入口和演示用插画。安装 `agent-browser` 后，在仓库根执行 `bun app/web/src/__tests__/design.browser.mjs`，非默认端口设置 `WEB_PORT`。
+
+页面通过 `@mothership/ui` 使用 `PageHeader`、`ResourceBrowser`、`ResourceInspector`、`ResourceIcon` 和 `StatusBadge`。列表与档案共享同一业务动作，`renderItem` 只放非交互内容，打开抽屉或确认框的按钮标记 `data-resource-handoff`，便于手机先关闭快速详情。启动工作台、重试运行操作的结果会显示在页面或诊断抽屉，也要标记。快速详情内的诊断重试不标记。不要把权限、版本、保存或依赖判断交给主题。
+
+模型、Agent、Skill、MCP、组织、用户和成员工作台使用统一的主从布局。小于 880px 使用可返回的对话框。预算、用量、调度等密集数据可保留全宽表格，逐页设计筛选层级、关键列、操作位置和窄屏滚动。完整详情与授权继续复用系统抽屉。按[页面清单](../design/console-redesign.md#页面清单)验收各种布局。
+
+插画页头用 `PageHeader.resourceType` 选择宽幅场景，标题、说明和操作均由页面提供。桌面保留左侧文字区，手机将文字移到场景下方。列表识别图与档案工程图按[主题资产约定](theme-extension.md)按资源类型取图。
+
+模型网关、Skill、MCP 和定制 Agent 的插画页头与组织管理、用户管理、成员工作台共用紧凑高度。我的工作台保留宽幅插画。
+
+模型网关在集成工具栏中按权限展示「模型管理」「个人配额」「扩展预算」「用量记录」。宽屏使用页头分段选择器，空间不足时使用下拉菜单。切换视图时，标题、说明和有权限的「接入模型」按钮保持原位，各视图保留筛选、分页和选中项。取消接入留在原视图，接入成功返回模型管理并选中新模型，只清除会隐藏它的筛选条件。模型档案按模型详情、使用授权、操作分区，候选配置在详情中展开。测试和启用沿用[模型网关契约](../arch/model-gateway.md#配置与调用)，主题不决定请求字段、冲突处理或重试行为。
+
+主从页由 `ResourceBrowser` 保存页码与资源 ID。选中行被筛掉后才回到匹配项，切换主题不重建授权或编辑抽屉。授权抽屉分别列出组织、个人及适用扩展的新增和撤销，修改范围会使旧复核失效。组织重名时，选择器、变更摘要和复核都在名称后显示组织 ID，不能只对过滤后的结果判断重名。Agent 的只读指令、Skill 文件路径和 MCP 工具名通过档案内的展开区查看，完整操作仍由详情页处理。
+
+组织目录返回的权限已包含平台能力，不能用账号快照补回缺失的动作。切换主题和默认选中只使用已有数据，不为计数逐行读取成员，不触发原本需要手动打开的工作台诊断。保留原有组织切换、权限复核和草稿保护。工作台计算状态和 DSH 就绪情况分别展示，诊断失败不能推断为运行正常。
+
+运行组件手册测试时可将 `DESIGN_SCREENSHOTS` 设为已有的截图目录，保留两套主题、深浅模式、双语及授权复核的截图。真实页面另按[全站改造验收](design-system/acceptance.md#全站改造验收)核对。
+
+部署名称、标志、固定登录标题、说明和背景属于 Brand。选中外部主题时使用其完整色对，不混入品牌主色。内置深绿使用部署品牌预设和主色算法。Theme 取自[服务端解析结果](../arch/console-extensions.md#视觉主题解析)，Mode 仍是浏览器偏好，不用主题 ID 作为页面或表单的 React key。
+
 ## 统一主题与归属
 
-`packages/ui/src/theme.ts` 是配色的唯一声明位置，输出两套 Ant Design token 和 `--ms-*` CSS 变量；Ant Design 的深色算法只由共享 Provider 装配，纯主题子入口不加载组件。应用根节点只挂一次 `ThemeProvider`，不在登录页或功能包另建 `ConfigProvider`。变量挂在 `:root`，深色由 `data-ms-theme="dark"` 选择，使挂到 `body` 的弹窗和下拉框也有相同主题。
+[内置深绿](../../packages/ui/src/theme.ts)的 `forestTheme` 是标准页面的参考实现。`forestForBrand` 按部署品牌计算明暗色板，复用深绿的尺寸与字体。根 `ThemeProvider` 在没有外部主题时直接使用它。开发页面时通过共享组件和 CSS 变量读取当前主题，不判断包名，不再另写一份无主题样式。
+
+`packages/ui/src/theme.ts` 是宿主配色的唯一声明位置，独立主题包只通过 SDK 提交数据，输出两套 Ant Design token 和 `--ms-*` CSS 变量；Ant Design 的深色算法只由共享 Provider 装配，纯主题子入口不加载组件。应用根节点只挂一次 `ThemeProvider`，不在登录页或功能包另建 `ConfigProvider`。变量挂在 `:root`，深色由 `data-ms-theme="dark"` 选择，使挂到 `body` 的弹窗和下拉框也有相同主题。
 
 右上角外观按钮默认「自动」，跟随 `prefers-color-scheme`；可手动固定「深色」或「浅色」。偏好以浏览器为范围保存并跨同源标签同步，不随账号或组织切换而重置；存储不可用时仍可在当前页面切换。切换只更新根主题，不重新挂载功能页或清空表单。账号导航偏好仍按账号分别保存。
 
@@ -100,7 +133,7 @@ DSH 的账号入口位于原生侧栏底部、设置上方，显示姓名，悬�
 
 | 用途 | 变量 | 色值 | 使用方式 |
 | --- | --- | --- | --- |
-| 品牌主色 | `--ms-brand` | `#274f42` | 主按钮、链接、选中、焦点 |
+| 品牌主色 | `--ms-brand` | `#274f42` | 主按钮。链接和焦点使用独立的 `--ms-link` |
 | 深绿背景 | `--ms-forest` | `#173c31` | 登录品牌区、侧栏、成员入口品牌区 |
 | 浅绿强调 | `--ms-accent` | `#d7e9b5` | 深色背景上的品牌、选中图标和装饰；不作白底正文 |
 | 暖白底色 | `--ms-paper` | `#f8f9f5` | 整页背景、表头、低强调区域 |
@@ -115,10 +148,7 @@ DSH 的账号入口位于原生侧栏底部、设置上方，显示姓名，悬�
 
 ## 字体、间距与几何
 
-- 系统字体栈覆盖中文和英文，不加载外部字体。正文 14px，辅助文字 12px，桌面页面标题 28px、手机 24px，标题字重 600。只在短品牌标注使用小字号和字距。
-- 以 4px 为基础间距；控件组 12px，页面区块 24px，桌面内容内边距 28px，手机 16px。不要在每个功能页单独设置页面外边距。
-- 常规控件高 38px，小控件 30px，登录大控件 49px；控件圆角 9px，内容卡片 16px，内部版本卡片 12px。
-- 采用细边框和轻阴影。后台保持清晰的工作界面，登录轨道图仅用于品牌区，不铺到数据表格后面。
+字体层级、间距、圆角、阴影、动效和图形规则统一维护在[品牌与视觉基础](design-system/foundations.md)。内置深绿的基础值来自 [forestTheme](../../packages/ui/src/theme.ts)，页面继承当前主题。使用 `.ms-page` 和 `.ms-toolbar` 统一页面区块间距与筛选间距。版本卡片用 `--ms-inset-radius`，其中代码块用 `--ms-code-radius`，避免内外轮廓使用同一个圆角。
 
 ## 页面与组件
 
@@ -158,6 +188,6 @@ DSH 的账号入口位于原生侧栏底部、设置上方，显示姓名，悬�
 
 ## 开发检查
 
-`bun run check:ui` 扫描控制层页面和共享 UI，拒绝主题文件外的十六进制/数值 RGB、HSL 配色、固定色标签，以及共享 Provider 外的 `ConfigProvider`。`typecheck` 已包含这项检查。CSS 使用 `var(--ms-*)`，组件使用语义 token；透明层可用 `color-mix` 派生。不把独立 Cluster 运维界面纳入本检查。
+`bun run check:ui` 扫描控制层页面和共享 UI，拒绝主题文件外的十六进制/数值 RGB、HSL 配色、固定色标签、共享 Provider 外的 `ConfigProvider`、写入圆角的非零像素常量、业务包直引原生 `Drawer`、表单静态 `message: t(...)` 及业务包外投 `box-shadow`。`typecheck` 已包含这项检查。CSS 使用 `var(--ms-*)`，组件使用语义 token；透明层可用 `color-mix` 派生。独立 Cluster 运维界面不纳入本检查。
 
 界面改动完成前运行 `bun run check:ui`、`bun run typecheck`、`bun run --cwd app build:web`，并检查实际浏览器中的页面、下拉选择、抽屉、弹窗、错误与空态。静态检查约束主题归属，浏览器检查负责实际布局、对比度与交互。

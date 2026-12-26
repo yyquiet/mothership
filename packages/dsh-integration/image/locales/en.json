@@ -936,5 +936,10 @@
   "exportLegacySelection": "This record has no saved plugin selection. Select the plugins again.",
   "exportMissingPlugins": "These plugins are missing or unavailable and could not be reselected.",
   "exportUncertain": "The export may have started. Refresh recent exports to check its status or retry this confirmation.",
-  "exportUnknownFailure": "Could not complete the export. Check the workspace connection and retry."
+  "exportUnknownFailure": "Could not complete the export. Check the workspace connection and retry.",
+  "skills": "Skills",
+  "mcp": "MCP",
+  "agents": "Agents",
+  "skill": "Skill",
+  "agent": "Agent"
 }

@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { colors, darkColors } from "@mothership/ui/theme";
 import { standaloneDescriptor } from "../image/standalone.mjs";
+import { workbenchReply } from "./workbench-reply.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -48,7 +50,54 @@ function checkAppearance(contents) {
   expect([active, nodes.size, attributes.size]).toEqual([0, 0, 0]);
 }
 
-function checkClient(name, contents) {
+// The managed client must work with a read-only native Locale service across language changes.
+async function checkWorkbench(contents) {
+  const window = new EventTarget(), document = new EventTarget();
+  const requests = [], cleanups = [];
+  const brand = { name: "Acme" };
+  const visualTheme = { themeApiVersion: 1, light: colors, dark: darkColors, font: "sans" };
+  const account = { name: "Member", email: "member@example.test", organizationName: "Org", workbench: { source: "cloud", name: "DSH" } };
+  let client, detail, registered, notify, language = "zh";
+  const locale = Object.freeze({
+    register(namespace, packs) {
+      expect(namespace).toBe("mothership.workbench");
+      registered = packs;
+      return () => { registered = null; };
+    },
+    lookup: (_, key) => registered[language][key],
+    bind(namespace) { return key => this.lookup(namespace, key); },
+    subscribe(listener) { notify = listener; return () => { notify = null; }; },
+  });
+  const fetch = async path => {
+    requests.push(path);
+    if (path === "/api/v1/workbench/resources/account") return workbenchReply(account);
+    // A response from an older deployment may contain extra fields.
+    const copy = { en: { "mothership.resources": { agents: "Custom label" } } };
+    return workbenchReply({ brand, visualTheme: { ...visualTheme, copy }, themeKey: "fixture" });
+  };
+  document.head = { append() {} };
+  document.createElement = () => ({ remove() {} });
+  window.__MOTHERSHIP_WORKBENCH__ = { consoleUrl: "https://console.invalid" };
+  window.__ModuleLoader__ = { load(entry) { client = entry.factory(() => ({})); } };
+  window.addEventListener("mothership:presentation", event => { detail = event.detail; });
+  new Function("window", "document", "fetch", "location", "navigator", "sessionStorage", contents)(
+    window, document, fetch, { hostname: "workbench.invalid" }, { onLine: true }, { getItem: () => null });
+  try {
+    client.apply({ slots: { inject() {} }, connection: { state: {} }, locale, effect: start => cleanups.push(start()) });
+    await new Promise(setImmediate);
+    expect(registered).toEqual({ zh, en });
+    expect(detail).toEqual({ brand, visualTheme, themeKey: "fixture", name: account.name, device: zh.cloudWorkspace });
+    language = "en";
+    notify();
+    expect(detail.device).toBe(en.cloudWorkspace);
+    expect(requests.sort()).toEqual(["/api/v1/workbench/appearance?visualTheme=1", "/api/v1/workbench/resources/account"]);
+  } finally {
+    for (const cleanup of cleanups.reverse()) cleanup();
+  }
+  expect([registered, notify]).toEqual([null, null]);
+}
+
+async function checkClient(name, contents) {
   let entry, registered, dispose;
   const window = { __ModuleLoader__: { load(value) { entry = value; } } };
   new Function("window", contents)(window);
@@ -64,6 +113,7 @@ function checkClient(name, contents) {
     checkAppearance(contents);
     return;
   }
+  if (name === "workbench") return checkWorkbench(contents);
   client.apply({
     locale: {
       register(namespace, packs) {
@@ -127,8 +177,8 @@ test("the cloud release carries complete modules and identical inputs give ident
     expect(build.stderr.toString()).toBe("");
     expect(build.exitCode).toBe(0);
     for (const name of ["appearance", "workbench", "app-export", "plugins", "resources"]) {
-      checkClient(name, files.get(name + "/client.js"));
-      checkClient(name, await readFile(join(local, name, "client.js"), "utf8"));
+      await checkClient(name, files.get(name + "/client.js"));
+      await checkClient(name, await readFile(join(local, name, "client.js"), "utf8"));
     }
     expect(archive.subarray(offset).equals(Buffer.alloc(1024))).toBe(true);
     expect([...files.keys()]).toEqual([...files.keys()].sort());

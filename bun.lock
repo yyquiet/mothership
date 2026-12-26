@@ -344,6 +344,7 @@
       "dependencies": {
         "@ant-design/icons": "6.3.4",
         "@mothership/api": "workspace:*",
+        "@mothership/console-sdk": "workspace:*",
         "dayjs": "^1.11.23",
         "i18next": "^27.2.13",
         "react-i18next": "^18.0.3",

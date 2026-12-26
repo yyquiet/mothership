@@ -1,8 +1,14 @@
 # Mothership 文档
 
+## 控制台界面
+
+[Agent 开发入口](developer/design-system/README.md) · [品牌与视觉基础](developer/design-system/foundations.md) · [页面模式](developer/design-system/patterns.md) · [组件索引](developer/design-system/components.md) · [视觉验收](developer/design-system/acceptance.md)
+
+本轮改造与验收进度见 [#8 与 #86 的全站设计与主题扩展交付要求](design/console-redesign.md)，包含[逐页清单](design/console-redesign.md#页面清单)、[业务边界](design/console-redesign.md#业务边界)和[工作台升级与回退矩阵](operations/console-extensions.md#试用主题升级与工作台兼容)。上线操作见[控制台扩展运维](operations/console-extensions.md#主题安装与恢复)。
+
 ## 控制台插件
 
-[能力与架构](arch/console-extensions.md) · [企业开发指南](developer/console-plugin-development.md) · [安装与恢复](operations/console-extensions.md) · [示例](../examples/console-extensions/) · [开发 Skill](../skills/mothership-console-plugin-development/SKILL.md)
+[能力与架构](arch/console-extensions.md) · [企业开发指南](developer/console-plugin-development.md) · [主题扩展规范](developer/theme-extension.md) · [安装与恢复](operations/console-extensions.md) · [示例](../examples/console-extensions/) · [开发 Skill](../skills/mothership-console-plugin-development/SKILL.md)
 
 成员在 DSH 中开发、投稿和安装应用请看[原生插件投稿](arch/system-resources.md#dsh-插件投稿)。
 

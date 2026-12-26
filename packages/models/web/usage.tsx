@@ -159,22 +159,34 @@ export function AdminUsage({ api }: GatewayPageProps) {
   </section>;
 }
 
-function CurrentQuota({ account, compact = false, extra }: { account: QuotaAccount; compact?: boolean; extra?: ReactNode }) {
+function QuotaNotice({ account }: { account: QuotaAccount }) {
   const t = useT();
-  const status = quotaAccess(account);
-  const blocked = account.paused || account.remaining <= 0 || account.budget <= 0;
-  return <Card title={t("models.currentQuota")} size="small" className="gateway-quota-summary">
-    <section className="gateway-stack">
-      <div className="gateway-toolbar gateway-quota-context"><QuotaAccessTag account={account}/>{extra}</div>
-      <div className="gateway-toolbar"><span>{t("models.used")} <strong>{currency(account.used)}</strong> {t("models.monthlyBudget2")} {currency(account.budget)}</span>
-        <span>{t("models.remaining2")} <strong>{currency(account.remaining)}</strong></span></div>
-      {!compact && <QuotaProgress account={account}/>}
-      <Typography.Text type="secondary">{t("models.sharedAcrossOrganizations")} {gatewayTime(account.nextResetAt)}{t("models.beijingTimeAutomaticReset")}
-        {account.resetCount > 0 && t("models.manualResetsThisPeriodSpendingHistory", { count: account.resetCount })}</Typography.Text>
-      {account.syncError ? <Alert type="error" showIcon title={t("models.modelConfigurationSyncFailed")} description={t("models.contactYourSystemAdministratorYourWorkspace")}/> :
-        blocked ? <Alert type="warning" showIcon title={status.label} description={t("models.newEnterpriseModelCallsAreUnavailable")}/> : null}
-    </section>
-  </Card>;
+  if (account.syncError) return <Alert type="error" showIcon title={t("models.modelConfigurationSyncFailed")} description={t("models.contactYourSystemAdministratorYourWorkspace")}/>;
+  if (account.paused || account.remaining <= 0 || account.budget <= 0) {
+    return <Alert type="warning" showIcon title={quotaAccess(account).label} description={t("models.newEnterpriseModelCallsAreUnavailable")}/>;
+  }
+  return null;
+}
+
+function QuotaResetNote({ account }: { account: QuotaAccount }) {
+  const t = useT();
+  return <Typography.Text type="secondary">{t("models.sharedAcrossOrganizations")} {gatewayTime(account.nextResetAt)}{t("models.beijingTimeAutomaticReset")}
+    {account.resetCount > 0 && t("models.manualResetsThisPeriodSpendingHistory", { count: account.resetCount })}</Typography.Text>;
+}
+
+function CurrentQuota({ account }: { account: QuotaAccount }) {
+  const t = useT();
+  return <section className="gateway-stack" aria-label={t("models.currentQuota")}>
+    <dl className="gateway-quota-metrics">
+      <div><dt>{t("models.used")}</dt><dd>{currency(account.used)}</dd></div>
+      <div><dt>{t("models.monthlyBudget")}</dt><dd>{currency(account.budget)}</dd></div>
+      <div><dt>{t("models.remaining2")}</dt><dd>{currency(account.remaining)}</dd></div>
+    </dl>
+    <div className="gateway-toolbar"><QuotaAccessTag account={account}/></div>
+    <QuotaProgress account={account}/>
+    <QuotaResetNote account={account}/>
+    <QuotaNotice account={account}/>
+  </section>;
 }
 
 /** Always reports the signed-in account's current allowance independently of historical usage filters. */
@@ -195,11 +207,27 @@ export function MyModelUsagePage({ api }: GatewayPageProps) {
   </section>;
 }
 
+function WorkbenchQuotaStrip({ account, extra }: { account?: QuotaAccount; extra: ReactNode }) {
+  const t = useT();
+  return <section className="workbench-quota-strip" aria-label={t("models.currentQuota")}>
+    <div className="workbench-quota-strip-copy">
+      <h3>{t("models.workbenchQuotaTitle")}</h3>
+      {account ? <div className="workbench-quota-strip-figures">
+        <Typography.Text type="secondary">{t("models.usedOfPerMonth", { value: currency(account.used), value2: currency(account.budget) })}</Typography.Text>
+        <Typography.Text type="secondary">{t("models.remaining2")} {currency(account.remaining)}</Typography.Text>
+        {quotaAccess(account).color === "warning" && <QuotaAccessTag account={account}/>}
+        <QuotaResetNote account={account}/>
+      </div> : <Spin size="small" aria-label={t("models.loadingEnterpriseModelQuota")}/>}
+    </div>
+    <div className="workbench-quota-strip-action">{extra}</div>
+    {account && <QuotaNotice account={account}/>}
+  </section>;
+}
+
 /** Optional workbench summary that never blocks entry into DSH. */
 export function WorkbenchModelQuota({ api, extra }: GatewayPageProps & { extra: ReactNode }) {
   const t = useT();
   const query = useMine(api);
   if (query.error) return <Alert type="warning" showIcon title={t("models.enterpriseModelQuotaUnavailable")} description={<FailureText failure={query.error}/>} action={extra}/>;
-  if (!query.data) return <Card title={t("models.currentQuota")} size="small" extra={extra}><Spin aria-label={t("models.loadingEnterpriseModelQuota")}/></Card>;
-  return <CurrentQuota account={query.data.quota} compact extra={extra}/>;
+  return <WorkbenchQuotaStrip account={query.data?.quota} extra={extra}/>;
 }

@@ -10,10 +10,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDshIntegration, createDshResourceViewer } from "@mothership/dsh-integration";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import { createAgentsModule } from "@mothership/agents";
+import { createSystemPublications } from "@mothership/publications";
 import { createPluginsModule } from "@mothership/plugins";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchesModule, releaseRoutes } from "@mothership/workbenches";
-import { dshUpdateInProgress, type DshUpdateStatus } from "@mothership/dsh-integration/contracts";
+import { dshManagedAppearancePath, dshUpdateInProgress, dshWorkbenchAppearancePath, type DshUpdateStatus } from "@mothership/dsh-integration/contracts";
 import { openDatabase } from "../db/database";
 import { createApp } from "../app";
 import { createWorkbench } from "../workbench/gateway";
@@ -54,8 +56,11 @@ async function signedReleases(directory: string, broken: boolean) {
 for (const [scheme, mode] of [["https", "unsigned"], ["http", "unsigned"], ["http", "manager"], ["http", "update"], ["https", "rollback"]] as const)
 test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${scheme} (${mode})`, async () => {
   await using isolated = await temporaryDatabase(url!, database!.client);
-  const { identity, signInMember, scope, request } = await enterpriseFixture(isolated.db);
+  const { identity, signInMember, scope, request, cookie } = await enterpriseFixture(isolated.db);
   const memberCookie = await signInMember();
+  const memberActor = await identity.actor(new Headers({ cookie: memberCookie }));
+  const { illustrated } = await import("./theme-fixture");
+  const visualTheme = illustrated.contributes.theme;
   // Pin the human-facing locale independently of the host and exercise both on real signed and unsigned launches.
   const language = scheme === "https" ? "en_US.UTF-8" : "zh_CN.UTF-8";
   const connected = language.startsWith("en") ? "Connected." : "已连接";
@@ -113,7 +118,27 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   const plugins = createPluginsModule({ db: isolated.db, identity, compatibility: pluginCompatibility,
     objectStore: null, verifyUploadProof: async () => false,
     ...localPluginRuntime(local, { resolveRuntime: async () => null, lockReceiptWorkspace: async () => false }) });
-  const viewer = createDshResourceViewer({ identity, agents: { roster: async () => [] }, mcp: { current: async () => [] },
+  // Check real organization grants through the same browser handoff that reads the theme.
+  const deps = { db: isolated.db, identity };
+  const agents = createAgentsModule({ ...deps,
+    skills: createSystemPublications({ ...deps, kind: "skill" }),
+    mcp: createSystemPublications({ ...deps, kind: "mcp" }),
+  });
+  const publisher = createApp(agents.plugin);
+  const publish = async (path: string, body: object, method = "POST") => {
+    const response = await request(publisher, "/api/agents" + path, { method, cookie, body });
+    expect(response.ok).toBe(true);
+    return (await response.json()).data;
+  };
+  const agent = await publish("", { key: "example", name: "Example",
+    definition: { description: "Test helper", instructions: "Use the supplied context." } });
+  await publish(`/${agent.id}/publish`, { revision: agent.revision });
+  async function grant(organizationIds: string[]) {
+    const current = await request(publisher, "/api/agents/" + agent.id, { cookie });
+    const { revision } = (await current.json()).data;
+    await publish(`/${agent.id}/organizations`, { revision, organizationIds }, "PATCH");
+  }
+  const viewer = createDshResourceViewer({ identity, agents, mcp: { current: async () => [] },
     skills: { current: async () => [], previewVersion: async () => { throw Error("No skill"); } },
     models: { workspaceCatalog: async () => [], personalUsage: async () => { throw Error("No usage"); } } });
   let unavailable = false;
@@ -124,6 +149,8 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       return local.catalog.authorizeRuntime(...args);
     },
   } }, platformOrigin: new URL(platform), viewer,
+    appearance: () => ({ name: "Test enterprise" }),
+    workbenchAppearance: async userId => ({ brand: { name: "Test enterprise" }, theme: userId === memberActor?.userId ? visualTheme : null }),
     plugins: { browser: plugins.browser, actorSession: identity.actorSession,
       lockMemberSession: identity.lockWorkbenchMemberSession, lockTarget: async () => null },
     domain: "localhost", secure: false, relaySecret: "isolated-integration-secret", port });
@@ -243,6 +270,28 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     expect((await connection.json()).data).toMatchObject({ workspaceId: id, originId: handoff.hostname.split(".")[0]!.slice(2), mode: "local" });
     const account = await fetch(address + "/api/v1/workbench/resources/account", { headers: browser });
     expect((await account.json()).data).toMatchObject({ name: "Subscriber", workbench: { source: "local", name: item.name } });
+    const visible = async () => {
+      const catalog = await fetch(address + "/api/v1/workbench/resources/catalog", { headers: browser });
+      const { data } = await catalog.json();
+      expect(data.unavailableKinds).toBeUndefined();
+      return data.resources.map((row: { id: string }) => row.id);
+    };
+    expect(await visible()).toEqual([]);
+    await grant([scope.organizationId]);
+    expect(await visible()).toEqual([agent.id]);
+    const legacy = await fetch(address + dshWorkbenchAppearancePath, { headers: browser });
+    expect((await legacy.json()).data).toEqual({ name: "Test enterprise" });
+    const themed = await fetch(address + dshManagedAppearancePath, { headers: browser });
+    expect((await themed.json()).data).toEqual({
+      brand: { name: "Test enterprise" },
+      visualTheme: {
+        themeApiVersion: 1, light: visualTheme.light, dark: visualTheme.dark,
+        font: visualTheme.metrics.font, scene: visualTheme.assets.scene,
+      },
+    });
+    expect(await visible()).toEqual([agent.id]);
+    await grant([]);
+    expect(await visible()).toEqual([]);
     const catalog = await fetch(address + "/api/v1/workbench/plugins/catalog", { headers: browser });
     expect(catalog.status).toBe(200);
     expect(catalog.headers.get("X-Mothership-Plugin-Binding")).toBeTruthy();

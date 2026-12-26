@@ -7,11 +7,9 @@
 .ms-mcp-field-row > button { margin-top: 28px; }
 .ms-mcp-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .ms-mcp-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
-.ms-mcp-name { display: grid; justify-items: start; overflow-wrap: anywhere; }
-.ms-mcp-name .ant-btn-link { padding-inline: 0; font-weight: 600; max-width: 100%; }
-.ms-mcp-name .ant-btn-link > span { overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 600px) {
   .ms-mcp-field-row { grid-template-columns: 1fr; gap: 4px; }
   .ms-mcp-field-row > button { justify-self: start; margin-top: 0; }
 }
-.ms-mcp-tool { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px; border: 1px solid var(--ms-border); border-radius: 9px; overflow-wrap: anywhere; }
+.ms-mcp-tool { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px; border: 1px solid var(--ms-border); border-radius: var(--ms-inset-radius); overflow-wrap: anywhere; }
+.ms-mcp-search { width: min(100%, 320px); }

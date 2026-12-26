@@ -1,7 +1,7 @@
 import { MessageError, translatedText, useT } from "@mothership/ui/i18n";
 import { useRef, useState } from "react";
 import { Alert, App, Badge, Button, Empty, Input, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from "antd";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiOutlined,
   ApartmentOutlined,
@@ -13,11 +13,13 @@ import {
   usePermissions,
   type BrowserApi,
 } from "@mothership/ui";
-import { type Candidate, type Installation, type Summary } from "../contracts";
+import type { Candidate, Installation, Summary } from "../contracts";
 import { BuiltinRow, builtinName } from "./builtins";
-import { ActivationDiagnostic, ExtensionDetails, Impact, Review, type Change } from "./details";
-import { intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
+import { ActivationDiagnostic, ExtensionDetails, Impact, Review, useThemeImpact, type Change } from "./details";
+import { intent, manifestOf, needsRestart, path, retainedTheme, slotTitle, version } from "./management";
 import { useRestart } from "./restart";
+import { refreshTheme, ThemeSettings } from "./themes";
+export { useMemberTheme, useLoginTheme } from "./themes";
 import { ServiceSettings } from "./service-settings";
 import { FeatureCounts, type Repairs } from "./features";
 import "./style.css";
@@ -32,6 +34,7 @@ function Contributions({ item }: { item: Installation }) {
     m.schedules && t("extensions.scheduledTasks2", { value: m.schedules.length }),
     m.knowledgePolicy && t("extensions.knowledgeBasePermissions"),
     m.appearance && t("extensions.consoleAndDshAppearance"),
+    m.theme && t("common.visualTheme"),
     ...m.resources.map((r) => r.title),
     ...m.pages.filter((p) => !m.resources.some((r) => r.pageKey === p.key)).map((p) => p.title),
     ...m.slots.map((s) => slotTitle(s.at) + " · " + s.title),
@@ -83,6 +86,59 @@ function Uninstall({
         <Impact item={item} />
         {remove.error && <Alert type="error" showIcon title={<FailureText failure={remove.error} />} />}
       </Space>
+    </Modal>
+  );
+}
+
+function ChangeConfirmDialog({
+  api,
+  change,
+  pending,
+  disabled,
+  error,
+  onCancel,
+  onOk,
+}: {
+  api: BrowserApi;
+  change: Change;
+  pending: boolean;
+  disabled: boolean;
+  error: Error | null;
+  onCancel: () => void;
+  onOk: (reviewed: Change) => void;
+}) {
+  const t = useT();
+  const { current, candidate } = change;
+  const historical = !!(current && candidate?.manifest.theme && !change.file && !change.undo);
+  const preview = useQuery({
+    queryKey: [path, "theme-preview", current?.id, candidate?.digest],
+    enabled: historical, retry: false, gcTime: 0, refetchOnWindowFocus: false,
+    queryFn: ({ signal }) => api<NonNullable<Candidate["manifest"]["theme"]>>(
+      `${path}/${current!.id}/themes/${candidate!.digest}`, "GET", undefined, signal),
+  });
+  const { impact, feedback } = useThemeImpact(api, candidate ? undefined : current);
+  const stale = !candidate && impact && error && "code" in error && error.code === "EXTENSION_STATE_CHANGED";
+  const blocked = !!feedback || stale || (historical && (!preview.data || preview.isError));
+  const reviewed = historical && candidate && preview.data
+    ? { ...candidate, manifest: { ...candidate.manifest, theme: preview.data } } : candidate;
+  return (
+    <Modal
+      open
+      title={change.undo ? t("extensions.undoPendingChanges") : change.candidate ? t("extensions.verifySourceAndChanges") : t("extensions.confirmDisabling") + change.current?.key}
+      width={680}
+      styles={{ body: { maxHeight: "min(68dvh, calc(100dvh - 180px))", overflowY: "auto" } }}
+      okText={change.undo ? t("extensions.confirmUndo") : change.candidate ? t("extensions.trustAndApply") : impact?.isDefault
+        ? t("extensions.confirmThemeFallback") : t("common.confirmDisable")}
+      confirmLoading={pending}
+      okButtonProps={{ disabled: disabled || blocked }}
+      onCancel={onCancel}
+      onOk={() => { if (!blocked && !disabled && !pending) onOk({ ...change, themeImpact: impact }); }}
+    >
+      {feedback ?? (change.undo ? <p>{t("extensions.undoKeepsTheCurrentRuntimeState")}</p> :
+        historical && preview.isError ? <Alert type="error" showIcon title={<FailureText failure={preview.error}/>}
+          action={<Button loading={preview.isFetching} onClick={() => void preview.refetch()}>{t("common.retry")}</Button>}/> :
+          historical && !preview.data ? <Spin/> : <Review {...change} candidate={reviewed} themeImpact={impact} />)}
+      {error && <Alert type="error" showIcon title={<FailureText failure={error} />} />}
     </Modal>
   );
 }
@@ -166,8 +222,9 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
       setChange(c);
     },
   });
+  const client = useQueryClient();
   const save = useMutation({
-    mutationFn: async ({ current, candidate, file }: Change) => {
+    mutationFn: async ({ current, candidate, file, themeImpact }: Change) => {
       const revision = current?.revision ?? 0,
         configRevision = current?.configRevision ?? 0;
       if (file && candidate) {
@@ -180,9 +237,15 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
       } else if (current)
         await api(path + "/" + current.key + "/selection", "PUT", {
           digest: candidate?.digest ?? null,
+          themeRevision: themeImpact?.revision,
+          themeSelections: themeImpact?.selections,
           revision,
           configRevision,
         });
+    },
+    onError: (error, { themeImpact }) => {
+      if (themeImpact && "code" in error && error.code === "EXTENSION_STATE_CHANGED")
+        void refreshTheme(client);
     },
     onSuccess: async (_, c) => {
       setChange(undefined);
@@ -190,7 +253,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
       chooseTab("enterprise");
       search("");
       void message.success(c.undo ? t("extensions.pendingChangesUndone") : t("extensions.savedRestartTheConsoleToApply"));
-      await summary.refetch();
+      await Promise.all([summary.refetch(), refreshTheme(client)]);
     },
   });
   function choose(c: Change) {
@@ -238,6 +301,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
         extra={
           <Space wrap>
             {restart.button}
+            {permissions["extension.manage"] && <ThemeSettings api={api} disabled={disabled || !!data?.safe}/>}
             <ServiceSettings api={api} disabled={disabled} refresh={() => void summary.refetch()} />
             <Button
               type={pending.length ? "default" : "primary"}
@@ -347,6 +411,8 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                   const waiting = needsRestart(i) && !i.failure;
                   const stopped = i.generation === null && !!i.running;
                   const active = i.history.find((h) => h.digest === i.running);
+                  // Without a live version, "undo" would send digest:null and revoke policy and preferences.
+                  const wouldRevokeTheme = !!m?.theme && (!active || stopped) && !!i.desired;
                   const reusable = i.history.filter((h) => h.available);
                   const failed = !!i.failure || !!i.runtimeCleanup?.failure;
                   const tripped = i.worker === "tripped";
@@ -376,6 +442,11 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                           <Button disabled={disabled} loading={retryWorker.isPending && retryWorker.variables?.id === i.id}
                             onClick={() => retryWorker.mutate(i)}>{t("extensions.retryWorker")}</Button>
                         )}
+                        {retainedTheme(i) && active?.available && (
+                          <Button type="link" disabled={disabled} onClick={() => choose({ current: i, candidate: active })}>
+                            {t("extensions.restoreRunningTheme")}
+                          </Button>
+                        )}
                         {i.runtimeCleanup ? (
                           i.runtimeCleanup.failure && permissions["extension.restart"] && (
                             <Button disabled={disabled} loading={retryCleanup.isPending && retryCleanup.variables?.id === i.id}
@@ -393,7 +464,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                               {t("extensions.reinstall")}
                             </Button>
                           )
-                        ) : waiting && !(stopped && !i.desired) ? (
+                        ) : waiting && !wouldRevokeTheme && !(stopped && !i.desired) ? (
                           <Button
                             type="link"
                             disabled={disabled}
@@ -401,7 +472,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                           >
                             {t("extensions.undo")}
                           </Button>
-                        ) : failed ? (
+                        ) : failed || wouldRevokeTheme ? (
                           <Button type="link" disabled={disabled} onClick={() => choose({ current: i })}>
                             {t("common.disable")}
                           </Button>
@@ -454,22 +525,20 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
         />
       )}
       {change && (
-        <Modal
-          open
-          title={change.undo ? t("extensions.undoPendingChanges") : change.candidate ? t("extensions.verifySourceAndChanges") : t("extensions.confirmDisabling") + change.current?.key}
-          width={680}
-          styles={{ body: { maxHeight: "min(68dvh, calc(100dvh - 180px))", overflowY: "auto" } }}
-          okText={change.undo ? t("extensions.confirmUndo") : change.candidate ? t("extensions.trustAndApply") : t("common.confirmDisable")}
-          confirmLoading={save.isPending}
-          okButtonProps={{ disabled: restart.pending }}
+        <ChangeConfirmDialog
+          api={api}
+          change={change}
+          pending={save.isPending}
+          disabled={restart.pending || !!summary.error}
+          error={save.error}
           onCancel={() => {
-            if (!save.isPending) setChange(undefined);
+            if (!save.isPending) {
+              setChange(undefined);
+              if (save.error) void summary.refetch();
+            }
           }}
-          onOk={() => save.mutate(change)}
-        >
-          {change.undo ? <p>{t("extensions.undoKeepsTheCurrentRuntimeState")}</p> : <Review {...change} />}
-          {save.error && <Alert type="error" showIcon title={<FailureText failure={save.error} />} />}
-        </Modal>
+          onOk={reviewed => save.mutate(reviewed)}
+        />
       )}
     </section>
   );

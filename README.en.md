@@ -139,6 +139,7 @@ The linked guides below are currently in Chinese.
 | [Knowledge base deployment](docs/operations/knowledge.md) | Connecting and operating the optional WeKnora service |
 | [Architecture](docs/arch/architecture.md) | Package responsibilities, module boundaries, and runtime structure |
 | [Development guide](docs/developer/development.md) | Local development, testing, and module creation |
+| [Console design system](docs/developer/design-system/README.md) | Visual foundations, page patterns, component index, and visual acceptance |
 | [UI guidelines](docs/developer/ui-guidelines.md) | Brand, shared theme, and page components |
 
 See the [full documentation index](docs/README.md) for more.

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { satisfies } from "semver";
 import { key, label, version, definitions, checkDefinitions } from "./definitions";
 import { ContractError, safeField as field } from "./schema";
+import { historicalTheme, themeContribution, themeMetadataKeys } from "./theme";
 
 /** 宿主支持的静态协议版本，不依赖构建工具的发布版本。 */
 export const contractVersion = "2.2.0";
@@ -80,6 +81,7 @@ export const manifestSchema = z.strictObject({
       favicon: z.string().optional(),
     })
     .optional(),
+  theme: themeContribution.optional(),
   resources: z
     .array(
       z.strictObject({
@@ -136,10 +138,12 @@ export function validateGroupSet(manifests: readonly Manifest[]) {
     }
   }
 }
-/** 历史清单按声明的入口检查当前契约，实际入口文件仍由解包时核对。 */
-export function isSupportedManifest(manifest: Manifest): boolean {
+const historySchema = manifestSchema.extend({ theme: historicalTheme.optional() });
+
+/** Only history listings can skip pixel decoding. Selection, packing and activation use the full schema. */
+export function isSupportedManifest(manifest: Manifest, mode: "full" | "history" = "full"): boolean {
   try {
-    validateManifest(manifest, manifest.entry?.server, manifest.entry?.web);
+    checkManifest(mode === "history" ? historySchema : manifestSchema, manifest, manifest.entry?.server, manifest.entry?.web);
     return true;
   } catch (error) {
     if (error instanceof SdkError) return false;
@@ -149,18 +153,31 @@ export function isSupportedManifest(manifest: Manifest): boolean {
 
 /** 打包与加载应用完全相同的声明、能力与入口约束。 */
 export function validateManifest(input: unknown, server?: string, web?: string): Manifest {
-  const parsed = manifestSchema.safeParse(input);
+  return checkManifest(manifestSchema, input, server, web);
+}
+
+function checkManifest(schema: typeof manifestSchema, input: unknown, server?: string, web?: string): Manifest {
+  const parsed = schema.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
     throw new ContractError("manifest.json." + (issue.path.join(".") || "root"), "声明无效");
   }
   const m = parsed.data;
-  // 精确锁定旧契约的包仍可加载，但不能借旧版本声明启用后来新增的文件能力。
+  // 主题和 MCP 整空间只读需要 2.2，旧契约仍可使用各自已有的能力。
   if (!satisfies(contractVersion, m.host)) {
     const space = m.resources.some(r => r.storage);
     const transfers = m.operations.some(op => op.transfers);
-    if (space || !(satisfies("2.1.0", m.host) || (!transfers && satisfies("2.0.0", m.host))))
+    if (m.theme || space || !(satisfies("2.1.0", m.host) || (!transfers && satisfies("2.0.0", m.host))))
       throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE", { declared: m.host, current: contractVersion });
+  }
+  if (m.theme) {
+    // Format 2 always serializes these empty collections, even for a static extension.
+    const allowed = new Set<string>([...themeMetadataKeys, "format", "theme", "entry", "config", "operations", "pages", "slots", "resources"]);
+    if (Object.keys(input as object).some(key => !allowed.has(key)) ||
+      Object.keys(m.entry).length || server !== undefined || web !== undefined ||
+      Object.keys(m.config).length || m.operations.length || m.pages.length || m.slots.length || m.resources.length)
+      throw new ContractError("theme", "Theme contributions must be static and standalone.");
+    return m;
   }
   if (!!m.capabilities?.scheduler !== !!m.schedules) throw new ContractError("schedules", "调度能力与任务必须同时提供", "SDK_SCHEDULE_REQUIRED");
   checkDefinitions(m);

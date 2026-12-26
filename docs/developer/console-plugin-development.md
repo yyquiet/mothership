@@ -1,5 +1,7 @@
 # 开发 Mothership 控制台扩展
 
+如果开发独立明暗色板、字体、尺寸、插画、图标或工作台舷窗，直接按[主题扩展规范](theme-extension.md)复制无 SDK 依赖的静态示例。`appearance` 用于部署品牌，不与 `theme` 同包。
+
 ## 从源码到上传
 
 在主仓根目录使用与部署配套的 Bun 和锁文件。包名 `@mothership/console-sdk` 仅供工作区引用，类型、构建器与宿主共同维护，不单独发布 SDK 或 CLI。不要在构建机导入不可信的声明文件。
@@ -23,7 +25,8 @@ export default defineExtension({
 });
 ```
 
-- `key` 是安装标识对应的稳定包键，`version` 是包版本，`host` 是宿主契约 semver 范围。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
+- `key` 是安装标识对应的稳定包键，`version` 是包版本。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
+- `host` 是宿主契约的 SemVer 范围。主题包和使用 [MCP 整空间只读](#mcp-资源的只读文件)的包须包含 `2.2.0`。其他包可以匹配 `2.1.0`，包括使用 `transfers: true` 的操作。未使用上述能力的包（含旧品牌包）还可以匹配 `2.0.0`。
 - `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。宿主通过 `entry.server` 识别服务端入口，统一在独立 Worker 中执行。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
 - 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.params.location` 只返回声明区段、文件或已声明的字段路径，不含输入值。
 - `features` 按键声明名称、`requires` 与 `optional`，只允许直接引用已声明的 `models.answer`、`storage.docs`、`scheduler`、`services.audit` 等能力。不能重复或引用其他功能。入口用 `feature` 关联功能。将可选服务列为某功能的 `requires` 时，服务不可用只限制该功能。声明不是授权。
@@ -120,9 +123,9 @@ if (await storage.exists("index/v1/data.bin")) await storage.delete("index/v1/da
 - 同一安装实例的所有用户、组织和版本共用文件空间。需要按用户或组织隔离时，扩展须用宿主核验的 `actor` 判权和分区。SDK 隔离不同安装的路径，但独立 Worker 不是安全沙箱，不能用业务文件代替密钥配置。
 - 建议使用带发布者前缀的稳定 `key`（如 `acme-guide`）。相同标识和版本不能换内容。升级、回退和兼容重装沿用原文件；宿主不迁移、也不回滚文件格式。扩展自行管理兼容性，例如原文共享、索引分放 `index/v1/` 和 `index/v2/`。
 
-### 大文件传输（宿主契约 2.1）
+### 大文件传输
 
-新包建议声明 `host: "^2.1.0"`。假设 `capabilities.storage.docs` 已声明 `read`、`write`，功能 `files` 在 `requires` 中包含 `storage.docs`。管理员操作示例：
+假设 `capabilities.storage.docs` 已声明 `read`、`write`，功能 `files` 在 `requires` 中包含 `storage.docs`。管理员操作示例：
 
 ```ts
 const ticket = z.strictObject({ url: z.string(), size: z.int(), expiresAt: z.int() });
@@ -276,7 +279,7 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 
 | 契约 | 用法 |
 | --- | --- |
-| `pages`、`slots` | 页面路径为 `/extensions/$id/$pageKey`。挂载项按 `at` 指定位置，参数由宿主提供，见[挂载点与访问范围](#挂载点与访问范围) |
+| `pages`、`slots` | 页面路径为 `/extensions/$id/$pageKey`。挂载项按 `at` 指定位置，参数由宿主提供，见[挂载点与访问范围](#挂载点与访问范围)。视觉布局与语义变量遵循[品牌与视觉基础](design-system/foundations.md)和[页面模式](design-system/patterns.md)，复用 `--ms-*` 变量、宿主提供的 `ui` 组件和语义状态色，避免写死颜色或像素圆角 |
 | `register({React,ui,api,useText,config})` | 命名导出，返回按键索引的 pages 和 slots 组件。共享 Button、Input、Alert、Space、Card、Typography、Form。示例使用 React.createElement，保留宿主的明暗主题 |
 | `operations` | 每项包含 key、method、output，可选 input、access 和 requires。GET 不带输入，POST 接收业务输入，PUT 仅用于平台配置。input 和 output 使用严格 Zod 对象 |
 | `api.canCall(key)`、`api.call(key,input?,signal?)` | 分别用于入口展示和调用。宿主按声明选择方法、绑定账号和生效代次。卸载后取消请求，组件自行清理监听和定时器 |
@@ -328,3 +331,9 @@ TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/consol
 名称必填，最长 64 字符。title、loginHeading 最长 96 字符，loginCopy 最长 240 字符。preset 选 forest、ocean 或 plum，或单独指定 primary 为六位十六进制色值。logo、favicon 为 PNG data URL，各不超过 64 KiB 和 1024×1024，loginBackground 不超过 512 KiB 和 4096×4096。所有字段登录前可见。
 
 上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用并重启后 404。保留一份已验证的旧包和旧配置备份。用 `host: "^1"` 在契约 2 上打包应显示不兼容。核对接口变动后更新入口、范围和包版本，再做完整回归。主线允许破坏性升级，不承诺同时运行多代契约。
+
+## 声明式视觉主题
+
+主题由控制台扩展管理，可同时用于控制台、登录页和受管工作台。详见[主题扩展规范](theme-extension.md)和[最小示例](../../examples/console-extensions/minimal-theme/)。
+
+控制台使用宿主的中英文。扩展自己的页面、菜单和配置标题使用 `locales` 与 `useText()`。部署方可通过 `appearance.loginHeading`、`appearance.loginCopy` 设置固定登录标题和说明。主题不能改写任何词典或控制页面布局和操作。

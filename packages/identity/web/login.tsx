@@ -22,10 +22,10 @@ function ResourceOrbits() {
       <circle cx="280" cy="294" r="3" fill="var(--ms-orbit-dot)" stroke="none"/>
     </svg>
     <div className="login-orbit-core"><BrandMark/></div>
-    <span className="login-orbit-label login-orbit-model"><span>01</span> {t("common.models")}</span>
-    <span className="login-orbit-label login-orbit-skill"><span>02</span> Skill</span>
-    <span className="login-orbit-label login-orbit-mcp"><span>03</span> MCP</span>
-    <span className="login-orbit-label login-orbit-agent"><span>04</span> Agent</span>
+    <span className="login-orbit-label login-orbit-model"><span>01</span> <span className="login-orbit-text" title={t("common.models")}>{t("common.models")}</span></span>
+    <span className="login-orbit-label login-orbit-skill"><span>02</span> <span className="login-orbit-text" title={t("common.skills")}>{t("common.skills")}</span></span>
+    <span className="login-orbit-label login-orbit-mcp"><span>03</span> <span className="login-orbit-text" title={t("common.mcp")}>{t("common.mcp")}</span></span>
+    <span className="login-orbit-label login-orbit-agent"><span>04</span> <span className="login-orbit-text" title={t("common.agent")}>{t("common.agent")}</span></span>
     <span className="login-orbit-caption">{t("identity.possibilitiesCaption")}</span>
   </div>;
 }

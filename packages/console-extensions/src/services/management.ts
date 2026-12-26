@@ -3,6 +3,7 @@ import { contractVersion } from "@mothership/console-sdk";
 import type { Actor } from "@mothership/identity";
 import { z } from "zod";
 import type { RuntimeCleanup, Summary } from "../../contracts";
+import { themeRepository } from "../repositories/themes";
 import type { installations } from "../repositories/installations";
 import { ExtensionError, type Dependencies } from "../types";
 
@@ -15,6 +16,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
   health: (id: string) => Summary["items"][number]["worker"], cleanup: (id: string) => RuntimeCleanup | undefined,
   activeBindings: () => { revision: number; failures: string[]; pendingProviders(): Promise<{ revision: number; providers: Map<string, string> }> }) {
   const bootId = crypto.randomUUID();
+  const themeStats = themeRepository(deps.db);
   let pending = false,
     writers = 0;
   const models = new Set<Promise<unknown>>();
@@ -83,6 +85,12 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
   }
   return {
     summary,
+    async themeImpact(id: string) {
+      const impact = await themeStats.impact(id);
+      if (impact === undefined) throw new ExtensionError(409, "Extension state changed. Refresh and retry.", "EXTENSION_STATE_CHANGED");
+      // A bounded read returns null when usage cannot be verified, never zero.
+      return impact;
+    },
     checkImpact,
     // 返回 Response 不表示流已结束；只有交付结束或被取消才允许受控重启。
     trackStream(signal: AbortSignal) {

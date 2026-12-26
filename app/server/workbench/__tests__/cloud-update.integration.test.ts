@@ -90,6 +90,8 @@ test.skipIf(!image || !releaseDir)("real DSH updates Relay and DSH, rolls back o
   let started = false;
   try {
     await docker("run", "--detach", "--pull=never", "--name", cont, "-p", "127.0.0.1::3080",
+      // Some local Docker VMs resolve the host alias via an external DNS proxy.
+      ...(process.env.CLOUD_DSH_TEST_HOST_IP ? ["--add-host", "host.docker.internal:" + process.env.CLOUD_DSH_TEST_HOST_IP] : []),
       "--mount", "type=volume,destination=/data",
       "-e", "MOTHERSHIP_RELAY_KEY=" + key, "-e", "MOTHERSHIP_DSH_INSTANCE_ID=" + instanceId,
       "-e", "MOTHERSHIP_DSH_RELEASE_ORIGIN=http://host.docker.internal:" + downloads.port,

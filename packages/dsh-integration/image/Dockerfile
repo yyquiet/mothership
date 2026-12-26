@@ -1,6 +1,6 @@
 FROM node:24.23.0-bookworm-slim AS appearance
 WORKDIR /build
-COPY packages/dsh-integration/contracts.ts /build/packages/dsh-integration/contracts.ts
+COPY packages/dsh-integration/contracts.ts packages/dsh-integration/visual-theme.ts /build/packages/dsh-integration/
 COPY packages/dsh-integration/language-sync.ts /build/packages/dsh-integration/language-sync.ts
 COPY packages/dsh-integration/image/api.mjs packages/dsh-integration/image/failure-view.mjs packages/dsh-integration/image/locale.mjs /build/packages/dsh-integration/image/
 COPY packages/dsh-integration/image/locales /build/packages/dsh-integration/image/locales/

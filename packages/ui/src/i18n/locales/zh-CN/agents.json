@@ -128,5 +128,12 @@
   "restoreImpact": "核对固定依赖和组织覆盖后，恢复 v{{version}} 的可用状态。",
   "withdrawImpact": "撤回 v{{version}} 将中止该版本的后续授权访问。",
   "dependencyIssue": "{{kind}}「{{name}} · v{{version}}」{{reason}}",
-  "dependencyAccess": "{{kind}}「{{name}} · v{{version}}」的授权未覆盖 Agent"
+  "dependencyAccess": "{{kind}}「{{name}} · v{{version}}」的授权未覆盖 Agent",
+  "agentName": "Agent 名称",
+  "inspectDetails": "Agent 详情",
+  "manageAccess": "管理授权",
+  "dependenciesUnverified": "依赖待核对",
+  "grantsDoNotIncludeDependencies": "成员还需获得所依赖资源的使用权限。授权 Agent 不会同时授予其依赖资源的权限。",
+  "clearFilters": "清空筛选",
+  "pageDescription": "管理 Agent 的指令、依赖与授权范围。"
 }

@@ -13,6 +13,25 @@ test("workbench tokens and shared CSS track both brand palettes", () => {
   expect(mapping.css).not.toContain(brand.name);
 });
 
+test("managed workbench uses the authored foreground even when the panel has a different color", () => {
+  const palettes = brandPalettes({ name: "Test" });
+  const light = { ...palettes.light, "on-brand": palettes.light.ink, link: palettes.light.info };
+  const mapped = nativeAppearance({ name: "Test" }, { ...palettes, light, font: "system" });
+  expect(mapped.tokens["--dsw-alias-label-on-color"].light).toBe(light["on-brand"]);
+  expect(mapped.tokens["--dsw-alias-brand-text"].light).toBe(light.link);
+});
+
+test("panorama is sized to the native column and stays outside the composer layout", () => {
+  const { css } = nativeAppearance({ name: "Test" });
+  const sceneRule = css.match(/\.ms-dsh-theme-scene\s*\{([^}]*)\}/)?.[1];
+  expect(sceneRule).toContain("position: absolute;");
+  expect(sceneRule).toContain("z-index: -1;");
+  expect(sceneRule).toContain("inline-size: 100%;");
+  expect(sceneRule).toMatch(/max-block-size:[^;]*dvh/);
+  expect(sceneRule).toContain("pointer-events: none;");
+  expect(css).toContain(".ms-dsh-theme-scene[hidden] { display: none; }");
+});
+
 const prepareManaged = (origin, credential, consoleUrl, appearance = true) =>
   prepareManagedOverlay({ origin, credential, consoleUrl, appearance });
 

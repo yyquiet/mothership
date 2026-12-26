@@ -541,6 +541,7 @@ export async function assembleBusiness(
           cloudRelease: cloudRelease && { descriptor: cloudRelease.descriptor, consoleOrigin: platformOrigin.origin },
           viewer: integration.viewer,
           appearance: extensions.appearance,
+          workbenchAppearance: extensions.workbenchAppearance,
           plugins: {
             browser: plugins.browser,
             exports: plugins.exports.browser,

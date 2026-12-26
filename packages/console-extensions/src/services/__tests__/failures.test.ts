@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { ExtensionWorker } from "../worker/supervisor";
 import { ObjectStoreError } from "@mothership/oss";
-import { maxBytes, pack, z } from "@mothership/console-sdk";
+import { contractVersion, maxBytes, pack, z } from "@mothership/console-sdk";
 import { checkErrorCodes } from "@mothership/api/contracts";
 import { wrapApiResponse } from "@mothership/api/server";
 import { createConsoleExtensions, consoleExtensionErrorCodes } from "../../index";
@@ -45,7 +45,7 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     // SDK ZIPs store uncompressed entries. Exercise manifest checks before the canonical byte comparison.
     for (const [original, replacement, code, expectedParams] of [
       ['"format":2', '"format":1', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
-      ['"^2"', '"^3"', "EXTENSION_SDK_VERSION_INCOMPATIBLE", { declared: "^3", current: "2.2.0" }],
+      ['"^2"', '"^3"', "EXTENSION_SDK_VERSION_INCOMPATIBLE", { declared: "^3", current: contractVersion }],
       ['"fixture"', '"INVALID"', "EXTENSION_CONTRACT_INVALID", { location: "manifest.json" }],
     ] as const) {
       const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", host: "^2", version: "1.0.0", contributes: { directory: true } }));

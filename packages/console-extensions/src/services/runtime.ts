@@ -9,7 +9,7 @@ import { requestIdFor } from "@mothership/api/server";
 import { featureDependencies } from "@mothership/console-sdk";
 import { blockingIssues, featureProjection, grants, publicState, type AdmissionContext } from "./features";
 import { recordDenial } from "../repositories/events";
-import type { CatalogItem, ServiceLink } from "../../contracts";
+import type { CatalogItem, ServiceLink, ThemeConfirmation } from "../../contracts";
 import { installations, type Row } from "../repositories/installations";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 import { loadError, activationFailure, loadFailure, type LoadFailure } from "../errors";
@@ -24,6 +24,7 @@ import { GenerationScope } from "./lifecycle/scope";
 import { runtimeCleanup } from "./lifecycle/cleanup";
 import { emptyPolicy, propagate, publishedPolicy, requiredFailure, resolveServices } from "./service-plan";
 import { serviceAvailability, serviceRouter } from "./service-rpc";
+import { themeService } from "./themes";
 
 type Archive = Awaited<ReturnType<typeof readArchive>>;
 type Live = Archive & {
@@ -117,6 +118,7 @@ export function createRuntime(deps: Dependencies) {
     const state = await repo.bindings.snapshot();
     const rows = await repo.all();
     const failures = new Map<string, LoadFailure>();
+    const retainedThemes = new Map<string, LoadFailure>();
     const blocked = new Set<string>();
     // Validate all selected groups before importing modules. A conflict disables both owners.
     const archives = new Map<string, Archive>();
@@ -137,8 +139,19 @@ export function createRuntime(deps: Dependencies) {
         if (row.key !== archive.manifest.key) throw loadError(422, "EXTENSION_KEY_MISMATCH");
         archives.set(row.id, archive);
       } catch (error) {
-        failures.set(row.id, error instanceof ObjectStoreError && error.code === "missing"
-          ? loadFailure("EXTENSION_ARCHIVE_MISSING") : activationFailure(error, "EXTENSION_ARCHIVE_READ_FAILED"));
+        const failure = error instanceof ObjectStoreError && error.code === "missing"
+          ? loadFailure("EXTENSION_ARCHIVE_MISSING") : activationFailure(error, "EXTENSION_ARCHIVE_READ_FAILED");
+        // Only the previously running static theme may survive a failed swap. Never scan
+        // history or revive a disabled generation, executable extension or missing archive.
+        if (row.running && await repo.canRetainTheme(row)) {
+          const prior = await readArchive(deps.objectStore, row.running).catch(() => null);
+          if (prior?.manifest.theme && prior.manifest.key === row.key) {
+            archives.set(row.id, prior);
+            retainedThemes.set(row.id, failure);
+            continue;
+          }
+        }
+        failures.set(row.id, failure);
       }
     }
     type Group = NonNullable<Archive["manifest"]["groups"]>[number];
@@ -253,7 +266,8 @@ export function createRuntime(deps: Dependencies) {
         }
         try {
           assertReady();
-          await repo.publish(rows, active, failures, blocked, {
+          // Audit the rejected target and the retained running digest in the same transaction.
+          await repo.publish(rows, active, new Map([...retainedThemes, ...failures]), blocked, {
             revision: state.revision, policy: publishedPolicy(policy, plan), assertReady,
           });
           break;
@@ -318,6 +332,46 @@ export function createRuntime(deps: Dependencies) {
   // 数据库先于内存撤销代次；重新选用同一摘要也不能使旧实例重新取得执行权。
   function executable(row: Row, item: Live) {
     return !!row.desired && row.generation === item.generation && !item.scope.signal.aborted;
+  }
+  type Snapshot = Awaited<ReturnType<typeof current>>;
+  function brandOf(entries: Snapshot) {
+    return entries.find(({ item }) => item.manifest.appearance)?.item.manifest.appearance ?? null;
+  }
+  function activeThemes(entries: Snapshot) {
+    return entries.flatMap(({ row, item }) => {
+      const { manifest } = item;
+      const theme = manifest.theme;
+      if (!theme || row.uninstalled || !executable(row, item)) return [];
+      return [{ key: manifest.key, name: manifest.name, digest: item.digest, theme }];
+    });
+  }
+  function hasLiveTheme(target?: "login" | "workbench") {
+    return !deps.safe && Array.from(live.values()).some(item => {
+      const theme = item.manifest.theme;
+      return theme && !item.scope.signal.aborted && (!target || theme.targets?.[target] === true);
+    });
+  }
+  const themes = themeService(deps.db, {
+    hasLive: hasLiveTheme,
+    async active(db) { return hasLiveTheme() ? activeThemes(await current(db)) : []; },
+  }, deps.identity.activePlatformPermission);
+  // Both legacy and modern workbenches can request just the brand. An HTTP
+  // deadline alone does not release a connection waiting on the installation table.
+  async function appearance() {
+    if (!Array.from(live.values()).some(item => item.manifest.appearance)) return null;
+    return themes.brand(async tx => brandOf(await current(tx)));
+  }
+  // Preserve the deployment brand if a later policy or preference read times out.
+  // Never share installation rows or a resolved selection across requests.
+  async function workbenchAppearance(userId: string) {
+    if (!hasLiveTheme("workbench")) return { brand: await appearance(), theme: null };
+    let brand: ReturnType<typeof brandOf> = null;
+    const theme = await themes.workbench(userId, async db => {
+      const entries = await current(db);
+      brand = brandOf(entries);
+      return activeThemes(entries);
+    });
+    return { brand, theme };
   }
   async function find(id: string) {
     const match = (await current()).find((v) => v.row.id === id);
@@ -431,6 +485,7 @@ export function createRuntime(deps: Dependencies) {
   function select(...args: Parameters<typeof repo.select>) {
     return writeBinding(async () => {
       const { id, revision, retained } = await repo.select(...args);
+      if (args[1] === null) themes.invalidateLogin();
       // 只在事务提交后收缩运行授权。已从目标版本移除的依赖没有对应项，旧代理也必须失效。
       if (retained && router) for (const link of plan.links) {
         if (!link.background.length) continue;
@@ -633,6 +688,7 @@ export function createRuntime(deps: Dependencies) {
     start,
     manage,
     repo,
+    themes,
     select,
     serviceBindings,
     configureBinding,
@@ -651,7 +707,7 @@ export function createRuntime(deps: Dependencies) {
     },
     hasOrganizationEntries: () => hasOrganizationEntries,
     close,
-    disable(row: Row, revision: number, actorId: string, configRevision?: number) {
+    disable(row: Row, revision: number, actorId: string, configRevision?: number, confirmedTheme?: ThemeConfirmation) {
       const item = live.get(row.id);
       const commit = async () => {
         // 重启前仍按已发布的图保护正在运行的消费者，不能先改期望绑定再绕过停用检查。
@@ -660,7 +716,7 @@ export function createRuntime(deps: Dependencies) {
         if (item && !item.scope.signal.aborted && consumers.length)
           throw loadError(409, "EXTENSION_SERVICE_REQUIRED", { services: consumers.map(link => link.key).join(", ") });
         try {
-          const result = await select(row.key, null, revision, actorId, undefined, configRevision);
+          const result = await select(row.key, null, revision, actorId, undefined, configRevision, confirmedTheme);
           if (item && !item.scope.signal.aborted) cleanup.start(row.id, result.revision, { retries: 0 }, item.scope);
           return result;
         } catch (error) {
@@ -686,9 +742,8 @@ export function createRuntime(deps: Dependencies) {
     async hasDirectory() {
       return (await current()).some(({ row, item }) => item.manifest.directory && executable(row, item) && featuresFor(item)());
     },
-    async appearance() {
-      return (await current()).find((v) => v.item.manifest.appearance)?.item.manifest.appearance ?? null;
-    },
+    workbenchAppearance,
+    appearance,
     async summary(actor: ExtensionActor) {
       const summary = await manage.summary(actor);
       await preview(summary.items, async (row, evaluate) => {

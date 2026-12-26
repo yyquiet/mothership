@@ -43,6 +43,37 @@ export type Instance = {
 
 export const operationLabels = { get start() { return translate("sandboxes.startingUp"); }, get stop() { return translate("common.stopping"); }, get restart() { return translate("common.restarting"); }, get retain() { return translate("sandboxes.stoppingAndRetaining"); }, get delete() { return translate("sandboxes.removingAndCleaningData"); } };
 export const stateLabels: Record<string, string> = { get assigned() { return translate("sandboxes.assigned"); }, get starting() { return translate("sandboxes.starting"); }, get ready() { return translate("common.running"); }, get stopping() { return translate("common.stopping2"); }, get stopped() { return translate("sandboxes.stopped"); }, get failed() { return translate("common.failed"); }, get expired() { return translate("common.expired"); } };
+export const workspaceStatusFilters = [
+  "all", "assigned", "ready", "stopped", "starting", "stopping", "failed", "retained", "pending", "expired",
+] as const;
+export type WorkspaceStatusFilter = typeof workspaceStatusFilters[number];
+/** Lifecycle progress takes precedence over stale observed state, while allowing pending/transition overlap. */
+export function matchesWorkspaceStatus(w: Workspace, filter: WorkspaceStatusFilter): boolean {
+  switch (filter) {
+    case "all": return true;
+    case "pending": return !!w.operation || (!w.retained && !expired(w) && (w.state === "starting" || w.state === "stopping"));
+    case "starting": return w.operation === "start" || (!w.operation && !w.retained && !expired(w) && w.state === "starting");
+    case "stopping": return w.operation === "stop" || w.operation === "retain" || (!w.operation && !w.retained && !expired(w) && w.state === "stopping");
+    case "retained": return !w.operation && w.retained;
+    case "expired": return !w.operation && !w.retained && expired(w);
+    case "assigned":
+    case "ready":
+    case "stopped":
+    case "failed":
+      return !w.operation && !w.retained && !expired(w) && w.state === filter;
+  }
+}
+
+/** Shared semantic tone aligned with workspaceStatus() precedence. */
+export function workspaceStatusTone(w: Workspace): "error" | "info" | "warning" | "success" | "neutral" {
+  if (w.error || (!w.operation && !w.retained && !expired(w) && w.state === "failed")) return "error";
+  if (matchesWorkspaceStatus(w, "pending")) return "info";
+  if (w.retained) return "neutral";
+  if (expired(w)) return "warning";
+  if (w.state === "ready") return "success";
+  return "neutral";
+}
+
 /** Prefer the committed operation over the last observed runtime state. */
 export function workspaceStatus(w: Workspace) {
   if (w.operation) return operationLabels[w.operation] + (w.error ? translate("sandboxes.retryPending") : "");

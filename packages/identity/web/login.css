@@ -21,7 +21,7 @@
   justify-content: space-between;
   min-width: 0;
   padding: 38px clamp(28px, 4.2vw, 72px) 28px;
-  border-radius: 18px;
+  border-radius: var(--ms-card-radius);
   background-color: var(--ms-forest);
   background-image: radial-gradient(color-mix(in srgb, var(--ms-surface) 4%, transparent) .75px, transparent .75px);
   background-size: 12px 12px;
@@ -40,38 +40,39 @@
 
 .login-orbits { position: relative; width: calc(100% + 32px); max-width: 620px; aspect-ratio: 560 / 310; margin: 28px -16px 40px; }
 .login-orbit-lines { width: 100%; height: 100%; stroke: var(--ms-orbit-line); stroke-opacity: .28; stroke-width: 1; }
-.login-orbit-core { position: absolute; inset: 50% auto auto 50%; display: grid; place-items: center; width: 75px; height: 75px; transform: translate(-50%, -50%); border: 1px solid var(--ms-accent); border-radius: 22px; background: var(--ms-accent); color: var(--ms-on-accent); box-shadow: 0 0 0 13px color-mix(in srgb, var(--ms-accent) 3%, transparent), 0 0 0 27px color-mix(in srgb, var(--ms-accent) 2%, transparent); }
+.login-orbit-core { position: absolute; inset: 50% auto auto 50%; display: grid; place-items: center; width: 75px; height: 75px; transform: translate(-50%, -50%); border: 1px solid var(--ms-accent); border-radius: 29%; background: var(--ms-accent); color: var(--ms-on-accent); box-shadow: 0 0 0 13px color-mix(in srgb, var(--ms-accent) 3%, transparent), 0 0 0 27px color-mix(in srgb, var(--ms-accent) 2%, transparent); }
 .login-orbit-core :is(svg, img) { width: 45px; }
-.login-orbit-label { position: absolute; display: flex; align-items: center; gap: 9px; min-width: 94px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--ms-orbit-line) 40%, transparent); border-radius: 7px; background: var(--ms-forest-raised); color: var(--ms-on-forest); font-size: 13px; box-shadow: 0 5px 20px color-mix(in srgb, var(--ms-forest) 13%, transparent); }
-.login-orbit-label > span { color: var(--ms-muted-on-forest); font-size: 9px; font-family: monospace; }
+.login-orbit-label { position: absolute; display: flex; align-items: center; gap: 9px; min-width: 94px; max-width: 36%; box-sizing: border-box; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--ms-orbit-line) 40%, transparent); border-radius: var(--ms-control-radius); background: var(--ms-forest-raised); color: var(--ms-on-forest); font-size: 13px; box-shadow: 0 5px 20px color-mix(in srgb, var(--ms-forest) 13%, transparent); }
+.login-orbit-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.login-orbit-label > span:first-child { color: var(--ms-muted-on-forest); font-size: 9px; font-family: var(--ms-font-mono); }
 .login-orbit-model { top: 15%; left: 11%; transform: rotate(-6deg); }
 .login-orbit-skill { top: 15%; right: 8%; transform: rotate(5deg); }
 .login-orbit-mcp { bottom: 15%; left: 10%; transform: rotate(5deg); }
 .login-orbit-agent { bottom: 15%; right: 8%; transform: rotate(-6deg); }
 .login-orbit-caption { position: absolute; left: 0; bottom: -16px; width: 100%; text-align: center; font-size: 8px; letter-spacing: 2px; color: var(--ms-muted-on-forest); }
 .login-story-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding-top: 20px; border-top: 1px solid color-mix(in srgb, var(--ms-muted-on-forest) 15%, transparent); color: var(--ms-muted-on-forest); font-size: 11px; }
-.login-footer-coordinate { font-family: monospace; font-size: 9px; letter-spacing: .8px; }
+.login-footer-coordinate { font-family: var(--ms-font-mono); font-size: 9px; letter-spacing: .8px; }
 
 .login-panel { position: relative; display: flex; flex-direction: column; justify-content: center; align-items: center; min-width: 0; padding: 80px 40px 100px; }
 .login-form-wrap { width: 100%; max-width: 366px; }
-.login-section-label { display: inline-block; margin-bottom: 18px; color: var(--ms-muted); font-family: monospace; font-size: 10px; letter-spacing: 1.8px; }
+.login-section-label { display: inline-block; margin-bottom: 18px; color: var(--ms-muted); font-family: var(--ms-font-mono); font-size: 10px; letter-spacing: 1.8px; }
 .login-panel h2 { font-size: 32px; line-height: 1.4; font-weight: 600; letter-spacing: -.8px; }
 .login-description { margin-top: 12px !important; color: var(--ms-muted); font-size: 14px; line-height: 1.8; }
 .login-panel .ant-form { margin-top: 38px; }
 .login-panel .ant-form-item { margin-bottom: 24px; }
 .login-panel .ant-form-item-label { padding-bottom: 9px; }
 .login-panel .ant-form-item-label > label { height: auto; font-size: 13px; font-weight: 500; }
-.login-panel .ant-input, .login-panel .ant-input-affix-wrapper { min-height: 49px; border-color: var(--ms-border); background: var(--ms-surface); font-size: 14px; }
+.login-panel .ant-input, .login-panel .ant-input-affix-wrapper { min-height: calc(var(--ms-control-height) + 11px); border-color: var(--ms-border); background: var(--ms-surface); font-size: 14px; }
 .login-panel .ant-input-affix-wrapper .ant-input { min-height: 0; }
 .login-panel .ant-input::placeholder { color: var(--ms-placeholder); }
 .login-panel .ant-input-password-icon { padding: 3px; }
 .login-panel .ant-input:focus, .login-panel .ant-input-affix-wrapper-focused { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ms-brand) 7%, transparent); }
-.login-panel .login-submit { height: 49px; margin-top: 5px; padding: 0 19px; border-radius: 9px; background: var(--ms-brand); font-size: 14px; font-weight: 500; box-shadow: 0 3px 5px color-mix(in srgb, var(--ms-forest) 6%, transparent); }
+.login-panel .login-submit { height: calc(var(--ms-control-height) + 11px); margin-top: 5px; padding: 0 19px; border-radius: var(--ms-control-radius); background: var(--ms-brand); font-size: 14px; font-weight: 500; box-shadow: 0 3px 5px color-mix(in srgb, var(--ms-forest) 6%, transparent); }
 .login-submit svg { width: 19px; height: 19px; margin-left: auto; }
 .login-submit > span:first-child { margin-right: auto; }
 .login-panel .login-error { margin-bottom: 20px; }
 .login-invitation { display: flex; align-items: center; gap: 13px; margin-top: 30px; padding-top: 26px; border-top: 1px solid var(--ms-divider); }
-.login-invitation-icon { display: grid; place-items: center; flex: 0 0 38px; height: 38px; border: 1px solid var(--ms-divider); border-radius: 10px; background: var(--ms-subtle); color: var(--ms-muted); }
+.login-invitation-icon { display: grid; place-items: center; flex: 0 0 38px; height: 38px; border: 1px solid var(--ms-divider); border-radius: var(--ms-control-radius); background: var(--ms-subtle); color: var(--ms-muted); }
 .login-invitation-icon svg { width: 21px; stroke: currentColor; stroke-width: 1.4; }
 .login-invitation p { margin-bottom: 5px; font-size: 12px; font-weight: 500; }
 .login-invitation div > span { color: var(--ms-muted); font-size: 12px; line-height: 1.8; }
@@ -92,7 +93,7 @@
   .login-story-description { margin-top: 14px !important; font-size: 13px; line-height: 1.8; }
   .login-orbits { width: 100%; max-width: 380px; margin: 12px auto 26px; }
   .login-orbit-label { min-width: 80px; padding: 8px 10px; font-size: 12px; }
-  .login-orbit-core { width: 62px; height: 62px; border-radius: 18px; }
+  .login-orbit-core { width: 62px; height: 62px; }
   .login-orbit-core :is(svg, img) { width: 38px; }
   .login-panel { padding-top: 44px; padding-bottom: 68px; }
   .login-panel .ant-form { margin-top: 30px; }
@@ -103,14 +104,14 @@
   .login-story h1 { font-size: 30px; }
   .login-panel { padding-right: 30px; padding-left: 30px; }
   .login-orbit-label { min-width: 78px; padding: 8px 10px; font-size: 12px; }
-  .login-orbit-core { width: 60px; height: 60px; border-radius: 17px; }
+  .login-orbit-core { width: 60px; height: 60px; }
   .login-orbit-core :is(svg, img) { width: 37px; }
   .login-footer-coordinate { display: none; }
 }
 
 @media (max-width: 760px) {
   .login-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; padding: 12px; }
-  .login-story { padding: 24px 26px 28px; border-radius: 14px; }
+  .login-story { padding: 24px 26px 28px; }
   .login-brand .ms-brand { font-size: 22px; }
   .login-brand .ms-brand-mark { width: 29px; }
   .login-story-content { margin-top: 27px; }

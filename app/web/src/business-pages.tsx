@@ -6,12 +6,12 @@ import { SkillsPage } from "@mothership/skills/web";
 import { PluginsPage } from "@mothership/plugins/web";
 import { ExtensionModelSummary, ExtensionQuotas, ModelsPage, MyModelUsagePage } from "@mothership/models/web";
 import { KnowledgePage } from "@mothership/knowledge/web";
-import { Alert, Button, Empty, Space } from "antd";
+import { Alert, Button, Empty } from "antd";
 import { EnterpriseDirectories, MembersPage, UserManagementPage, type Organization } from "@mothership/identity/web";
 import { RuntimePage, SandboxesPage } from "@mothership/sandboxes/web";
 import { ConsoleExtensionsPage, ExtensionView, extensionSlots, type useCatalog } from "@mothership/console-extensions/web";
 import { ExtensionResourcesPage } from "@mothership/extension-resources/web";
-import type { BrowserApi } from "@mothership/ui";
+import { PageHeader, type BrowserApi } from "@mothership/ui";
 import type { AccountActor } from "./account-identity";
 import { Workbench } from "./workbench";
 import { basePage, type BasePage, type ConsoleAccess, type Page } from "./console-navigation";
@@ -69,10 +69,10 @@ export const businessPages = {
 
 /** These entries only mount after the selected organization has been resolved. */
 export const memberPages = {
-  "/": ({ api, org }) => <SandboxesPage key={org.id} memberId={org.memberId} api={api} organizationId={org.id} />,
+  "/": ({ api, org }) => <SandboxesPage key={org.id} organizationName={org.name} memberId={org.memberId} api={api} organizationId={org.id} />,
   "/members": ({ api, org, workspaces }) => <MembersPage key={org.id} api={api} organization={org} workspaces={workspaces} />,
   "/workbench": ({ api, org, reconnect, enterAfterStart }) => (
-    <Workbench key={org.id} api={api} organizationId={org.id} reconnect={reconnect} enterAfterStart={enterAfterStart} />
+    <Workbench key={org.id} api={api} organizationId={org.id} organizationName={org.name} reconnect={reconnect} enterAfterStart={enterAfterStart} />
   ),
 } satisfies Record<"/" | "/members" | "/workbench", (props: MemberProps) => React.ReactNode>;
 
@@ -82,14 +82,16 @@ function extensionPage({ api, path, catalog, dynamic, onPage }: PlatformProps) {
   if (path === base) {
     const choices = [...dynamic].filter(([url]) => basePage(url) === base);
     const types = choices.flatMap(([, entry]) => entry.resource ? [entry.resource] : []);
-    return <Space orientation="vertical" className="extension-choices ms-full-width">
+    return <div className="extension-choices ms-page">
       {base === "/extension-resources" ? <ExtensionResourcesPage api={api} types={types}
-        onSelectType={type => onPage(`/extension-resources/${type}`)}/> : choices.length ? <>
-        <strong>{translate("console.selectAnEnterprisePage")}</strong>
-        {choices.map(([url, entry]) => <Button key={url} onClick={() => onPage(url)}>{entry.label} · {entry.key}</Button>)}
-      </> : <Empty description={translate("console.noPagesAvailable")}/>}
-      <Button onClick={() => onPage("/workbench")}>{translate("console.backToWorkspace")}</Button>
-    </Space>;
+        onSelectType={type => onPage(`/extension-resources/${type}`)}/> : <>
+        <PageHeader title={translate("console.selectAnEnterprisePage")} description={translate("console.providedByAnEnterpriseExtension")}/>
+        {choices.length ? <div className="ms-extension-options">
+          {choices.map(([url, entry]) => <Button key={url} onClick={() => onPage(url)}>{entry.label} · {entry.key}</Button>)}
+        </div> : <Empty description={translate("console.noPagesAvailable")}/>}
+      </>}
+      <div><Button onClick={() => onPage("/workbench")}>{translate("console.backToWorkspace")}</Button></div>
+    </div>;
   }
   const entry = dynamic.get(path);
   if (entry?.view) return <ExtensionView api={api} path={entry.view} resourceType={entry.resource?.type} {...catalog}/>;

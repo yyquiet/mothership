@@ -6,8 +6,9 @@ import { installation, artifact, extensionEvent, scopedConfig } from "../../db/s
 import { configuration, type Owner } from "../configuration";
 import { fileIndex } from "./files";
 import { selectionLock, serviceBindings } from "./service-bindings";
+import { requireThemeManager, revokeTheme, withThemeStorage } from "./themes";
 import type { ServiceNode } from "../services/service-plan";
-import { declaresModels, type BindingPolicy, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
+import { declaresModels, type BindingPolicy, type Candidate, type Installation, type RuntimeCleanup, type ThemeConfirmation } from "../../contracts";
 import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
 import { changesStorage, validateRetainedResources, validateSelection } from "../services/selection";
@@ -25,7 +26,8 @@ export async function modelInstallations(db: DB, ids?: string[]) {
   const query = db.select({ id: installation.id, key: installation.key, desired: installation.desired, installationRevision: installation.revision,
     running: installation.running, generation: installation.generation, uninstalled: installation.uninstalled,
     digest: artifact.digest, available: artifact.available, manifest: artifact.manifest })
-    .from(installation).leftJoin(artifact, eq(artifact.key, installation.key))
+    // Static themes cannot declare models. Keep legacy model manifests for historical grant revocation.
+    .from(installation).leftJoin(artifact, and(eq(artifact.key, installation.key), sql`not (${artifact.manifest} ? 'theme')`))
     .where(ids ? inArray(installation.id, ids) : undefined)
     .orderBy(installation.id);
   const rows = await (ids ? query.for("share", { of: installation }) : query);
@@ -76,7 +78,7 @@ export async function modelInstallations(db: DB, ids?: string[]) {
 }
 
 /** Serialize intent changes with activation without holding locks while importing code. */
-export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "objectStore" | "safe" | "protocols" | "models">, builtins: ServiceNode[] = []) {
+export function installations(db: DB, deps?: Pick<Dependencies, "identity" | "secret" | "objectStore" | "safe" | "protocols" | "models">, builtins: ServiceNode[] = []) {
   const bindings = serviceBindings(db, builtins);
   const all = () => db.select().from(installation).orderBy(installation.key);
   const store = deps?.objectStore ?? null;
@@ -110,6 +112,21 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     }
   }
 
+  // Validation of the selected archive still uses its complete immutable manifest.
+  // The history and conflict checks only need metadata from the other versions.
+  const summaryManifest = sql<Candidate["manifest"]>`${artifact.manifest} #- '{theme,assets}' #- '{theme,copy}'
+    #- '{appearance,logo}' #- '{appearance,favicon}' #- '{appearance,loginBackground}'`;
+  function historyFor(tx: DB, key: string) {
+    return tx.select({ id: artifact.id, digest: artifact.digest, available: artifact.available,
+      serviceSignatures: artifact.serviceSignatures, manifest: summaryManifest }).from(artifact).where(eq(artifact.key, key));
+  }
+
+  async function hasThemeHistory(tx: DB, key: string) {
+    const [theme] = await tx.select({ id: artifact.id }).from(artifact)
+      .where(and(eq(artifact.key, key), sql`${artifact.manifest} ? 'theme'`)).limit(1);
+    return !!theme;
+  }
+
   /** Previews and locked confirmations apply the same rules to the prospective selection. */
   async function check(tx: DB, row: Row | undefined, candidate: Candidate, history: Candidate[]) {
     if (row?.cleanupDigests.length) throw pending();
@@ -127,7 +144,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       await checkConfigurations(tx, deps.secret, row, candidate);
     }
     const selected = await tx
-      .select({ manifest: artifact.manifest })
+      .select({ manifest: summaryManifest })
       .from(installation)
       .innerJoin(artifact, eq(artifact.digest, installation.desired))
       .where(ne(installation.key, candidate.manifest.key))
@@ -224,7 +241,11 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     async list(): Promise<Installation[]> {
       const [rows, history, policies] = await Promise.all([
         all(),
-        db.select().from(artifact).orderBy(artifact.key, artifact.version, artifact.digest),
+        // Stripping obsolete copy must not make an incompatible historical package selectable.
+        db.select({ key: artifact.key, digest: artifact.digest,
+          available: sql<boolean>`${artifact.available} and (${artifact.manifest} #> '{theme,copy}') is null`,
+          manifest: summaryManifest,
+        }).from(artifact).orderBy(artifact.key, artifact.version, artifact.digest),
         directoryRepository(db).boundResources(),
       ]);
       return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, runtimeCleanup, desired, running, generation, failure }) => ({
@@ -241,14 +262,31 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         failure: publicLoadFailure(failure),
         bindings: policies.filter((p) => p.policy?.sourceId === id).length,
         history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({
-          manifest, digest, available: available && isSupportedManifest(manifest),
+          manifest, digest, available: available && isSupportedManifest(manifest, "history"),
         })),
       }));
+    },
+    async canRetainTheme(row: Row) {
+      if (!row.desired || !row.running || !row.generation || row.desired === row.running || row.uninstalled) return false;
+      const versions = await db.select({ digest: artifact.digest }).from(artifact)
+        .where(and(eq(artifact.key, row.key), inArray(artifact.digest, [row.running, row.desired]),
+          eq(artifact.available, true), sql`${artifact.manifest} ? 'theme'`));
+      return versions.length === 2;
+    },
+    async themePreview(id: string, digest: string) {
+      const [version] = await db.select({ manifest: artifact.manifest }).from(installation)
+        .innerJoin(artifact, eq(installation.key, artifact.key))
+        .where(and(eq(installation.id, id), eq(artifact.digest, digest), eq(artifact.available, true),
+          eq(installation.uninstalled, false))).limit(1);
+      if (!version?.manifest.theme) throw changed();
+      if (!isSupportedManifest(version.manifest))
+        throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
+      return version.manifest.theme;
     },
     async preview(candidate: Candidate) {
       const key = candidate.manifest.key;
       const [row] = await db.select().from(installation).where(eq(installation.key, key));
-      const history = await db.select().from(artifact).where(eq(artifact.key, key));
+      const history = await historyFor(db, key);
       await check(db, row, candidate, history);
       await bindings.selection(db, { id: row?.id ?? crypto.randomUUID(), key,
         services: candidate.manifest.services, signatures: candidate.contracts?.services ?? {} }, true);
@@ -261,12 +299,23 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       actorId: string,
       candidate?: Candidate & { bytes: Uint8Array },
       configRevision?: number,
+      confirmedTheme?: ThemeConfirmation,
     ) {
       if (candidate && (!digest || candidate.digest !== digest || candidate.manifest.key !== key))
         throw new ExtensionError(422, "确认摘要不匹配", "EXTENSION_CONFIRMATION_MISMATCH");
+      // Artifacts are immutable by (key, digest). Validate historical manifests before taking selectionLock
+      // so full PNG inflation never blocks concurrent member theme updates, while preserving all lock-time error precedence.
+      let prefetchedHistory: Candidate & { supported: boolean } | undefined;
+      if (!candidate && digest) {
+        const [prefetched] = await db.select({ digest: artifact.digest, available: artifact.available, manifest: artifact.manifest })
+          .from(artifact).where(and(eq(artifact.key, key), eq(artifact.digest, digest))).limit(1);
+        if (prefetched?.available) {
+          prefetchedHistory = { digest: prefetched.digest, manifest: prefetched.manifest, supported: isSupportedManifest(prefetched.manifest) };
+        }
+      }
       let upload: string | undefined;
       try {
-        return await db.transaction(async (tx) => {
+        const change = async (tx: DB) => {
           await tx.execute(selectionLock);
           if (candidate) await tx.insert(installation).values({ key }).onConflictDoNothing();
           // A preview taken during cleanup must not silently become valid when deletion releases its lock.
@@ -281,6 +330,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           if (row.runtimeCleanup && (digest || row.desired)) throw cleaning();
           if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任", "EXTENSION_UNINSTALLED");
           if (configRevision !== undefined && row.configRevision !== configRevision) throw changed();
+          // A same-digest upload can repair a missing archive without changing the revision.
+          if (candidate?.manifest.theme) await requireThemeManager(tx, actorId, deps?.identity.activePlatformPermission);
           if (row.desired === digest) {
             if (candidate && row.revision === revision) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
             return { id: row.id, revision: row.revision, retained: undefined };
@@ -289,13 +340,17 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           let features: string[] = [];
           let retained: Map<string, string[]> | undefined;
           if (digest) {
-            const history = await tx.select().from(artifact).where(eq(artifact.key, key));
+            const history = await historyFor(tx, key);
             const existing = history.find((item) => item.digest === digest);
-            const target = candidate ?? (existing?.available ? existing : undefined);
+            const target = candidate ?? (existing?.available ? prefetchedHistory : undefined);
             if (!target) throw changed();
             // 历史选择直接使用数据库清单，不经过上传时的 ZIP 预检。
-            if (!candidate && !isSupportedManifest(target.manifest))
-              throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
+            if (!candidate) {
+              if (prefetchedHistory?.digest !== target.digest) throw changed();
+              if (!prefetchedHistory.supported)
+                throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
+            }
+            if (!candidate && target.manifest.theme) await requireThemeManager(tx, actorId, deps?.identity.activePlatformPermission);
             await check(tx, row, target, history);
             features = Object.keys(target.manifest.features ?? {});
             const serviceSignatures = candidate?.contracts?.services ?? existing?.serviceSignatures ?? {};
@@ -308,7 +363,14 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
               else await tx.insert(artifact).values({ key, version: manifest.version, digest, manifest, serviceSignatures });
               upload = digest;
             }
-          } else retained = await bindings.selection(tx, row.id);
+          } else {
+            retained = await bindings.selection(tx, row.id);
+            // A disabled or failed theme may have no live generation in safe mode.
+            if (await hasThemeHistory(tx, key)) {
+              await requireThemeManager(tx, actorId, deps?.identity.activePlatformPermission);
+              await revokeTheme(tx, key, actorId, confirmedTheme);
+            }
+          }
           await tx
             .update(installation)
             .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false,
@@ -321,6 +383,13 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           } else await audit(tx, row.id, "disable", null, actorId);
           if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
           return { id: row.id, revision: revision + 1, retained };
+        };
+        return await db.transaction(async tx => {
+          // Bound the whole disable, including advisory and row locks, even for old clients
+          // omitting the policy revision. Recheck under the lock before revoking anything.
+          if (digest === null && (confirmedTheme !== undefined || await hasThemeHistory(tx, key)))
+            return withThemeStorage(tx, () => change(tx));
+          return change(tx);
         });
       } catch (error) {
         if (!upload) throw error;

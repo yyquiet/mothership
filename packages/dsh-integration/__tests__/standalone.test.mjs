@@ -116,3 +116,35 @@ test("same-size brand and manifest changes invalidate Docker's file sync cache r
     }
   } finally { await rm(temp, { recursive: true, force: true }); }
 });
+
+test("exported appearance boots from the local brand snapshot without the managed workbench", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "standalone-brand-"));
+  const output = join(temp, "export.tar.gz");
+  try {
+    const brand = { name: "Local brand", preset: "ocean", loginCopy: "Only for managed login" };
+    await buildStandaloneArchive({ ...input, output, brand });
+    const files = await new Bun.Archive(await readFile(output)).files();
+    const file = suffix => [...files].find(([path]) => path.endsWith("/" + suffix))[1];
+    const snapshot = JSON.parse(await file("config/brand.json").text());
+    expect(snapshot).toEqual({ name: brand.name, preset: brand.preset });
+    const manifest = JSON.parse(await file("manifest.json").text());
+    expect(manifest.plugins.map(plugin => plugin.name)).toEqual(["@mothership/dsh-appearance", "z", "a"]);
+    const appearance = await new Bun.Archive(await file("plugins/mothership-appearance.tgz").arrayBuffer()).files();
+    const client = await appearance.get("package/client.js").text();
+    expect(client).not.toContain("/api/v1/workbench/");
+    expect(client).not.toContain("mothership.orbital");
+    expect(client).not.toContain("identity.welcomeBack");
+    // Execute the locally built Host with only the native injection hook, no platform services.
+    const host = join(temp, "host.mjs");
+    await writeFile(host, await appearance.get("package/host.mjs").text());
+    const injected = [];
+    (await import(host)).apply({ on(event, listener) {
+      expect(event).toBe("webserver/index-inject");
+      listener(injected);
+    } }, { brand: snapshot });
+    expect(injected.find(item => item.kind === "global")).toEqual({
+      kind: "global", name: "__MOTHERSHIP_APPEARANCE__", value: { brand: snapshot },
+    });
+    expect(injected.find(item => item.kind === "style").text).toContain("--ms-brand");
+  } finally { await rm(temp, { recursive: true, force: true }); }
+});

@@ -51,13 +51,19 @@ export const entries = {
     actions: ["knowledge.read"],
   },
   "/skills": {
-    label: "Skill",
+    get label() { return translate("common.skills"); },
     icon: "ReadOutlined",
     group: "resources", order: 30,
     get description() { return translate("console.turnTeamKnowledgeIntoReusableSkills"); },
     actions: ["skill.read"],
   },
-  "/mcp": { label: "MCP", icon: "LinkOutlined", group: "resources", order: 40, get description() { return translate("console.connectEnterpriseToolsAndServices"); }, actions: ["mcp.read"] },
+  "/mcp": {
+    get label() { return translate("common.mcp"); },
+    icon: "LinkOutlined",
+    group: "resources", order: 40,
+    get description() { return translate("console.connectEnterpriseToolsAndServices"); },
+    actions: ["mcp.read"],
+  },
   "/agents": {
     get label() { return translate("common.customAgents"); },
     icon: "RobotOutlined",

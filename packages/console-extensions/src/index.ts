@@ -10,5 +10,6 @@ export { recordModelChange } from "./repositories/events";
 export function createConsoleExtensions(deps: Dependencies) {
   const runtime = createRuntime(deps);
   const { start, close, appearance, registry } = runtime;
-  return { clients: runtime.clients, schedules: runtime.schedules, plugin: extensionRoutes(deps, runtime), start, close, appearance, registry };
+  return { clients: runtime.clients, schedules: runtime.schedules, plugin: extensionRoutes(deps, runtime), start, close, appearance, registry,
+    workbenchAppearance: runtime.workbenchAppearance };
 }

@@ -1,5 +1,4 @@
 .agent-search { width: min(100%, 320px); }
-.agent-name-link { padding-inline: 0; height: auto; text-align: start; white-space: normal; }
 
 .agent-overview-grid, .agent-editor-fields {
   display: grid;
@@ -34,7 +33,7 @@
   margin-inline: 0;
   padding: 10px 12px;
   border: 1px solid var(--ms-divider);
-  border-radius: 9px;
+  border-radius: var(--ms-selection-radius);
   background: var(--ms-surface);
 }
 .agent-choice:has(input:checked) { background: var(--ms-paper); }

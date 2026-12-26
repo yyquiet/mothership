@@ -936,5 +936,10 @@
   "exportLegacySelection": "这条记录没有保存插件列表，请重新选择插件。",
   "exportMissingPlugins": "以下插件已移除或不可用，未恢复选择。",
   "exportUncertain": "暂时无法确认导出是否已开始。请刷新最近导出查看状态，或重试本次确认。",
-  "exportUnknownFailure": "无法完成导出，请检查工作台连接后重试。"
+  "exportUnknownFailure": "无法完成导出，请检查工作台连接后重试。",
+  "skills": "Skill",
+  "mcp": "MCP",
+  "agents": "Agent",
+  "skill": "Skill",
+  "agent": "Agent"
 }

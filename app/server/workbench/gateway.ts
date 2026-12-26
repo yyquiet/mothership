@@ -1,5 +1,5 @@
 import { wrapApiResponse } from "@mothership/api/server";
-import { parseBrand, type Brand } from "@mothership/ui/brand";
+import type { Brand } from "@mothership/ui/brand";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import type { ServerWebSocket } from "bun";
@@ -17,12 +17,19 @@ import { serveLocalRuntime } from "./local-update";
 import type { LocalBinding, LocalRuntimeRelease, createWorkbenchesModule } from "@mothership/workbenches";
 import { createLocalTransport, RelayError, sameLocalBinding, type DeviceSocketState, type LocalDeviceTransportOptions } from "./local-transport";
 import { dshWorkbenchAppearancePath, dshWorkbenchUpdatePath, type DshReleaseDescriptor } from "@mothership/dsh-integration/contracts";
+import { serveWorkbenchAppearance, type WorkbenchAppearanceReader } from "./appearance";
 import { dshUpdateError, readDshUpdateRequest, restartUnknown, serveDshUpdate } from "./cloud-update";
 
 type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor"> & Partial<Pick<ReturnType<typeof createIdentityModule>, "actorSession" | "lockWorkbenchMemberSession">>;
 type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "ownedTarget" | "adminTarget"> &
   Partial<Pick<ReturnType<typeof createSandboxesModule>["service"], "lockWorkbenchTarget" | "ownedConnection">>;
 type Target = NonNullable<Awaited<ReturnType<Workspaces["ownedTarget"]>>>;
+// Old workspace adapters cannot distinguish unavailable targets from expired ownership.
+function ownedConnection(workspaces: Workspaces, actor: Actor, organizationId: string, workspaceId: string) {
+  return workspaces.ownedConnection ? workspaces.ownedConnection(actor, organizationId, workspaceId)
+    : workspaces.ownedTarget(actor, organizationId, workspaceId).then(target => target ? { target } : null);
+}
+
 type DshSessionCookie = { instance: string; cookie?: string; expires: number; completion?: string };
 type LocalTarget = { instanceId: string; memberId: string; localBinding: LocalBinding };
 type BrowserSocket = {
@@ -72,6 +79,7 @@ export function createWorkbench(options: {
   cloudRelease?: { descriptor: DshReleaseDescriptor; consoleOrigin: string };
   viewer?: WorkbenchResourceViewer;
   appearance?: () => Brand | null | Promise<Brand | null>;
+  workbenchAppearance?: WorkbenchAppearanceReader;
   plugins?: {
     browser: PluginBrowserHandler;
     exports?: PluginBrowserHandler;
@@ -185,9 +193,7 @@ export function createWorkbench(options: {
     if (request.method === "POST" && request.headers.get("origin") !== options.cloudRelease.consoleOrigin)
       return viewerError(403, "无效的控制台来源。");
     const actor = await requireActor(request);
-    const owned = async (current: Actor) => workspaces.ownedConnection ?
-      workspaces.ownedConnection(current, organizationId, workspaceId) :
-      workspaces.ownedTarget(current, organizationId, workspaceId).then(target => target ? { target } : null);
+    const owned = (current: Actor) => ownedConnection(workspaces, current, organizationId, workspaceId);
     const access = await owned(actor);
     if (!access) return dshUpdateError(404, "WORKSPACE_UNAVAILABLE");
     const { target } = access;
@@ -482,10 +488,20 @@ export function createWorkbench(options: {
           const actor = await identity.actor(new Headers({ cookie: session.identityCookie }));
           if (!actor || actor.userId !== session.userId) return null;
           const { workspaceId, localBinding } = session;
-          const lookupTarget = localBinding ? local!.catalog.bindingCurrent(localBinding).then(allowed => allowed ? {
-            localBinding, instanceId: localBinding.originId, memberId: localBinding.memberId,
-          } satisfies LocalTarget : null) : workspaces!.ownedTarget(actor, session.organizationId, workspaceId);
-          const target = await (tolerateTargetErrors ? lookupTarget.catch(() => null) : lookupTarget);
+          let target: LocalTarget | Target | null;
+          if (!localBinding && request.method === "GET" &&
+              (url.pathname === dshWorkbenchAppearancePath || url.pathname === dshResourceViewerPath + "/account")) {
+            // These reads clear the presentation on denial. Preserve ownership across a cloud restart.
+            const access = await ownedConnection(workspaces!, actor, session.organizationId, workspaceId);
+            if (!access) return null;
+            if (!access.target) return { target: null } as const;
+            target = access.target;
+          } else {
+            const lookupTarget = localBinding ? local!.catalog.bindingCurrent(localBinding).then(allowed => allowed ? {
+              localBinding, instanceId: localBinding.originId, memberId: localBinding.memberId,
+            } satisfies LocalTarget : null) : workspaces!.ownedTarget(actor, session.organizationId, workspaceId);
+            target = await (tolerateTargetErrors ? lookupTarget.catch(() => null) : lookupTarget);
+          }
           return target ? { actor, target, scope: { organizationId: session.organizationId, memberId: target.memberId }, workspaceId } : null;
         };
         // Retired and unknown paths terminate here before any native DSH login or relay.
@@ -503,8 +519,7 @@ export function createWorkbench(options: {
                 if (activeDevice(localBinding)?.dshState !== "ready") return viewerError(503, "工作台正在准备连接。", "NOT_READY");
                 return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId, originId, ...(viaDirect ? { mode: "local" } : {}) }));
               }
-              const access = workspaces!.ownedConnection ? await workspaces!.ownedConnection(actor, session.organizationId, workspaceId)
-                : await workspaces!.ownedTarget(actor, session.organizationId, workspaceId).then(target => target ? { target } : null);
+              const access = await ownedConnection(workspaces!, actor, session.organizationId, workspaceId);
               if (!access) return viewerError(401, "工作台访问已失效。");
               if (!access.target) return viewerError(503, "工作台正在准备连接。", "NOT_READY");
               return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId }));
@@ -535,6 +550,7 @@ export function createWorkbench(options: {
           try {
             const context = await lookupContext();
             if (!key || !context) return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
+            if (!context.target) return viewerError(503, "工作台正在准备连接。", "NOT_READY");
             // Let the browser's usage deadline govern a slow report, with time for the final authorization check.
             if (url.pathname === dshResourceViewerPath + "/usage")
               server.timeout(request, Math.ceil(dshUsageRequestTimeoutMs / 1000) + 10);
@@ -565,7 +581,7 @@ export function createWorkbench(options: {
               response.headers.set(bindingHeader, scopeTag);
               return response;
             }
-            const response = isAppearance ? Response.json(parseBrand(await options.appearance?.())) :
+            const response = isAppearance ? await serveWorkbenchAppearance(url.searchParams, binding.userId, options) :
               pluginHandler ? await pluginHandler(request, {
               identity: binding,
               workspaceKind: "localBinding" in context.target ? "local" : "cloud",
@@ -577,9 +593,10 @@ export function createWorkbench(options: {
                 : { source: "cloud", name: "云端工作台" },
               verify: connection => verifyBinding(binding, () => pool.read(key, hostLabel), connection) });
             const current = await lookupContext();
-            if (!current || current.actor.userId !== context.actor.userId || current.scope.memberId !== context.scope.memberId ||
+            if (!current?.target || current.actor.userId !== context.actor.userId || current.scope.memberId !== context.scope.memberId ||
               current.target.instanceId !== context.target.instanceId) {
               await response.body?.cancel();
+              if (current && !current.target) return viewerError(503, "工作台正在准备连接。", "NOT_READY");
               return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
             }
             const reply = viewerResponse(response);

@@ -1,11 +1,11 @@
-import { MessageError, currentLanguage, translate, translatedText, useT } from "@mothership/ui/i18n";
-import { OrganizationGrantDrawer, OrganizationScope, SystemResourceDrawer } from "@mothership/publications/web";
+import { MessageError, translate, translatedText, useT } from "@mothership/ui/i18n";
+import { organizationGrantLabels, OrganizationGrantDrawer, SystemResourceDrawer } from "@mothership/publications/web";
 import { useEffect, useState } from "react";
-import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Typography } from "antd";
+import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Typography } from "antd";
 import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { FailureText, usePermissions, TableDateTime, WorkDrawer } from "@mothership/ui";
+import { FailureText, SearchOutlined, KeyOutlined, ThemeEmblem, ResourceActions, ResourceBrowser, ResourceInspector, ResourceRowContent, ResourceSection, ReadinessList, StatusBadge, usePermissions, TableDateTime, WorkDrawer } from "@mothership/ui";
 import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult } from "../contracts";
-import { testRequestId, type TestReceipt, canEnableCandidate, modelPrice, type GatewayPageProps, type ModelList, modelsPath } from "./gateway-view";
+import { testRequestId, type TestReceipt, canEnableCandidate, candidateVerification, count, hasConfigurationError, hasWorkbenchGrant, matchesModelSearch, matchesModelStatus, nextModelAction, modelPrice, type GatewayPageProps, type ModelList, type ModelStatusFilter, modelsPath } from "./gateway-view";
 
 const protocolLabels = { get openai() { return translate("models.openaiCompatible"); }, anthropic: "Anthropic" };
 const testLabels = {
@@ -26,7 +26,16 @@ const checkStates = {
 };
 
 type EditorValues = Pick<CreateGatewayModel, "name" | "alias" | "config" | "apiKey">;
+
 type Decision = { action: "test" | "enable" | "disable" | "delete"; model: GatewayModel };
+type ModelAction = {
+  key: Decision["action"] | "view" | "edit" | "grant";
+  label: string;
+  allowed: boolean;
+  disabled?: boolean;
+  danger?: boolean;
+  onClick: () => void;
+};
 
 /** Mirrors the protocol endpoint when the administrator provides a base URL. */
 function endpointPreview(value: string | undefined, protocol: GatewayModelConfig["protocol"] = "openai") {
@@ -44,7 +53,9 @@ function endpointPreview(value: string | undefined, protocol: GatewayModelConfig
 }
 
 function CandidateTag({ model }: { model: GatewayModel }) {
-  return <Tag color={model.testStatus === "failed" ? "error" : model.testStatus === "verified" ? "success" : "default"}>{testLabels[model.testStatus]}</Tag>;
+  const verification = candidateVerification(model);
+  const tone = verification === "failed" ? "error" : verification === "verified" ? "success" : "neutral";
+  return <StatusBadge tone={tone}>{testLabels[verification]}</StatusBadge>;
 }
 
 function TestDetails({ model, requestId }: { model: GatewayModel; requestId?: string }) {
@@ -53,7 +64,7 @@ function TestDetails({ model, requestId }: { model: GatewayModel; requestId?: st
   const first = result?.checks.find(check => check.status === "failed");
   const failure = ({ code, message, details }: ModelTestResult["checks"][number]) => ({ code, message, details, requestId });
   return <>
-    {model.lastError && model.lastError !== first?.message && <Alert type="error" showIcon
+    {hasConfigurationError(model) && <Alert type="error" showIcon
       title={<FailureText failure={{ code: "MODEL_CONFIGURATION_FAILED", message: model.lastError }}/>}/>}
     {first && <Alert type="error" showIcon title={checkLabels[first.id]} description={<FailureText failure={failure(first)}/>}/>}
     {result?.cleanupFailure && <Alert type="warning" showIcon
@@ -68,8 +79,8 @@ function TestDetails({ model, requestId }: { model: GatewayModel; requestId?: st
 }
 
 /** Creates or edits a model candidate without changing its active configuration. */
-export function ModelEditor({ model, api, close }: GatewayPageProps & {
-  model?: GatewayModel; close: () => void;
+export function ModelEditor({ model, api, close, onCreated }: GatewayPageProps & {
+  model?: GatewayModel; close: () => void; onCreated?: (id: string) => void;
 }) {
   const t = useT();
   const client = useQueryClient();
@@ -88,9 +99,12 @@ export function ModelEditor({ model, api, close }: GatewayPageProps & {
       if (Object.keys(update).length) await api<GatewayModel>(`${modelsPath}/${model.id}`, "PATCH", update);
     } else {
       const create: CreateGatewayModel = { name, alias: values.alias.trim(), config, apiKey: apiKey ?? "" };
-      await api<GatewayModel>(modelsPath, "POST", create);
+      return api<GatewayModel>(modelsPath, "POST", create);
     }
-  }, onSuccess: close, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
+  }, onSuccess: created => {
+    if (created) onCreated?.(created.id);
+    close();
+  }, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   return <WorkDrawer open size={720} title={model ? t("models.editModelSettings") : t("models.connectModel")} onClose={close} onSubmit={() => form.submit()}
     submitText={model ? t("common.save") : t("models.saveAsUnverified")} submitting={save.isPending} closable={!save.isPending}
     cancelButtonProps={{ disabled: save.isPending }}>
@@ -108,7 +122,7 @@ export function ModelEditor({ model, api, close }: GatewayPageProps & {
       <Form.Item name={["config", "protocol"]} label={t("models.upstreamProtocol")} rules={[{ required: true, message: translatedText("common.required") }]}>
         <Select options={[{ value: "openai", label: t("models.openaiCompatibleChatCompletions") }, { value: "anthropic", label: "Anthropic · Messages" }]}/>
       </Form.Item>
-      <Form.Item name={["config", "baseURL"]} label="API Base URL" extra={endpoint ? t("models.requestUrl", { endpoint }) : t("models.enterTheProviderBaseUrlE")}
+      <Form.Item name={["config", "baseURL"]} label={t("models.baseUrl")} extra={endpoint ? t("models.requestUrl", { endpoint }) : t("models.enterTheProviderBaseUrlE")}
         rules={[{ required: true, message: translatedText("common.required") }, { validator: (_, value: string) => !value || endpointPreview(value, protocol) ? Promise.resolve() : Promise.reject(translatedText("models.enterAnHttpSUrlWithout")) }]}>
         <Input maxLength={2048} autoComplete="off"/>
       </Form.Item>
@@ -139,31 +153,37 @@ export function ModelEditor({ model, api, close }: GatewayPageProps & {
 }
 
 /** Manage one system-wide definition per model; candidates and active revisions have distinct status. */
-export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQueryResult<ModelList, Error> }) {
+export function ModelAccess({ api, listing, catalog, createdId, onRevealed }: GatewayPageProps & {
+  listing: UseQueryResult<ModelList, Error>; catalog?: ModelList; createdId?: string; onRevealed: () => void;
+}) {
   const t = useT();
   const permissions = usePermissions();
   const client = useQueryClient();
   const [editor, setEditor] = useState<GatewayModel>();
   // 冻结同一份查询结果，防止后台刷新把旧确认指向重装后的同名扩展。
   const [scope, setScope] = useState<{ model: GatewayModel; extensions: ModelList["extensions"] }>();
-  const review = (model: GatewayModel) => setScope({ model, extensions: listing.data?.extensions ?? [] });
+  const unavailable = listing.isError && !catalog;
+  const review = (model: GatewayModel) => setScope({ model, extensions: catalog?.extensions ?? [] });
   const [detailsId, setDetailsId] = useState<string>();
   const [decision, setDecision] = useState<Decision>();
+  const [selectedId, setSelectedId] = useState<string>();
+  const [search, setSearch] = useState("");
   const [protocol, setProtocol] = useState<GatewayModelConfig["protocol"]>();
-  const models = listing.data?.models ?? [];
+  const [status, setStatus] = useState<ModelStatusFilter>();
+  const models = catalog?.models ?? [];
   const details = models.find(({ id }) => id === detailsId);
-  const configured = listing.data?.configured === true;
+  const configured = catalog?.configured === true;
   const [receipts, setReceipts] = useState<ReadonlyMap<string, TestReceipt>>(new Map());
   useEffect(() => {
     setReceipts(previous => {
       const matching = new Map<string, TestReceipt>();
-      for (const model of listing.data?.models ?? []) {
+      for (const model of catalog?.models ?? []) {
         const receipt = previous.get(model.id);
         if (receipt && testRequestId(model, receipt)) matching.set(model.id, receipt);
       }
       return matching.size === previous.size ? previous : matching;
     });
-  }, [listing.data]);
+  }, [catalog]);
   const change = useMutation({ mutationFn: async ({ action, model }: Decision) => {
     const path = `${modelsPath}/${model.id}`;
     if (action === "test") return api.receipt<ModelTestResult>(`${path}/test`, "POST");
@@ -180,49 +200,150 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
     if (action === "delete" && detailsId === model.id) setDetailsId(undefined);
   }, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   const ask = (action: Decision["action"], model: GatewayModel) => { change.reset(); setDecision({ action, model }); };
-  const scopeLabel = (model: GatewayModel) => <>
-    {(!model.extensionIds?.length || model.organizationIds === null || model.organizationIds.length > 0 || model.userIds?.length > 0) &&
-      <OrganizationScope api={api} organizationIds={model.organizationIds} userIds={model.userIds}/>}
-    {model.extensionIds?.map(id => {
-      const item = listing.data?.extensions?.find(extension => extension.id === id);
-      return <Tag key={id}>{t("models.extension")} {item ? item.key + (item.installed ? "" : t("models.previousGrant")) : id}</Tag>;
-    })}
-  </>;
+  const organizationLabels = organizationGrantLabels(catalog?.organizations ?? []);
+  const organizationLabel = (model: GatewayModel, expanded = false) => model.organizationIds === null
+    ? t("publications.allActiveOrganizations")
+    : model.organizationIds.length ? expanded
+      ? model.organizationIds.map(id => organizationLabels.get(id) ?? id).join(t("common.listSeparator"))
+      : t("publications.selectedOrganizations", { count: model.organizationIds.length })
+      : t("common.none");
+  const extensionLabel = (id: string) => {
+    const item = catalog?.extensions?.find(extension => extension.id === id);
+    return item ? item.key + (item.installed ? "" : t("models.previousGrant")) : id;
+  };
+  const scopeLabel = (model: GatewayModel) => <div className="model-access-scope">
+    {hasWorkbenchGrant(model) || model.extensionIds?.length ? <>
+      {(model.organizationIds === null || model.organizationIds.length > 0) && <span>{organizationLabel(model)}</span>}
+      {!!model.userIds?.length && <span>{t("publications.selectedUsers2", { count: model.userIds.length })}</span>}
+      {!!model.extensionIds?.length && <span>{t("models.selectedExtensions", { count: model.extensionIds.length })}</span>}
+    </> : <span>{t("publications.noGrants")}</span>}
+  </div>;
+  const grantSummary = (model: GatewayModel) => <Descriptions column={1} size="small" items={[
+    { key: "organizations", label: t("common.organization"), children: organizationLabel(model, true) },
+    { key: "users", label: t("publications.selectedUsers"), children: model.userIds?.length
+      ? t("publications.selectedUsers2", { count: model.userIds.length }) : t("common.none") },
+    { key: "extensions", label: t("common.consoleExtensions"), children: model.extensionIds?.length
+      ? model.extensionIds.map(extensionLabel).join(t("common.listSeparator")) : t("common.none") },
+  ]}/>;
   const enableLabel = (model: GatewayModel) => !model.enabled ? t("models.enableModel") : model.activeRevision !== model.revision ? t("models.enableCandidate") : t("models.retryActivation");
   const decisionLabel = decision ? { test: t("models.testConnection"), enable: enableLabel(decision.model), disable: t("models.disableModel"), delete: t("models.deleteModel") }[decision.action] : "";
+  const matches = models.filter(model => (!protocol || model.config.protocol === protocol) && matchesModelStatus(model, status) && matchesModelSearch(model, search));
+  const created = createdId ? models.find(model => model.id === createdId) : undefined;
+  const hiddenBySearch = created && !matchesModelSearch(created, search);
+  // Wait for the refreshed catalog before selecting a model on another page.
+  useEffect(() => {
+    if (!created) return;
+    if (hiddenBySearch) setSearch("");
+    if (protocol && created.config.protocol !== protocol) setProtocol(undefined);
+    if (!matchesModelStatus(created, status)) setStatus(undefined);
+    setSelectedId(created.id);
+    onRevealed();
+  }, [created, hiddenBySearch, protocol, status, onRevealed]);
+  const activeTone = (model: GatewayModel) => model.enabled && !hasConfigurationError(model) ? "success" : "neutral";
+  const renderStatus = (model: GatewayModel) => {
+    if (!model.enabled && model.testStatus === "failed" && !hasConfigurationError(model)) return <CandidateTag model={model}/>;
+    return <Space size={4} wrap>
+      <StatusBadge tone={model.enabled ? activeTone(model) : "warning"}>{t(model.enabled ? "common.enabled" : "common.notEnabled")}</StatusBadge>
+      {model.testStatus === "failed" && <StatusBadge tone="error">{t("models.candidateVerificationFailed")}</StatusBadge>}
+      {hasConfigurationError(model) && <StatusBadge tone="error">{t("common.configurationError")}</StatusBadge>}
+    </Space>;
+  };
+  const actionsFor = (model: GatewayModel) => ([
+    { key: "view", label: t("common.viewDetails"), allowed: true, onClick: () => setDetailsId(model.id) },
+    { key: "edit", label: t("common.editSettings"), allowed: !!permissions["model.update"], disabled: !configured, onClick: () => setEditor(model) },
+    { key: "test", label: t("models.testConnection"), allowed: !!permissions["model.test"], disabled: !configured, onClick: () => ask("test", model) },
+    { key: "grant", label: t("models.manageAccess"), allowed: !!permissions["model.grant"], disabled: !configured, onClick: () => review(model) },
+    { key: "enable", label: enableLabel(model), allowed: canEnableCandidate(model) && !!permissions["model.enable"], disabled: !configured || change.isPending, onClick: () => ask("enable", model) },
+    { key: "disable", label: t("models.disableModel"), allowed: !!permissions["model.enable"], disabled: !model.enabled || change.isPending, danger: true, onClick: () => ask("disable", model) },
+    { key: "delete", label: t("models.deleteModel"), allowed: !!permissions["model.delete"], disabled: change.isPending, danger: true, onClick: () => ask("delete", model) },
+  ] satisfies ModelAction[]).filter(action => action.allowed);
+  const versionHint = (model: GatewayModel) => model.enabled && model.activeRevision !== model.revision
+    ? t("models.servingDifferentRevision", { active: model.activeRevision, candidate: model.revision }) : undefined;
+  const modelConfiguration = (model: GatewayModel, showCandidateStatus = true) => <Descriptions column={1} size="small" items={[
+    { key: "alias", label: t("models.gatewayId"), children: <span className="model-technical">{model.alias}</span> },
+    { key: "upstream", label: t("models.upstreamModelId"), children: <span className="model-technical">{model.config.model}</span> },
+    { key: "protocol", label: t("models.upstreamProtocol"), children: protocolLabels[model.config.protocol] },
+    { key: "candidate", label: t("models.candidateVersion"), children: <Space size={8} wrap>v{model.revision} {showCandidateStatus && <CandidateTag model={model}/>}</Space> },
+    { key: "test", label: t("common.lastTest"), children: <TableDateTime value={model.testedAt}/> },
+    { key: "price", label: t("models.candidateInputOutputPrices"), children: t("models.perMillionTokens", { value: modelPrice(model.config.inputCostPerMillion), value2: modelPrice(model.config.outputCostPerMillion) }) },
+  ]}/>;
+  const renderSummary = (model: GatewayModel) => {
+    const actions = actionsFor(model);
+    const verification = candidateVerification(model);
+    const granted = hasWorkbenchGrant(model);
+    const next = nextModelAction(model);
+    const primary = actions.find(action => action.key === next && !action.disabled) ?? actions.find(action => action.key === "view");
+    const grant = actions.find(action => action.key === "grant");
+    const hint = versionHint(model);
+    const availability = !configured ? t("models.modelGatewayNotConfigured")
+      : hasConfigurationError(model) ? t("models.availabilityUnconfirmed")
+      : !granted ? t("models.noWorkbenchGrants")
+      : !model.enabled ? next === "enable" ? t("models.workbenchEnableVersion", { revision: model.revision }) : t("models.workbenchNotEnabled")
+      : t("models.workbenchGranted");
+    const testHint = model.testStatus === "failed" ? t("models.candidateTestFailed")
+      : next === "test" ? t("models.candidateNeedsTest") : undefined;
+    return <>
+      <ResourceSection title={t("models.inspectDetails")}
+        extra={grant && primary?.key !== "grant" && <Button data-resource-handoff size="small" icon={<KeyOutlined aria-hidden="true"/>} disabled={grant.disabled} onClick={grant.onClick}>{grant.label}</Button>}>
+        <ReadinessList items={[
+          { label: t("models.connectionVerification"), value: testLabels[verification], tone: verification === "verified" ? "success" : verification === "failed" ? "error" : "warning" },
+          { label: t("models.memberAccess"), value: t(granted ? "models.workbenchAccessGranted" : "publications.noGrants"), tone: granted ? "success" : "warning" },
+          { label: t("models.effectiveVersion"), value: model.enabled ? `v${model.activeRevision}` : t("common.notEnabled"), tone: hasConfigurationError(model) ? "warning" : model.enabled ? "success" : "warning" },
+        ]}/>
+        <Typography.Paragraph type="secondary">{availability}</Typography.Paragraph>
+        {hint && <Typography.Paragraph type="secondary">{hint}</Typography.Paragraph>}
+        {testHint && <Typography.Paragraph type="secondary">{testHint}</Typography.Paragraph>}
+        <details key={model.id}>
+          <summary>{t("models.modelConfiguration")}</summary>
+          {modelConfiguration(model, false)}
+        </details>
+      </ResourceSection>
+      <ResourceSection title={<><ThemeEmblem kind="organization"/>{t("common.access")}</>}>{grantSummary(model)}</ResourceSection>
+      <ResourceSection title={t("common.actions")}>
+        <ResourceActions primary={primary && <Button data-resource-handoff type="primary" onClick={primary.onClick}>{primary.key === "enable"
+          ? t("models.activateVersionAction", { action: primary.label, revision: model.revision })
+          : primary.key === "grant" ? t("models.setAccessScope")
+          : primary.key === "test" && model.testStatus === "failed" ? t("models.retest") : primary.label}</Button>}>
+          {actions.filter(action => action.key !== "grant" && action.key !== primary?.key).map(action =>
+            <Button data-resource-handoff key={action.key} type="link" danger={action.danger} disabled={action.disabled} onClick={action.onClick}>{action.label}</Button>)}
+        </ResourceActions>
+      </ResourceSection>
+    </>;
+  };
+  const filtered = !!(search || protocol || status);
+  const clearFilters = () => { setSearch(""); setProtocol(undefined); setStatus(undefined); };
+  const emptyText = unavailable ? t("models.unableToLoad") : filtered ? <>
+    <div>{t("models.noMatchingModels")}</div>
+    <Button type="link" onClick={clearFilters}>{t("models.clearFilters")}</Button>
+  </> : t("models.noConnectedModels");
+  const toolbar = <div className="ms-toolbar model-access-filters">
+    <Input allowClear prefix={<SearchOutlined aria-hidden="true"/>} aria-label={t("models.searchModels")} placeholder={t("models.searchModels")}
+      value={search} onChange={e => setSearch(e.target.value)}/>
+    <Select allowClear popupMatchSelectWidth={false} aria-label={t("models.filterProtocol")} className="model-filter-select" placeholder={t("models.allProtocols")} value={protocol} onChange={setProtocol}
+      options={[{ value: "openai", label: protocolLabels.openai }, { value: "anthropic", label: protocolLabels.anthropic }]}/>
+    <Select allowClear popupMatchSelectWidth={false} aria-label={t("models.filterStatus")} className="model-filter-select" placeholder={t("common.allStatuses")} value={status} onChange={setStatus}
+      options={[
+        { value: "enabled", label: t("common.enabled") }, { value: "disabled", label: t("common.notEnabled") },
+        { value: "failed", label: t("models.verificationFailed") }, { value: "untested", label: t("models.unverified") },
+        { value: "configurationError", label: t("common.configurationError") },
+      ]}/>
+  </div>;
   return <div className="gateway-stack">
-    <div className="gateway-toolbar">
-      <Select allowClear aria-label={t("models.filterProtocol")} className="gateway-select" placeholder={t("models.allProtocols")} value={protocol} onChange={setProtocol}
-        options={[{ value: "openai", label: protocolLabels.openai }, { value: "anthropic", label: protocolLabels.anthropic }]}/>
-    </div>
     {listing.error && <Alert type="error" showIcon title={t("models.couldNotLoadModels")} description={<FailureText failure={listing.error}/>}
       action={<Button size="small" onClick={() => void listing.refetch()}>{t("common.retry")}</Button>}/>}
-    {listing.data && !configured && <Alert type="warning" showIcon title={t("models.modelGatewayNotConfigured")} description={t("models.askYourDeploymentAdministratorToCheck")}/>}
-    <Table<GatewayModel> rowKey="id" dataSource={protocol ? models.filter((model) => model.config.protocol === protocol) : models}
-      loading={listing.isPending} locale={{ emptyText: listing.error ? t("models.unableToLoad") : t("models.noMatchingModels") }} pagination={{ hideOnSinglePage: true }} scroll={{ x: 1000 }}
-      columns={[
-        { title: t("common.models"), width: 180, render: (_, model) => <><Button type="link" onClick={() => setDetailsId(model.id)}>{model.name}</Button><span className="ms-cell-note">{model.alias}</span></> },
-        { title: t("models.protocolModel"), width: 240, render: (_, model) => <>{protocolLabels[model.config.protocol]}<span className="ms-cell-note">{model.config.model}</span><span className="ms-cell-note">{model.config.baseURL}</span></> },
-        { title: t("models.versionAndStatus"), width: 175, render: (_, model) => <>
-          <Tag color={model.enabled && (!model.lastError || model.testStatus === "failed") ? "success" : "default"}>{model.enabled ? t("models.activeV", { activeRevision: model.activeRevision }) : t("common.notEnabled")}</Tag>
-          <span className="ms-cell-note">{t("models.candidateV")}{model.revision} <CandidateTag model={model}/></span>
-          {model.lastError && model.testStatus !== "failed" && <Tag color="error">{t("common.configurationError")}</Tag>}
-        </> },
-        { title: t("common.lastTest"), width: 110, render: (_, model) => <TableDateTime value={model.testedAt}/> },
-        { title: t("models.accessScope"), width: 130, render: (_, model) => scopeLabel(model) },
-        { title: t("common.actions"), width: 180, fixed: "right", render: (_, model) => <Space size={8} wrap>
-          <Button type="link" onClick={() => setDetailsId(model.id)}>{t("common.view")}</Button>
-          {permissions["model.update"] && <Button type="link" disabled={!configured} onClick={() => setEditor(model)}>{t("common.edit")}</Button>}
-          {permissions["model.test"] && <Button type="link" disabled={!configured} onClick={() => ask("test", model)}>{t("models.test")}</Button>}
-          {permissions["model.grant"] && <Button type="link" disabled={!configured} onClick={() => review(model)}>{t("common.access2")}</Button>}
-          {canEnableCandidate(model) && permissions["model.enable"] && <Button type="link" disabled={!configured || change.isPending} onClick={() => ask("enable", model)}>{model.enabled && model.activeRevision !== model.revision ? t("models.switch") : enableLabel(model)}</Button>}
-          {permissions["model.enable"] && <Button type="link" danger disabled={!model.enabled || change.isPending} onClick={() => ask("disable", model)}>{t("common.disable")}</Button>}
-          {permissions["model.delete"] && <Button type="link" danger disabled={change.isPending} onClick={() => ask("delete", model)}>{t("common.delete")}</Button>}
-        </Space> },
-      ]}/>
+    {catalog && !configured && <Alert type="warning" showIcon title={t("models.modelGatewayNotConfigured")} description={t("models.askYourDeploymentAdministratorToCheck")}/>}
+    <ResourceBrowser<GatewayModel> kind="model" label={t("common.models")} items={matches} loading={listing.isPending} error={unavailable}
+      selection={{ id: selectedId, onChange: setSelectedId }} toolbar={toolbar} columns={[t("models.modelName"), t("common.access"), t("common.status")]} emptyText={emptyText}
+      renderItem={(model) => <ResourceRowContent
+        identity={<><strong>{model.name}</strong><span className="ms-cell-note model-technical">{model.alias}</span></>}
+        scope={scopeLabel(model)} status={renderStatus(model)}/>}
+      renderInspector={(model) => <ResourceInspector kind="model" title={model.name} classification={protocolLabels[model.config.protocol]} subtitle={model.config.model}
+        status={renderStatus(model)}>
+        {renderSummary(model)}
+      </ResourceInspector>}/>
     <Typography.Text type="secondary">{t("models.resultsReflectConnectionAndUsageReporting")}</Typography.Text>
     {editor && <ModelEditor model={editor} api={api} close={() => setEditor(undefined)}/>}
-    <OrganizationGrantDrawer api={api} path={modelsPath} entry={scope?.model} open={!!scope} onClose={() => setScope(undefined)}
+    <OrganizationGrantDrawer resourceFailure={unavailable ? listing : undefined} api={api} path={modelsPath} entry={scope?.model} open={!!scope} onClose={() => setScope(undefined)}
       extensions={scope?.extensions.filter(item => item.installed || scope.model.extensionIds?.includes(item.id))}
       onSave={(entry, organizationIds, userIds, extensionIds) => {
         const original = entry.extensionIds ?? [];
@@ -241,20 +362,23 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
       actions={<Space wrap>{permissions["model.update"] && <Button disabled={!configured} onClick={() => setEditor(details)}>{t("common.editSettings")}</Button>}{permissions["model.grant"] && <Button disabled={!configured} onClick={() => review(details)}>{t("common.access2")}</Button>}</Space>}>
       <div className="gateway-stack">
         <Descriptions column={1} size="small" items={[
-          { key: "alias", label: t("models.gatewayId"), children: details.alias },
-          { key: "active", label: t("common.serviceVersion"), children: details.enabled ? `v${details.activeRevision}` : t("common.notEnabled") },
           { key: "id", label: t("models.modelId"), children: <Typography.Text copyable>{details.id}</Typography.Text> },
-          { key: "candidate", label: t("models.candidateVersion"), children: <Space size={8} wrap>v{details.revision} <CandidateTag model={details}/></Space> },
-          { key: "scope", label: t("models.accessScope"), children: <Space size={8} wrap>{scopeLabel(details)}
-            {permissions["model.grant"] && <Button type="link" disabled={!configured} onClick={() => review(details)}>{t("common.editAccess")}</Button>}</Space> },
-          { key: "price", label: t("models.candidateInputOutputPrices"), children: t("models.perMillionTokens", { value: modelPrice(details.config.inputCostPerMillion), value2: modelPrice(details.config.outputCostPerMillion) }) },
+          { key: "active", label: t("common.serviceVersion"), children: details.enabled ? `v${details.activeRevision}` : t("common.notEnabled") },
         ]}/>
+        {versionHint(details) && <Alert type="info" showIcon title={versionHint(details)}/>}
+        {modelConfiguration(details)}
+        <Descriptions column={1} size="small" items={[
+          { key: "endpoint", label: t("models.baseUrl"), children: <span className="model-technical">{details.config.baseURL}</span> },
+          { key: "context", label: t("models.contextLengthTokens"), children: count(details.config.contextWindow) },
+          { key: "tools", label: t("models.toolCalls"), children: t(details.config.supportsTools ? "models.supported" : "models.notSupported") },
+          { key: "images", label: t("models.imageInput"), children: t(details.config.supportsImages ? "models.supported" : "models.notSupported") },
+        ]}/>
+        {grantSummary(details)}
         <Typography.Title level={5} className="ms-subheading">{t("models.latestTestResults")}</Typography.Title>
-        {details.testedAt && <Typography.Text type="secondary">{new Date(details.testedAt).toLocaleString(currentLanguage())}</Typography.Text>}
         <TestDetails model={details} requestId={testRequestId(details, receipts.get(details.id))}/>
       </div>
     </SystemResourceDrawer>}
-    {decision && <Modal open title={`${decisionLabel} · ${decision.model.name}`} okText={decisionLabel}
+    {decision && <Modal open title={`${decisionLabel} · ${decision.model.name}`} okText={decisionLabel} cancelText={t("common.cancel")}
       okButtonProps={{ danger: decision.action === "disable" || decision.action === "delete" }} confirmLoading={change.isPending} closable={!change.isPending}
       cancelButtonProps={{ disabled: change.isPending }} mask={{ closable: false }} onCancel={() => { if (!change.isPending) setDecision(undefined); }} onOk={() => change.mutate(decision)}>
       <div className="gateway-stack">

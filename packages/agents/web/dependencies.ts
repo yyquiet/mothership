@@ -36,7 +36,7 @@ export function findVersion(resources: DependencyResource[], versionId: string) 
 }
 
 /** Reports why a pinned version would fail the Agent's publication or authorization check. */
-function dependencyIssue(resource: DependencyResource, version: DependencyVersion, grants: OrganizationIds): MessageKey | undefined {
+function dependencyIssue(resource: DependencyResource, version: DependencyVersion, grants: OrganizationIds, userIds?: string[]): MessageKey | undefined {
   if (version.withdrawnAt) return "common.withdrawn";
   if (version.definition?.available === false) return "agents.extensionDisabledOrIncompatible";
   if (!resource.enabled) return "common.disabled";
@@ -44,11 +44,13 @@ function dependencyIssue(resource: DependencyResource, version: DependencyVersio
   if (resource.upstreamStatus === "unavailable") return "agents.knowledgeServiceUnavailable";
   if (resource.maintenance) return "agents.maintenanceInProgress";
   if (version.definition?.transport === "unconfigured") return "agents.reconfigureAndRepublish";
-  if (uncoveredOrganizations(resource.organizationIds, grants) !== undefined) return "agents.accessDoesNotCoverThisAgent";
+  // Direct grants must also cover future memberships. Only universal access covers every user.
+  if (uncoveredOrganizations(resource.organizationIds, grants) !== undefined ||
+      (resource.organizationIds !== null && userIds?.some(id => !resource.userIds?.includes(id)))) return "agents.accessDoesNotCoverThisAgent";
 }
 
-export function dependencyProblem(resource: DependencyResource, version: DependencyVersion, grants: OrganizationIds) {
-  const key = dependencyIssue(resource, version, grants);
+export function dependencyProblem(resource: DependencyResource, version: DependencyVersion, grants: OrganizationIds, userIds?: string[]) {
+  const key = dependencyIssue(resource, version, grants, userIds);
   return key && translate(key);
 }
 
@@ -66,7 +68,7 @@ export function hasUnverifiedDependencies(refs: Pick<AgentDefinition, Dependency
 }
 
 /** Returns known dependency failures without treating an unloaded catalog as an empty one. */
-export function findUnavailableDependencies(refs: Pick<AgentDefinition, DependencyKind>, catalog: AgentDependencyCatalog, grants: OrganizationIds = []) {
+export function findUnavailableDependencies(refs: Pick<AgentDefinition, DependencyKind>, catalog: AgentDependencyCatalog, grants: OrganizationIds = [], userIds?: string[]) {
   return dependencyKinds.flatMap((kind) => {
     const resources = catalog[kind];
     if (!resources) return [];
@@ -74,7 +76,7 @@ export function findUnavailableDependencies(refs: Pick<AgentDefinition, Dependen
       const name = dependencyLabels[kind], match = findVersion(resources, id);
       if (!match) return [translate("agents.referencedVersionMissing", { name })];
       const { resource, version } = match;
-      const reason = dependencyIssue(resource, version, grants);
+      const reason = dependencyIssue(resource, version, grants, userIds);
       if (!reason) return [];
       const params = { kind: name, name: resource.name, version: version.number };
       return [reason === "agents.accessDoesNotCoverThisAgent"

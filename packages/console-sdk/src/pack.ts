@@ -1,11 +1,13 @@
 import { packDiagnostic, SdkError } from "./errors";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ContractError, pack, type Extension } from "./index";
+import { ContractError, pack, verifyThemeAssets, type Extension } from "./index";
+import { assertPureThemeSource } from "./declaration";
 
 /** 只在开发机加载可信声明。独立打包各入口，不执行入口模块。 */
 export async function buildExtension(directory: string) {
   const source: Extension = (await import(pathToFileURL(resolve(directory, "extension.ts")).href)).default;
+  assertPureThemeSource(source);
   async function bundle(file: string | undefined, target: "bun" | "browser") {
     if (!file) return;
     if (!await Bun.file(resolve(directory, file)).exists()) throw new ContractError(file, "缺少入口文件", "SDK_ENTRY_MISMATCH");
@@ -18,7 +20,10 @@ export async function buildExtension(directory: string) {
     return result.outputs[0]!.text();
   }
   const [server, web] = await Promise.all([bundle(source.entry?.server, "bun"), bundle(source.entry?.web, "browser")]);
-  return pack(source, server, web);
+  const bytes = pack(source, server, web);
+  const theme = source.contributes.theme;
+  await verifyThemeAssets(theme);
+  return bytes;
 }
 
 if (import.meta.main) {

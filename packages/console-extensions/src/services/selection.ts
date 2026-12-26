@@ -10,6 +10,9 @@ export function validateSelection(candidate: Candidate, history: Candidate[], se
   const { manifest, digest } = candidate;
   if (history.some((entry) => entry.manifest.version === manifest.version && entry.digest !== digest))
     throw new ExtensionError(409, "同版本内容不同，请更新版本号", "EXTENSION_VERSION_CONFLICT");
+  // Reinstalling preserves the installation's data and grants. A theme identity must never acquire executable entries.
+  if (history.some(entry => !!entry.manifest.theme !== !!manifest.theme))
+    throw loadError(409, "EXTENSION_CONTRACT_INVALID", { location: "contributes.theme" });
   if (manifest.appearance && selected.some((m) => m.appearance))
     throw new ExtensionError(409, "请先停用其他品牌扩展，再启用此包", "EXTENSION_BRAND_CONFLICT");
   try {

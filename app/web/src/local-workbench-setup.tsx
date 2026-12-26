@@ -38,7 +38,7 @@ export function WorkbenchCommandText({ command, label = translate("console.termi
   }
   return <Space orientation="vertical" style={{ width: "100%" }}>
     <Input.TextArea ref={field} readOnly aria-label={label} value={command} autoSize={{ minRows: 3, maxRows: 7 }}
-      style={{ fontFamily: "monospace", overflowWrap: "anywhere" }} onFocus={event => event.currentTarget.select()}/>
+      className="ms-mono" onFocus={event => event.currentTarget.select()}/>
     <Space wrap>
       <Button onClick={copyCommand}>{copyLabel}</Button>
       <Typography.Text type="secondary" role="status">

@@ -128,6 +128,11 @@ test("assembled feature routes have a documented transport and version", async (
       "GET /api/organizations/:organizationId/models/catalog",
     ]);
     expect(seen).toContain("GET /api/v1/runtime/manifest");
+    expect(seen).toContain("GET /api/console-extensions/theme");
+    expect(seen).toContain("GET /api/console-extensions/:id/theme-impact");
+    expect([...seen].filter(key => key.startsWith("GET /api/console-extensions/") && key.endsWith("/events"))).toEqual([
+      "GET /api/console-extensions/:id/events",
+    ]);
     expect(seen).toContain("PUT /api/v1/extensions/:id/files/:ticket");
     expect(seen).toContain("GET /api/v1/extensions/:id/files/:ticket");
     expect(seen).toContain("GET /api/v1/runtime/extension-resources/:id/files/:ticket");

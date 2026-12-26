@@ -34,7 +34,7 @@ async function fixture(viewer?: (request: Request, context: DshViewerContext) =>
         { userId: "original", name: "原始账号", email: "original@example.test", platformAdmin: false };
     } },
     workspaces: {
-      ownedTarget: async (actor, org, workspace) => actor.userId === "original" && org === organizationId && workspace === workspaceId ?
+      ownedTarget: async (actor, org, workspace) => !restarting && actor.userId === "original" && org === organizationId && workspace === workspaceId ?
         { instanceId, providerId: "native", memberId, expiresAt: new Date(Date.now() + 60_000) } : null,
       ownedConnection: async (actor, org, workspace) => actor.userId === "original" && org === organizationId && workspace === workspaceId ?
         { target: restarting ? null : { instanceId, providerId: "native", memberId, expiresAt: new Date(Date.now() + 60_000) } } : null,
@@ -131,7 +131,7 @@ test("cloud appearance uses handoff ownership and only publishes the selected br
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(await response.json()).toEqual({ requestId: response.headers.get("X-Request-Id"), data: selected });
   selected = Object.assign({ name: "示例" }, { secret: "private" });
-  expect((await (await read()).json()).data).toBeNull();
+  expect((await (await read()).json()).data).toEqual(null);
   app.revoke();
   expect((await read()).status).toBe(401);
 });
@@ -327,7 +327,7 @@ test("a viewer token parameter reaches viewer validation and returns safe uncach
   expect((await app.request("/?token=fixture-token")).status).toBe(404);
 });
 
-test.each([["revoke", "catalog"], ["replaceInstance", "catalog"], ["revoke", "usage"], ["revoke", "account"], ["replaceInstance", "account"]] as const)("%s discards a late %s result", async (action, section) => {
+test.each([["revoke", "catalog"], ["replaceInstance", "catalog"], ["revoke", "usage"]] as const)("%s discards a late %s result", async (action, section) => {
   let release!: () => void, started!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
   const entered = new Promise<void>(resolve => { started = resolve; });
@@ -382,13 +382,36 @@ test("connection recovery probes use the original workbench identity without exp
 });
 
 test("an authorized workspace restarting is retryable instead of revoking the browser handoff", async () => {
-  await using app = await fixture();
+  await using app = await fixture(async () => Response.json({}));
+  const paths = ["/api/v1/workbench/connection", dshWorkbenchAppearancePath, "/api/v1/workbench/resources/account"];
   app.restart();
-  const response = await app.request("/api/v1/workbench/connection");
-  expect(response.status).toBe(503);
-  expect(await response.json()).toMatchObject({ requestId: response.headers.get("X-Request-Id"), error: { code: "NOT_READY" } });
+  for (const path of paths) {
+    const response = await app.request(path);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ requestId: response.headers.get("X-Request-Id"), error: { code: "NOT_READY" } });
+  }
   app.revoke();
-  expect((await app.request("/api/v1/workbench/connection")).status).toBe(401);
+  for (const path of paths) expect((await app.request(path)).status).toBe(401);
+});
+
+test.each(["restart", "replaceInstance", "revoke"] as const)("%s discards in-flight appearance and account data", async action => {
+  for (const path of [dshWorkbenchAppearancePath, "/api/v1/workbench/resources/account"]) {
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    const read = async () => {
+      started.resolve();
+      await pending.promise;
+      return { name: "old-result" };
+    };
+    await using app = await fixture(async () => Response.json(await read()), undefined, undefined, read);
+    const response = app.request(path);
+    await started.promise;
+    app[action]();
+    pending.resolve();
+    const result = await response;
+    expect(result.status).toBe(action === "restart" ? 503 : 401);
+    expect(await result.text()).not.toContain("old-result");
+  }
 });
 
 test("connection recovery treats an unavailable identity backend as retryable", async () => {

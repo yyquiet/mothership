@@ -1,5 +1,10 @@
 import type { BudgetPeriod, UsageBucket, UsageTotals } from "@mothership/models/contracts";
 
+export {
+  readDshWorkbenchVisualTheme, readDshWorkbenchVisualTheme as readDshWorkbenchTheme,
+  type DshWorkbenchVisualTheme, type DshWorkbenchVisualTheme as DshWorkbenchTheme,
+} from "./visual-theme";
+
 /** Browser routes reserved by the authenticated workbench gateway. */
 export const dshResourceViewerPath = "/api/v1/workbench/resources";
 
@@ -149,6 +154,8 @@ export const dshPluginInstallMethod = "mothershipPluginInstall/invoke";
 export const dshWorkbenchConnectionPath = "/api/v1/workbench/connection";
 /** The selected public brand is read from the browser gateway, never from sandbox credentials. */
 export const dshWorkbenchAppearancePath = "/api/v1/workbench/appearance";
+// Existing local launchers forward the query string, but filter new custom headers.
+export const dshManagedAppearancePath = dshWorkbenchAppearancePath + "?visualTheme=1";
 /** Restarts only the native DSH process in the member's current sandbox. */
 export const dshWorkbenchRestartPath = "/api/v1/workbench/restart";
 /** Requests an explicit control-plane handoff from independently mounted DSH panels. */

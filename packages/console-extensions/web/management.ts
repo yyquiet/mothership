@@ -36,12 +36,17 @@ export function needsRestart(row: Installation) {
   return row.running !== row.desired || (!!row.running && row.generation === null);
 }
 
+export function retainedTheme(row: Installation) {
+  return !!(row.failure && row.running && row.generation && row.desired && row.desired !== row.running && manifestOf(row)?.theme);
+}
+
 /** A pending disable must not be confused with a confirmed stop. */
 export function intent(row: Installation) {
   if (row.runtimeCleanup) return translate(row.runtimeCleanup.failure ? "extensions.runtimeCleanupFailed" : "extensions.runtimeCleaning");
   if (row.running && row.generation === null) return translate(row.desired ? "extensions.pendingEnable" : "extensions.backendStopped");
   if (row.cleanupPending) return translate("extensions.cleanupIncomplete");
   if (row.uninstalled) return translate("extensions.uninstalled");
+  if (retainedTheme(row)) return translate("extensions.previousThemeRunning");
   if (row.failure) return translate("extensions.inactive");
   if (row.desired === row.running) return row.running ? translate("common.running") : translate("common.disabled");
   return !row.desired ? translate("extensions.pendingDisable") : row.running ? translate("extensions.pendingVersionChange") : translate("extensions.pendingEnable");

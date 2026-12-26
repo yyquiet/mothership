@@ -1,4 +1,4 @@
-import { maxBytes, unpack } from "@mothership/console-sdk";
+import { maxBytes, unpack, verifyThemeAssets } from "@mothership/console-sdk";
 import { permissionCatalog } from "@mothership/authorization";
 import { parseBrand } from "@mothership/ui/brand";
 import { resourceDeclarationSchema } from "@mothership/extension-resources";
@@ -29,8 +29,16 @@ export function inspect(bytes: Uint8Array) {
   return { ...archive, digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
 }
 
+/** Both upload and cold activation must decode the same validated artifact. */
+export async function inspectArchive(bytes: Uint8Array) {
+  const archive = inspect(bytes);
+  try { await verifyThemeAssets(archive.manifest.theme); }
+  catch (error) { throw packageError(error); }
+  return archive;
+}
+
 /** Reject oversized or replaced objects before any module is evaluated. */
-export async function readArchive(store: ObjectStore | null, digest: string) {
+async function readArchiveBytes(store: ObjectStore | null, digest: string) {
   if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
   const { body, metadata } = await store.read(path(digest));
   const reader = body.getReader();
@@ -49,7 +57,12 @@ export async function readArchive(store: ObjectStore | null, digest: string) {
   }
   if (offset !== metadata.size || new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest)
     throw loadError(422, "EXTENSION_ARCHIVE_DIGEST_MISMATCH");
-  return inspect(bytes);
+  return bytes;
+}
+
+/** Reject oversized or replaced objects before any module is evaluated. */
+export async function readArchive(store: ObjectStore | null, digest: string) {
+  return inspectArchive(await readArchiveBytes(store, digest));
 }
 
 /** A confirmation names the exact bytes previously inspected by the administrator. */
@@ -57,13 +70,14 @@ export async function saveArchive(store: ObjectStore | null, bytes: Uint8Array, 
   if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
   if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest) throw new ExtensionError(422, "确认摘要不匹配", "EXTENSION_CONFIRMATION_MISMATCH");
   await store.put(path(digest), bytes, { size: bytes.length, contentType: "application/zip" });
-  await readArchive(store, digest);
+  // The exact bytes passed inspectArchive() before confirmation; verify stored bytes without repeating image decoding under selectionLock.
+  await readArchiveBytes(store, digest);
 }
 
 /** Only a confirmed missing or corrupt ZIP may be replaced. Leave existing archives alone on storage outages. */
 export async function verifyOrRepairArchive(store: ObjectStore | null, bytes: Uint8Array, digest: string) {
   try {
-    await readArchive(store, digest);
+    await readArchiveBytes(store, digest);
   } catch (error) {
     if (
       (error instanceof ObjectStoreError && error.code === "missing") ||

@@ -123,5 +123,12 @@
   "fixTheSourceFilesAndUpload": "修正源文件后重新上传。",
   "recheckChanges": "重新检查差异",
   "importDrafts": "导入所选为草稿（{{count}}）",
-  "bulkUpload": "批量上传"
+  "bulkUpload": "批量上传",
+  "skillName": "Skill 名称",
+  "inspectDetails": "Skill 详情",
+  "manageAccess": "管理授权",
+  "package": "技能包",
+  "draftPackage": "草稿技能包",
+  "clearFilters": "清空筛选",
+  "pageDescription": "管理技能包、发布版本与授权范围。"
 }

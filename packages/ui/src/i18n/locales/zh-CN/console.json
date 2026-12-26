@@ -1,4 +1,6 @@
 {
+  "showScene": "展开插画",
+  "hideScene": "收起插画",
   "accountChangedInAnotherTab": "登录账号已在其他标签页变更",
   "switchingWillDiscardUnsavedInputYou": "本页还有未保存的输入。继续切换将放弃这些输入；也可以先保留本页，查看并复制内容。原账号页面不能继续提交。",
   "discardAndSwitch": "放弃修改并切换",
@@ -51,6 +53,7 @@
   "work": "工作",
   "admin": "管理",
   "workspaceNavigation": "工作区导航",
+  "personalSpace": "个人空间",
   "adminNavigation": "管理区导航",
   "chooseASignedInAccount": "选择已登录账号",
   "continueAs": "以 {{account}} 继续",

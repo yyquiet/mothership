@@ -19,15 +19,21 @@ async function click(name) {
 const wait = phrase => browser("wait", "--text", phrase);
 const drawerClosed = () => browser("wait", "--fn", "!document.querySelector('.ms-work-drawer')");
 const modalAccept = async () => {
-  const selector = ".ant-modal-footer button:last-child";
+  const selector = ".ant-modal-footer button.ant-btn-primary";
   await browser("wait", "--fn", `(() => {
     const dialog = document.querySelector(".ant-modal");
     const bounds = dialog?.getBoundingClientRect();
     return bounds?.width > 260 && bounds.left >= 0 && bounds.right <= innerWidth &&
       Math.abs(bounds.top + bounds.bottom - innerHeight) < 5 && !dialog.getAnimations().length;
   })()`);
-  await browser("scrollintoview", selector);
-  await browser("click", selector);
+  await browser("wait", "--fn", `(() => {
+    const action = document.querySelector(${JSON.stringify(selector)});
+    const rect = action?.getBoundingClientRect();
+    return rect?.width > 0 && !action.disabled &&
+      action.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  })()`);
+  await browser("focus", selector);
+  await browser("press", "Enter");
 };
 const accountId = crypto.randomUUID(), organizationId = crypto.randomUUID(), originId = crypto.randomUUID();
 const account = { userId: accountId, email: "local-browser@example.test", name: "测试成员", platformAdmin: false, platformRoles: [], permissions: {} };
@@ -118,8 +124,13 @@ try {
     if (path === "/api/me") return signedIn ? success(account) : failure(401, "UNAUTHENTICATED", "请登录");
     if (path === "/api/auth/sign-in/email") { signedIn = true; return Response.json({ ok: true }); }
     if (path === "/api/account-sessions") return success(signedIn ? [{ ...account, id: accountId }] : []);
-    if (path === "/api/organizations") return success([{ id: organizationId, name: "测试组织", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
+    if (path === "/api/organizations") return success([{ id: organizationId, name: "测试组织", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self", "model.use": "organization" } }]);
     if (path.endsWith("/sandboxes/mine")) return success(account.platformAdmin ? null : cloud);
+    if (path.endsWith("/sandboxes/" + cloud.id + "/dsh-update")) {
+      const hash = "1".repeat(64);
+      return success({ workspaceId: cloud.id, instanceId: "running", dsh: "ready", runningSha256: hash,
+        selectedSha256: hash, recommendedSha256: hash, compatible: true, operation: null, recoveryAllowed: false });
+    }
     if (path.startsWith(base)) {
       assert.equal(request.headers.get("X-Mothership-Account"), accountId);
       if (path === base) {
@@ -185,21 +196,26 @@ try {
   await wait("办公室 Mac");
   await wait("外出 Linux");
   await wait("待修复 Windows");
-  const pairedCards = await browser("eval", `(() => {
+  await browser("wait", "--fn", `document.querySelector('.workbench-card[data-source="cloud"] .workbench-card-status')?.textContent === "可打开"`);
+  await browser("wait", "--fn", `(() => {
     const cloud = document.querySelector('.workbench-card[aria-label="云端工作台"]');
     const local = document.querySelector('.workbench-card[aria-label="办公室 Mac"]');
     if (!cloud || !local || document.querySelector(".workbench-grid").innerText.includes("最近导出")) return false;
-    const first = cloud.querySelector('.workbench-card-actions button');
+    const first = document.querySelector('.workbench-header-actions button.ant-btn-primary');
     const second = local.querySelector('.workbench-card-actions button');
     return cloud.querySelector('h2').textContent === '云端工作台' && local.querySelector('h2').textContent === '办公室 Mac' &&
-      cloud.querySelector('.workbench-card-source').textContent.trim() === '云端' &&
-      local.querySelector('.workbench-card-source').textContent.trim() === '本地电脑' &&
+      !cloud.querySelector('.workbench-card-source-label') &&
+      local.querySelector('.workbench-card-source-label').textContent.trim() === '本地电脑' &&
       [cloud, local].every(card => card.querySelector('.workbench-card-status').textContent === '可打开') &&
       first.classList.contains('ant-btn-primary') && second.classList.contains('ant-btn-primary') &&
-      getComputedStyle(first).backgroundColor === getComputedStyle(second).backgroundColor &&
-      Math.abs(first.getBoundingClientRect().bottom - second.getBoundingClientRect().bottom) < 1;
+      [first, second].every(button => {
+        const style = getComputedStyle(button);
+        return style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.color !== style.backgroundColor;
+      }) &&
+      first.textContent.trim() === '打开 DSH 工作台' && !first.disabled && !second.disabled &&
+      first.getBoundingClientRect().bottom <= cloud.getBoundingClientRect().top &&
+      Math.abs(cloud.getBoundingClientRect().bottom - local.getBoundingClientRect().bottom) < 1;
   })()`);
-  assert.equal(pairedCards.stdout.trim(), "true");
   async function checkLauncherAlignment() {
     const offset = await browser("eval", `(() => {
       const card = document.querySelector('.workbench-card[aria-label="办公室 Mac"]');
@@ -267,7 +283,7 @@ try {
       await browser("focus", openButton + ".ant-btn-primary");
       await waitForHint("文件和终端数据由平台中转");
     }
-    assert.equal((await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim(), "true");
+    await browser("wait", "--fn", "document.documentElement.scrollWidth <= document.documentElement.clientWidth");
   }
   await browser("click", openButton + ".ant-btn-primary");
   await browser("tab", "t3");
