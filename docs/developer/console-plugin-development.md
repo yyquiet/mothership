@@ -140,7 +140,30 @@ async function prepare({ storage, input }) {
 
 声明 `transfers: true` 的操作还可用 `storage.stat(path)` 获取 `{ size }` 或 `null`，用 `storage.createDownloadTicket(path)` 申请下载。申请下载需要读权限，申请上传需要写权限且操作不能是 GET。定时任务不签票。旧包无需重新打包，不会自动获得新接口。
 
-MCP 工具在 `resources[]` 声明 `feature: "files", fields: { archive: "文件路径" }, storage: { space: "docs", pathField: "archive" }`，由管理员在发布时填写 `releases/tool.zip`。仅 MCP 入口提供 `storage.read()`、`readBytes()`、`stat()` 和 `createDownloadTicket()`，均不接受路径。不能列目录、写入、删除或申请上传。处理器可返回 `JSON.stringify(await storage.createDownloadTicket())`，不要返回文件正文。文件空间和路径字段属于发布协议，不可为保留的资源版本更换映射。
+### MCP 资源的只读文件
+
+契约 2.2 的资源工具只支持显式的整空间只读授权。建议声明 `host: "^2.2.0"`，在 `resources[]` 中指定 `storage: { space: "components", readAll: true }` 和 `feature`。该功能须关联 `storage.components`，`capabilities.storage.components` 须声明 `read`。不声明 `storage` 就没有文件权限；工作台直接运行表单时也没有文件代理。
+
+受管 MCP 调用的 `storage` 类型为 `ResourceStorage`，只提供 `list(directory?)`、`read(path)`、`readBytes(path)`、`stat(path)` 和 `createDownloadTicket(path)`。路径相对于声明的空间，不能切换空间或安装实例，也不能写入、删除或申请上传。
+
+**兼容性**：不再接受 2.1 的 `pathField` 声明，不会自动将单文件权限升级到整个空间。移除 `ResourceFile` 类型和无参文件方法。未使用该声明的 2.0、2.1 包及普通操作的传输能力不受影响。
+
+例如，给 `components` 单独存放可分发的安装包，资源声明 `fields: {}, inputs: { name: "组件名" }`。一个工具即可查出 `git/2.47.tar.gz` 和 `git/2.48.tar.gz`，每个版本返回独立的短期下载地址：
+
+```ts
+async function lookup({ storage, input }) {
+  if (!storage || !/^[a-z0-9-]+$/.test(input.name)) return "[]";
+  const paths = await storage.list(input.name);
+  const matches = paths.filter(path => path.endsWith(".tar.gz")).slice(0, 5);
+  return JSON.stringify(await Promise.all(matches.map(async path => ({
+    path, ticket: await storage.createDownloadTicket(path),
+  }))));
+}
+```
+
+`readAll` 覆盖该空间已有和后续新增的全部文件。资源 ACL 不区分空间内的文件，不要混放私有文件或其他受众的数据。不同受众须分空间。已有草稿或历史版本（含已撤回版本）的资源键不能添加、移除或更换文件空间；需要改变范围时保留原键，使用新键创建资源并单独授权。由扩展筛选匹配项、限制一次返回的数量，避免超时和并发超限。只返回必要的元数据和票据，不把安装包正文放进模型上下文。
+
+### 使用文件票据
 
 - 控制台：`PUT`、`GET /api/v1/extensions/:id/files/:ticket`。携带原账号的登录会话，保留返回地址中的组织参数。
 - 工作台：`GET /api/v1/runtime/extension-resources/:id/files/:ticket`。向受信的控制层发送同一工作台的有效运行凭据；Agent 调用还须携带原 `X-Mothership-Agent-Version`。不向模型传递凭据。

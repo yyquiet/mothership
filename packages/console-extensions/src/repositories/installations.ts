@@ -1,7 +1,7 @@
 import { and, desc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
-import { isSupportedManifest } from "@mothership/console-sdk";
+import { isSupportedManifest, type Manifest } from "@mothership/console-sdk";
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
 import { fileIndex } from "./files";
@@ -10,7 +10,7 @@ import type { ServiceNode } from "../services/service-plan";
 import { declaresModels, type BindingPolicy, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
 import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
-import { validateReinstall, validateSelection } from "../services/selection";
+import { changesStorage, validateRetainedResources, validateSelection } from "../services/selection";
 import { ExtensionError, type Dependencies } from "../types";
 
 /** A generation belongs to one successful activation, including restarts of identical code. */
@@ -137,10 +137,10 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       history,
       selected.map((item) => item.manifest),
     );
-    if (row?.uninstalled) {
+    if (row && (row.uninstalled || history.some(h => h.manifest.resources.some(r => changesStorage(candidate.manifest, r))))) {
       if (!deps) throw new ExtensionError(503, "无法检查保留数据", "EXTENSION_RETAINED_DATA_UNAVAILABLE");
       const protocols = deps.protocols ? await deps.protocols(row.id, tx) : history.flatMap((item) => item.manifest.resources);
-      validateReinstall(candidate.manifest, protocols);
+      validateRetainedResources(candidate.manifest, protocols, row.uninstalled);
     }
   }
 
@@ -205,6 +205,16 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         if (!row?.desired || row.generation !== generation) throw changed();
         await audit(tx, id, "worker-retry", row.running, actorId);
       });
+    },
+    // 与换包确认共用安装行锁，避免确认后、重启前旧代次再写入冲突的草稿。
+    async canSaveDraft(tx: DB, id: string, generation: string, resource: Manifest["resources"][number]) {
+      const [current] = await tx.select({ generation: installation.generation, desired: installation.desired, running: installation.running })
+        .from(installation).where(eq(installation.id, id)).for("update");
+      if (!current?.desired || current.generation !== generation) return false;
+      if (current.desired === current.running) return true;
+      const [target] = await tx.select({ manifest: artifact.manifest }).from(artifact).where(eq(artifact.digest, current.desired));
+      if (!target) return false;
+      return !changesStorage(target.manifest, resource);
     },
     async active(id: string, generation: string) {
       const [row] = await db.select({ id: installation.id }).from(installation).where(and(

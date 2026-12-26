@@ -16,7 +16,7 @@ export type Command =
   | { type: "boot"; boot: Boot }
   | { type: "ping"; nonce: number }
   | { type: "shutdown" }
-  | { type: "run"; id: string; call: Call; services?: Record<string, string[]>; storage: boolean; transfers?: boolean; resourceFile?: boolean;
+  | { type: "run"; id: string; call: Call; services?: Record<string, string[]>; storage: boolean; transfers?: boolean; resourceStorage: boolean;
       models: false | "chat" | "stream" }
   | { type: "ack" | "cancel"; id: string }
   | { type: "reply"; id: string; seq: number; value?: unknown; failure?: string };

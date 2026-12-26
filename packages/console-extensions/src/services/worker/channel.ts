@@ -153,9 +153,9 @@ export class Channel {
       if (sent) this.send({ type: "ack", id });
       else {
         sent = true;
-        const models = capabilities?.access.models;
-        this.send({ type: "run", id, call, services: capabilities?.access.rpc?.methods, storage: !!capabilities?.access.storage,
-          transfers: !!capabilities?.access.storage?.createDownloadTicket, resourceFile: !!capabilities?.access.resourceFile,
+        const { models, rpc, storage, resourceStorage } = capabilities?.access ?? {};
+        this.send({ type: "run", id, call, services: rpc?.methods, storage: !!storage,
+          transfers: !!storage?.createDownloadTicket, resourceStorage: !!resourceStorage,
           models: !models ? false : models.stream ? "stream" : "chat" });
       }
       return step.promise;

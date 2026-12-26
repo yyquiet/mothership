@@ -74,7 +74,10 @@ export function managementStore({ registry, db, identity }: ExtensionResourceDep
         throw new PublicationError(409, "资源类型和所属扩展不可更改", "EXTENSION_RESOURCE_OWNER_FIXED");
       const type = matching(await registrations(actor, connection), input);
       if (!type) throw new PublicationError(422, "资源类型不可用", "EXTENSION_RESOURCE_TYPE_MISSING");
-      if (input.generation !== type.generation) throw new PublicationError(409, "扩展已更新，请刷新后重试", "EXTENSION_RESOURCE_STALE");
+      if (input.generation !== type.generation || (type.canSaveDraft && !await type.canSaveDraft(connection)))
+        throw new PublicationError(409, "扩展已更新，请刷新后重试", "EXTENSION_RESOURCE_STALE");
+      if (binding && !isDeepStrictEqual("storage" in binding ? binding.storage : undefined, type.storage))
+        throw new PublicationError(409, "Resource storage cannot change.", "EXTENSION_RESOURCE_INCOMPATIBLE");
       return { ...snapshot(type), values: formValues(input.values, type.fields, 8192) };
     },
     async preparePublish(input, { actor, connection }) {
@@ -135,7 +138,7 @@ export function managementStore({ registry, db, identity }: ExtensionResourceDep
 export function installationReaders({ db, identity, dependencyReferences }: ExtensionResourceDependencies) {
   const retained = createSystemPublications<ResourceDefinition>({ db, identity, kind: "extensionResource" });
   return {
-    /** Reinstallation must also support withdrawn versions and unpublished drafts. */
+    /** Storage checks include withdrawn versions and unpublished drafts. */
     async protocols(installationId: string, connection?: Connection): Promise<ResourceProtocol[]> {
       const result: ResourceProtocol[] = [];
       for (const item of await retained.storedDefinitions(connection)) {

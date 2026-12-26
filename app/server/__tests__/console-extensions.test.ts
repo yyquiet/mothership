@@ -84,8 +84,9 @@ async function packageHost(services: BuiltinServices[] = []) {
     } : null,
   };
   const deps = { db: isolated.db, secret: crypto.randomUUID(), identity, origin, objectStore };
-  async function boot(safe = false, models?: Parameters<typeof createConsoleExtensions>[0]["models"]) {
-    const ext = createConsoleExtensions({ ...deps, services, safe, models });
+  async function boot(safe = false, models?: Parameters<typeof createConsoleExtensions>[0]["models"],
+    protocols?: Parameters<typeof createConsoleExtensions>[0]["protocols"]) {
+    const ext = createConsoleExtensions({ ...deps, services, safe, models, protocols });
     try { await ext.start(); } catch (error) {
       await ext.close();
       throw error;
@@ -1528,7 +1529,7 @@ function transferStore() {
 async function transferHost(f: Awaited<ReturnType<typeof packageHost>>, models?: Parameters<typeof createConsoleExtensions>[0]["models"]) {
   const ticket = z.strictObject({ url: z.string(), size: z.int(), expiresAt: z.int() });
   const files = { storage: "docs", feature: "view", transfers: true as const, output: ticket };
-  const result = await f.upload(pack({ key: "archives", name: "下载", version: "1.0.0", host: "^2.1",
+  const result = await f.upload(pack({ key: "archives", name: "下载", version: "1.0.0", host: "^2.2",
     capabilities: { storage: { docs: { permissions: ["read", "write", "delete"], purpose: "归档" } },
       ...(models && { models: { chat: { name: "对话", purpose: "提取摘要", type: "chat" as const, stream: false } } }) },
     features: { view: { name: "查看", requires: models ? ["storage.docs", "models.chat"] : ["storage.docs"] } }, contributes: {
@@ -1540,7 +1541,7 @@ async function transferHost(f: Awaited<ReturnType<typeof packageHost>>, models?:
         { ...files, key: "legacy", method: "GET", transfers: undefined, output: z.strictObject({ value: z.string() }) },
       ],
       resources: [{ key: "file", feature: "view", title: "文件", protocol: 1, fields: { path: "路径" }, inputs: { query: "查询" },
-        tool: "download", description: "下载文件", storage: { space: "docs", pathField: "path" } }],
+        tool: "download", description: "下载文件", storage: { space: "docs", readAll: true } }],
     } }, `export function activate(){return {handlers:{
       upload:async({storage,input})=>{
         await storage.write('private','secret');
@@ -1550,9 +1551,9 @@ async function transferHost(f: Awaited<ReturnType<typeof packageHost>>, models?:
       bad:({storage})=>storage.createUploadTicket('approved',1),
       remove:async({storage})=>{await storage.delete('approved');return {}},
       legacy:async({storage})=>({value:storage.createDownloadTicket?'unexpected':await storage.read('approved')}),
-    },resources:{file:async({storage,input})=>{
-      if (!storage || storage.write || storage.delete || storage.createUploadTicket || storage.list) throw Error();
-      return JSON.stringify({file:await storage.stat(),ticket:await storage.createDownloadTicket(input.query)});
+    },resources:{file:async({storage,definition})=>{
+      if (!storage || storage.write || storage.delete || storage.createUploadTicket) throw Error();
+      return JSON.stringify({file:await storage.stat(definition.path),ticket:await storage.createDownloadTicket(definition.path)});
     }}}}`));
   expect(result.status, result.text).toBe(200);
   await f.host.close();
@@ -1716,25 +1717,13 @@ test.skipIf(!url)("文件票据：先提交者生效，迟到上传不覆盖新�
   expect((await get("legacy")).data.value).toBe("end");
 });
 
-test.skipIf(!url)("MCP 文件票据：绑定工作台、组织成员、Agent 和资源版本，每次下载重验权限", async () => {
-  await using f = await packageHost();
-  const { upload, put, type, get } = await transferHost(f);
-  expect((await put((await upload(8)).data.url, "approved")).status).toBe(200);
+async function resourceDownloads(f: Awaited<ReturnType<typeof packageHost>>) {
   const { db } = f;
-  const { identity, cookie, request, scope, signInMember } = await enterpriseFixture(db);
-  const member = (await identity.actor(new Headers({ cookie: await signInMember() })))!;
-  const other = await enterpriseFixture(db);
-  const invitation = await request(identity.plugin, `/api/organizations/${scope.organizationId}/invitations`, {
-    cookie, body: { email: `peer-${crypto.randomUUID()}@example.test`, role: "member" },
-  });
-  const peer = await request(identity.plugin, "/api/invitations/accept", {
-    body: { token: (await invitation.json()).token, name: "Peer", password: "peer integration password" },
-  });
-  expect(peer.ok).toBe(true);
-  const bindings = new Map([["Bearer A", { instance: "one", scope }], ["Bearer B", { instance: "two", scope }],
-    ["Bearer C", { instance: "three", scope: other.scope }], ["Bearer D", { instance: "four", scope: { ...scope, memberId: (await peer.json()).id } }]]);
+  const enterprise = await enterpriseFixture(db);
+  const { identity, cookie, request, scope } = enterprise;
+  const bindings = new Map([["Bearer A", { instance: "one", scope }], ["Bearer B", { instance: "two", scope }]]);
   const binding = (req: Request) => bindings.get(req.headers.get("Authorization") ?? "");
-  const resources = createExtensionResourcesModule({ db, identity, registry: f.host.registry,
+  const resources = createExtensionResourcesModule({ db, identity, registry: (...args) => f.host.registry(...args),
     access: async req => binding(req)?.scope ?? null, runtimeReference: req => binding(req)?.instance,
     authorizeAgent: (...args): Promise<boolean> => agents.canUseExtensionResource(...args) });
   const agents = createAgentsModule({ db, identity, extensionResources: resources,
@@ -1754,6 +1743,156 @@ test.skipIf(!url)("MCP 文件票据：绑定工作台、组织成员、Agent 和
     await change(root, "/organizations", { organizationIds: null });
     return { root, id: version.id, resourceId: id };
   }
+  return { ...enterprise, bindings, resources, app, api, publish, change };
+}
+
+test.skipIf(!url)("换包不能借原资源授权增加或切换文件空间，新键独立授权后可重发、卸载和重装", async () => {
+  await using f = await packageHost();
+  const { resources, api, publish, change, app, request, cookie } = await resourceDownloads(f);
+  async function restart() {
+    await f.host.close();
+    f.host = await f.boot(false, undefined, resources.protocols);
+    return f.host.registry();
+  }
+  const root = "/api/extension-resources";
+  const resource = (key: string, space?: string) => ({ key, title: key, tool: key, description: key, protocol: 1,
+    fields: {}, inputs: {}, ...(space && { feature: space, storage: { space, readAll: true as const } }) });
+  const bundle = (version: string, ...items: ReturnType<typeof resource>[]) => pack({ key: "scope", name: "权限", version, host: "^2.2.0",
+    capabilities: { storage: { docs: { purpose: "公开", permissions: ["read"] }, internal: { purpose: "内部", permissions: ["read"] } } },
+    features: { docs: { name: "公开", requires: ["storage.docs"] }, internal: { name: "内部", requires: ["storage.internal"] } },
+    contributes: { resources: items } },
+    `export function activate(){return {resources:{${items.map(item => `${item.key}:({storage})=>storage?'files':'none'`).join(",")}}}}`);
+  const plain = resource("plain"), docs = resource("docs", "docs"), internal = resource("internal", "internal");
+  const first = bundle("1.0.0", plain, docs, resource("internal"));
+  const expanded = bundle("1.1.0", resource("plain", "internal"), docs);
+  const switched = bundle("1.2.0", plain, resource("docs", "internal"));
+  const compatible = bundle("2.0.0", plain, docs, internal, resource("extra", "internal"));
+  const { id } = (await f.upload(first)).data;
+  const [current] = await restart();
+  const originalDigest = (await f.host.call(base)).data.items[0].running;
+  const definition = (key: string, generation = current.generation) => ({ type: `scope.${key}`, generation, installationId: id, values: {} });
+  const rejected = { status: 409, error: { code: "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE" } };
+  // 预检和确认之间新增的草稿也必须拦住换包。
+  const preview = await f.upload(expanded, 1, false);
+  expect(preview.status, preview.text).toBe(200);
+  const draft = await api(root, { name: "无文件", key: crypto.randomUUID(), definition: definition("plain") });
+  const form = new FormData();
+  form.set("file", new File([Buffer.from(expanded)], "extension.zip"));
+  form.set("digest", preview.data.digest);
+  form.set("revision", "1");
+  expect(await f.host.call(base + "/packages", "POST", form)).toMatchObject(rejected);
+  expect(await f.upload(expanded, 1, false)).toMatchObject(rejected);
+  await change(`${root}/${draft.id}`, "/publish", {}, "POST");
+  const version = await publish(root, definition("docs"));
+  expect(await f.upload(switched, 1, false)).toMatchObject(rejected);
+  await change(version.root, `/versions/${version.id}`, {}, "DELETE");
+  expect(await f.upload(switched, 1, false)).toMatchObject(rejected);
+  await change(version.root, `/versions/${version.id}/restore`, {}, "POST");
+  expect((await f.upload(compatible, 1)).status).toBe(200);
+  // internal 还没有保留数据，允许换包，但旧代次不能再为它创建无文件权限的草稿。
+  const stale = await request(app, root, { cookie, body: { name: "旧草稿", key: crypto.randomUUID(), definition: definition("internal") } });
+  expect(stale.status).toBe(409);
+  expect((await stale.json()).error.code).toBe("EXTENSION_RESOURCE_STALE");
+  const [upgraded] = await restart();
+  await change(version.root, "/draft", { name: "文件", definition: definition("docs", upgraded.generation) }, "PUT");
+  const latest = await change(version.root, "/publish", {}, "POST");
+  const rpc = (versionId: string, name: string) => request(app, `/api/v1/runtime/extension-resources/${versionId}`, {
+    bearer: "A", headers: { Accept: "application/json, text/event-stream" },
+    body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } },
+  });
+  await api(root, { name: "内部", key: crypto.randomUUID(), definition: definition("internal", upgraded.generation) });
+  const other = await api(root, { name: "新键", key: crypto.randomUUID(), definition: definition("extra", upgraded.generation) });
+  const added = await change(`${root}/${other.id}`, "/publish", {}, "POST");
+  expect((await rpc(added.id, "extra")).status).toBe(403);
+  expect(await f.host.call(`${base}/scope/selection`, "PUT", { digest: originalDigest, revision: 2 })).toMatchObject(rejected);
+  expect((await (await rpc(latest.id, "docs")).json()).result.content[0].text).toBe("files");
+  f.permissions["extension.uninstall"] = "all";
+  expect((await f.host.call(`${base}/scope/selection`, "PUT", { digest: null, revision: 2 })).status).toBe(200);
+  await restart();
+  expect((await f.host.call(`${base}/${id}/uninstall`, "POST", { revision: 3 })).status).toBe(200);
+  expect(await f.upload(first, 4, false)).toMatchObject(rejected);
+  expect(await f.upload(compatible, 4)).toMatchObject({ status: 200, data: { id } });
+  await restart();
+  expect((await rpc(latest.id, "docs")).status).toBe(200);
+  expect((await rpc(added.id, "extra")).status).toBe(403);
+  await change(`${root}/${other.id}`, "/organizations", { organizationIds: null });
+  expect((await rpc(added.id, "extra")).status).toBe(200);
+}, 30_000);
+
+test.skipIf(!url)("MCP 只读空间：一个工具按目录查询、分别签票，表单、其他工作台和撤权后不能取文件", async () => {
+  await using f = await packageHost();
+  const result = await f.upload(pack({ key: "library", name: "组件库", version: "1.0.0", host: "^2.2.0",
+    capabilities: { storage: { components: { permissions: ["read", "write", "delete"], purpose: "组件" },
+      internal: { permissions: ["read", "write"], purpose: "内部文件" } } },
+    features: { view: { name: "查询", requires: ["storage.components"] }, admin: { name: "内部", requires: ["storage.internal"] } },
+    contributes: {
+      operations: ["components", "internal"].map(space => ({ key: space, feature: space === "internal" ? "admin" : "view",
+        method: "POST" as const, storage: space, output: z.strictObject({}) })),
+      resources: [{ key: "catalog", feature: "view", title: "组件", protocol: 1, fields: {}, inputs: { name: "名称" },
+        tool: "lookup", description: "查询组件", storage: { space: "components", readAll: true } }],
+    } }, `export function activate(){return {handlers:{
+      components:async({storage})=>{
+        await storage.write('git/2.47','first');await storage.write('git/2.48','second');
+        await storage.write('jq/1.8','third');return {};
+      },
+      internal:async({storage})=>{await storage.write('git/secret','private');return {}},
+    },resources:{catalog:async({storage,input})=>{
+      if (!storage) return 'form';
+      if (storage.write || storage.delete || storage.createUploadTicket) throw Error();
+      const paths = (await storage.list(input.name)).sort();
+      return JSON.stringify(await Promise.all(paths.map(async path=>({path, size:(await storage.stat(path)).size,
+        text:await storage.read(path), bytes:(await storage.readBytes(path)).length,
+        ticket:await storage.createDownloadTicket(path)}))));
+    }}}}`));
+  expect(result.status, result.text).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  const [{ installationId, generation }] = await f.host.registry();
+  for (const op of ["components", "internal"]) {
+    const saved = await f.host.call(`/api/v1/extensions/${installationId}/operations/${op}`, "POST", {}, { "X-Mothership-Generation": generation });
+    expect(saved.status, saved.text).toBe(200);
+  }
+  const { scope, resources, app, request, publish, change } = await resourceDownloads(f);
+  const version = await publish("/api/extension-resources", { type: "library.catalog", generation, installationId, values: {} });
+  expect(await resources.run(scope, version.resourceId, version.id, { name: "git" }, AbortSignal.timeout(3000), crypto.randomUUID()))
+    .toEqual({ text: "form" });
+  const rpc = (name?: string) => request(app, `/api/v1/runtime/extension-resources/${version.id}`, {
+    bearer: "A", headers: { Accept: "application/json, text/event-stream" },
+    body: { jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name: "lookup", arguments: { name } } : {} },
+  });
+  expect((await (await rpc()).json()).result.tools).toEqual([expect.objectContaining({ name: "lookup" })]);
+  const lookup = async (name: string) => JSON.parse((await (await rpc(name)).json()).result.content[0].text);
+  const matches = await lookup("git");
+  expect(matches).toMatchObject([{ path: "git/2.47", size: 5, bytes: 5, text: "first" }, { path: "git/2.48", size: 6, bytes: 6, text: "second" }]);
+  expect(matches).toHaveLength(2);
+  expect(await lookup("jq")).toMatchObject([{ path: "jq/1.8" }]);
+  expect(await lookup("unknown")).toEqual([]);
+  expect((await (await rpc("../internal")).json()).error.code).toBe(-32603);
+  for (const { text, ticket } of matches) {
+    expect(await (await request(app, ticket.url, { bearer: "A" })).text()).toBe(text);
+    expect((await request(app, ticket.url, { bearer: "B" })).status).toBe(403);
+  }
+  await change(version.root, "/organizations", { organizationIds: [], userIds: [] });
+  expect((await rpc("git")).status).toBe(403);
+  for (const { ticket } of matches) expect((await request(app, ticket.url, { bearer: "A" })).status).toBe(403);
+}, 15_000);
+
+test.skipIf(!url)("MCP 文件票据：绑定工作台、组织成员、Agent 和资源版本，每次下载重验权限", async () => {
+  await using f = await packageHost();
+  const { upload, put, type, get } = await transferHost(f);
+  expect((await put((await upload(8)).data.url, "approved")).status).toBe(200);
+  const { identity, cookie, request, scope, signInMember, bindings, app, publish, change } = await resourceDownloads(f);
+  const member = (await identity.actor(new Headers({ cookie: await signInMember() })))!;
+  const other = await enterpriseFixture(f.db);
+  const invitation = await request(identity.plugin, `/api/organizations/${scope.organizationId}/invitations`, {
+    cookie, body: { email: `peer-${crypto.randomUUID()}@example.test`, role: "member" },
+  });
+  const peer = await request(identity.plugin, "/api/invitations/accept", {
+    body: { token: (await invitation.json()).token, name: "Peer", password: "peer integration password" },
+  });
+  expect(peer.ok).toBe(true);
+  bindings.set("Bearer C", { instance: "three", scope: other.scope });
+  bindings.set("Bearer D", { instance: "four", scope: { ...scope, memberId: (await peer.json()).id } });
   const definition = { type: "archives.file", generation: type.generation, installationId: type.installationId };
   const version = await publish("/api/extension-resources", { ...definition, values: { path: "approved" } });
   const second = await publish("/api/extension-resources", { ...definition, values: { path: "private" } });
