@@ -1,14 +1,40 @@
-import { currentLanguage, failureMessage, translate, useT } from "@mothership/ui/i18n";
-import { Alert, Button, Card, Space, Tabs, Tag, Typography } from "antd";
+import { currentLanguage, failureMessage, useT } from "@mothership/ui/i18n";
+import { useQuery } from "@tanstack/react-query";
+import { Alert, Button, Card, Space, Spin, Tabs, Tag, Typography } from "antd";
+import { ThemePreview, ThemeUsage } from "./themes";
 import { Audit } from "./audit";
 import { Features, FeatureChanges, type Repairs } from "./features";
 import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import { Settings } from "./settings";
-import { declaresModels, extensionText, runtimeCleanupErrors, slotDefinitions, type Candidate, type Installation } from "../contracts";
-import { destinations, manifestOf, navigationChanges, slotTitle } from "./management";
+import { declaresModels, extensionText, runtimeCleanupErrors, slotDefinitions, type Candidate, type Installation, type ThemeImpact } from "../contracts";
+import { destinations, manifestOf, navigationChanges, path, slotTitle } from "./management";
 
 /** A reviewed upload includes the same revisions that the server inspected. */
-export type Change = { current?: Installation; candidate?: Candidate; file?: File; undo?: boolean };
+export type Change = { current?: Installation; candidate?: Candidate; file?: File; undo?: boolean; themeImpact?: ThemeImpact };
+
+/** Only a theme's details or disable confirmation needs a fresh usage snapshot. */
+export function useThemeImpact(api: BrowserApi, item?: Installation) {
+  const t = useT();
+  const id = item && !item.uninstalled && manifestOf(item)?.theme ? item.id : undefined;
+  const query = useQuery({
+    queryKey: [path, "theme-impact", id, item?.revision],
+    enabled: !!id, retry: false, gcTime: 0,
+    queryFn: ({ signal }) => api<ThemeImpact | null>(`${path}/${id}/theme-impact`, "GET", undefined, signal),
+  });
+  if (!id) return {};
+  // Never offer the previous count while a new review is loading or after a failed refresh.
+  if (query.isPending || query.isFetching || !query.isFetchedAfterMount) return { feedback: <Spin/> };
+  if (query.error || !query.data) return { feedback:
+    <Alert type={query.error ? "error" : "warning"} showIcon
+      title={query.error ? <FailureText failure={query.error}/> : t("extensions.themeImpactUnavailable")}
+      action={<Button onClick={() => void query.refetch()}>{t("common.retry")}</Button>}/> };
+  return { impact: query.data };
+}
+
+function ThemeDetails({ api, item }: { api: BrowserApi; item: Installation }) {
+  const { feedback, impact } = useThemeImpact(api, item);
+  return feedback ?? (impact && <ThemeUsage impact={impact}/>);
+}
 
 /** 上一次启动的诊断不会因保存新选择消失；同时说明当前选择，避免重复操作。 */
 export function ActivationDiagnostic({ item, detailed = false }: { item: Installation; detailed?: boolean }) {
@@ -57,7 +83,7 @@ export function Impact({ item }: { item: Installation }) {
       {manifestOf(item)?.appearance && (
         <Typography.Text type="secondary">{t("extensions.ifNoOtherBrandIsActive")}</Typography.Text>
       )}
-      {!item.bindings && !i && !manifestOf(item)?.appearance && (
+      {!item.bindings && !i && !manifestOf(item)?.appearance && !manifestOf(item)?.theme && (
         <Typography.Text type="secondary">{t("extensions.noLinkedEnterpriseResourcesOrDirectory")}</Typography.Text>
       )}
     </Space>
@@ -119,6 +145,7 @@ export function ExtensionDetails({
           </>} />}
         <strong>{t("extensions.linkedResourcesAndImpact")}</strong>
         <Impact item={item} />
+        {manifest?.theme && !item.uninstalled && <ThemeDetails api={api} item={item}/>}
         {declaresModels(manifest) && models}
         {manifest?.schedules && <div>
           <strong>{t("extensions.scheduledTasks")} {manifest.schedules.length}</strong>
@@ -180,7 +207,7 @@ function localized(source?: Candidate["manifest"]) {
 }
 
 /** Preview menu and access changes before the server stores or selects a package. */
-export function Review({ current, candidate }: Change) {
+export function Review({ current, candidate, themeImpact }: Change) {
   const t = useT();
   const previous = localized(current?.history.find(v => v.digest === current.running)?.manifest);
   const manifest = localized(candidate?.manifest);
@@ -203,6 +230,7 @@ export function Review({ current, candidate }: Change) {
         <div>{extensionText(m.locales, currentLanguage(), "name", m.name)} · {t("extensions.hostContract")} {m.host}</div>
         {m.description && <p>{extensionText(m.locales, currentLanguage(), "description", m.description)}</p>}
         {m.changelog && <p>{extensionText(m.locales, currentLanguage(), "changelog", m.changelog)}</p>}
+        {m.theme && <ThemePreview theme={m.theme}/>}
         <div>{t("extensions.entryFiles")}{t("common.colon")}{Object.values(m.entry).join(", ") || t("common.none")}</div>
         {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")}) · {v.purpose}</div>)}
         {Object.entries(m.capabilities?.models ?? {}).map(([k, v]) => <div key={k}>{v.name} ({k}) · {v.purpose}</div>)}
@@ -224,7 +252,7 @@ export function Review({ current, candidate }: Change) {
           if ("at" in entry) for (const action of slotDefinitions[entry.at].permissions) permissions.add(action);
           for (const action of entry.requires) permissions.add(action);
           return <div key={`${"at" in entry ? entry.at : "method" in entry ? entry.method : "page"}:${entry.key}`} className="console-ext-break">
-            {entry.name}{t("common.colon")}{[audiences[access], ...permissions].join(translate("common.listSeparator"))}
+            {entry.name}{t("common.colon")}{[audiences[access], ...permissions].join(t("common.listSeparator"))}
           </div>;
         })}
           {declaresModels(m) && <Alert type="warning" showIcon title={t("extensions.requestsModelAccess")} description={t("extensions.grantAccessAndSetABudget")}/>}
@@ -232,7 +260,7 @@ export function Review({ current, candidate }: Change) {
           {t("extensions.configurationFields")}{t("common.colon")}
           {Object.entries(m.config)
             .map(([k, v]) => extensionText(m.locales, currentLanguage(), "config." + k, v.title) + " (" + v.type + ", " + v.scope + ", " + v.apply + ")")
-            .join(translate("common.listSeparator")) || t("common.none")}
+            .join(t("common.listSeparator")) || t("common.none")}
         </div>
         <div>
           {t("extensions.contributions")}{t("common.colon")}
@@ -240,13 +268,14 @@ export function Review({ current, candidate }: Change) {
             m.directory && t("common.enterpriseDirectories"),
             m.knowledgePolicy && t("extensions.groupPolicy"),
             m.appearance && t("extensions.instanceBranding"),
+            m.theme && t("common.visualTheme"),
             ...(m.schedules ?? []).map(v => v.title),
             ...m.resources.map((v) => v.title),
             ...m.pages.map((v) => v.title),
             ...m.slots.map((v) => v.title),
           ]
             .filter(Boolean)
-            .join(translate("common.listSeparator")) || "API"}
+            .join(t("common.listSeparator")) || "API"}
         </div>
       </div>
     );
@@ -277,9 +306,15 @@ export function Review({ current, candidate }: Change) {
         </Card>
       )}
       {current && <Impact item={current} />}
+      {themeImpact && <ThemeUsage impact={themeImpact}/>}
       {previous && manifest && previous.author !== manifest.author && (
         <Alert type="warning" title={t("extensions.authorChangedVerifyTheSourceAgain")} />
       )}
+      {manifest?.theme ? <Alert type="info" showIcon title={t("extensions.staticTheme")}
+        description={t("extensions.themeReview")}/> :
+        !manifest && current && manifestOf(current)?.theme ?
+          <Alert type="warning" showIcon title={t("extensions.themeDisable")}
+            description={t(themeImpact?.isDefault ? "extensions.themeDefaultLoss" : "extensions.themeSelectionLoss")}/> :
       <Alert
         type="warning"
         showIcon
@@ -289,7 +324,7 @@ export function Review({ current, candidate }: Change) {
             ? t("extensions.serverCodeRunsWithControlPlane")
             : t("extensions.settingsAndVersionHistoryAreRetained")
         }
-      />
+      />}
     </Space>
   );
 }

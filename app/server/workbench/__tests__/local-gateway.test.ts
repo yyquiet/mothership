@@ -194,6 +194,8 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     const account = await fetch(new URL("/api/v1/workbench/resources/account", address), { headers });
     const appearance = new URL("/api/v1/workbench/appearance", address);
     expect((await (await fetch(appearance, { headers })).json()).data).toEqual({ name: "示例", preset: "ocean" });
+    appearance.searchParams.set("visualTheme", "1");
+    expect((await (await fetch(appearance, { headers })).json()).data).toEqual({ brand: { name: "示例", preset: "ocean" }, visualTheme: null });
     expect((await fetch(appearance, { headers: { Host: url.host } })).status).toBe(401);
     expect(account.status).toBe(200);
     expect((await account.json()).data).toEqual({ workbench: { source: "local", name: "ly-mac" } });

@@ -93,6 +93,9 @@ test("extension locations are scoped, bounded and projected only under details.p
   expect(projectErrorParams(code, { location: "capabilities.models" })).toEqual({ location: "capabilities.models" });
   expect(projectErrorParams(code, { location: "capabilities.models.private" })).toEqual({ location: "capabilities" });
   expect(projectErrorParams(code, { location: "manifest.json.config.private" })).toEqual({ location: "manifest.json" });
+  expect(projectErrorParams(code, { location: "theme" })).toEqual({ location: "theme" });
+  expect(projectErrorParams(code, { location: "theme.assets.scene" })).toEqual({ location: "theme" });
+  expect(projectErrorParams(code, { location: "contributes.theme" })).toEqual({ location: "contributes" });
   for (const path of ["input.a/private", "output." + "a".repeat(65), "input..private", "private", "config.user/private"])
     expect(JSON.stringify(project(path))).not.toContain("private");
   expect(projectErrorParams("EXTENSION_CONFIG_INVALID", { location: "output.name" })).toBeUndefined();

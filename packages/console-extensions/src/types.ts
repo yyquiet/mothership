@@ -18,6 +18,7 @@ export interface Dependencies {
   services?: import("./services/service-rpc").BuiltinServices[];
   db: PostgresJsDatabase;
   identity: {
+    activePlatformPermission?: typeof import("@mothership/identity").activePlatformPermission;
     actor(headers: Headers): Promise<Actor | null>;
     membership(organizationId: string, userId: string): Promise<ExtensionMember | null>;
   };

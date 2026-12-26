@@ -7,7 +7,14 @@ export type FeatureReport = {
   status: FeatureStatus;
   dependencies: (FeatureDependency & { issues: FeatureIssue[]; disabledTasks?: string[]; affectedTasks?: string[] })[];
 };
+/** The colon keeps this member choice outside the SDK extension-key namespace. */
+export const builtinForestKey = "builtin:forest";
+
+export type ThemeImpact = { revision: number; isDefault: boolean; allowed: boolean; selections: number };
+export type ThemeConfirmation = Pick<ThemeImpact, "revision" | "selections">;
+
 export type EventDetails = {
+  theme?: { key: string; before: ThemeImpact; after: ThemeImpact };
   features?: string[]; entry?: string; code?: string; trace?: string; reasons?: FeatureIssue[];
   modelId?: string; previous?: number; budget?: number; paused?: boolean; methods?: string[]; provider?: string | null;
 };

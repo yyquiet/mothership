@@ -2,7 +2,7 @@ import { Elysia } from "elysia";
 import { z } from "zod";
 import { can } from "@mothership/authorization";
 import { maxBytes } from "@mothership/console-sdk";
-import { inspect } from "../services/archive";
+import { inspectArchive } from "../services/archive";
 import { events } from "../repositories/events";
 import type { createRuntime } from "../services/runtime";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
@@ -12,7 +12,13 @@ const revisionSchema = z.int().nonnegative();
 const organization = z.uuid();
 const configScope = z.enum(["platform", "organization", "user"]);
 const patch = z.strictObject({ revision: revisionSchema, values: z.record(z.string(), z.unknown()) });
-const selection = z.strictObject({ digest: sha.nullable(), revision: revisionSchema, configRevision: revisionSchema.optional() });
+const selection = z.strictObject({
+  digest: sha.nullable(), revision: revisionSchema, configRevision: revisionSchema.optional(),
+  themeRevision: revisionSchema.optional(), themeSelections: z.int().nonnegative().optional(),
+});
+const auditFilter = z.strictObject({ actor: z.string().max(256).optional(), action: z.string().max(64).optional(),
+  feature: z.string().max(64).optional(), page: z.coerce.number().int().min(1).max(100000).default(1) });
+
 /** Control plane management and versioned plugin calls use the same identity boundary. */
 export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof createRuntime>) {
   async function actor(request: Request, manage = false) {
@@ -52,6 +58,26 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       if (error instanceof ExtensionError) return status(error.status, { error: error.message, code: error.code, ...(error.params && { params: error.params }) });
     })
     .get("/api/console-extensions/appearance", () => runtime.appearance())
+    .get("/api/console-extensions/theme/login", () => runtime.themes.login())
+    .get("/api/console-extensions/theme", async ({ request }) => {
+      const user = await actor(request);
+      const digests = new URL(request.url).searchParams.getAll("digest");
+      if (digests.length > 1 || (digests.length && !sha.safeParse(digests[0]).success))
+        throw new ExtensionError(422, "Invalid theme digest.", "EXTENSION_THEME_SELECTION_INVALID");
+      return runtime.themes.member(user.userId, digests[0]);
+    })
+    .put("/api/console-extensions/theme", async ({ request, body }) => {
+      const user = await actor(request);
+      return manage.write(() => runtime.themes.select(user.userId, body));
+    })
+    .get("/api/console-extensions/theme/policy", async ({ request }) => {
+      await actor(request, true);
+      return runtime.themes.policy();
+    })
+    .put("/api/console-extensions/theme/policy", async ({ request, body }) => {
+      const user = await actor(request, true);
+      return manage.write(() => runtime.themes.configure(user.userId, body));
+    })
     .get("/api/console-extensions/catalog", async ({ request }) => runtime.catalog(await principal(request)))
     .get("/api/console-extensions/directory-status", async ({ request }) => {
       await actor(request, true);
@@ -60,10 +86,21 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     .get("/api/console-extensions", async ({ request }) => {
       return runtime.summary(await actor(request, true));
     })
+    .get("/api/console-extensions/:id/themes/:digest", async ({ request, params }) => {
+      await actor(request, true);
+      if (!z.uuid().safeParse(params.id).success || !sha.safeParse(params.digest).success)
+        throw new ExtensionError(422, "版本选择无效", "EXTENSION_SELECTION_INVALID");
+      return runtime.repo.themePreview(params.id, params.digest);
+    })
+    .get("/api/console-extensions/:id/theme-impact", async ({ request, params }) => {
+      await actor(request, true);
+      if (!z.uuid().safeParse(params.id).success)
+        throw new ExtensionError(422, "Invalid theme installation.", "EXTENSION_SELECTION_INVALID");
+      return manage.themeImpact(params.id);
+    })
     .get("/api/console-extensions/:id/events", async ({ request, params, query }) => {
       const user = await actor(request, true);
-      const filter = z.strictObject({ feature: z.string().max(64).optional(), actor: z.string().max(256).optional(),
-        action: z.string().max(64).optional(), page: z.coerce.number().int().min(1).max(100000).default(1) }).safeParse(query);
+      const filter = auditFilter.safeParse(query);
       if (!z.uuid().safeParse(params.id).success || !filter.success)
         throw new ExtensionError(422, "Invalid audit filter.", "EXTENSION_AUDIT_FILTER_INVALID");
       const result = await events(deps.db, params.id, filter.data);
@@ -120,7 +157,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
         if (!(file instanceof File) || file.size > maxBytes)
           throw new ExtensionError(422, `需要 ${maxBytes / 1024 / 1024} MiB 以内的 SDK 扩展包`, "EXTENSION_PACKAGE_SIZE_LIMIT", { maxBytes });
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const archive = inspect(bytes);
+        const archive = await inspectArchive(bytes);
         const candidate = { manifest: archive.manifest, digest: archive.digest, contracts: archive.contracts };
         if (digest === undefined) return { ...candidate, ...(await runtime.repo.preview(candidate)) };
         if (configRevision !== undefined && !/^\d+$/.test(configRevision)) throw new ExtensionError(422, "无效的配置修订", "EXTENSION_CONFIG_REVISION_INVALID");
@@ -150,7 +187,10 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
         if (current && current.running !== result.data.digest) await manage.checkImpact(user, current.id);
         if (result.data.digest === null) {
           if (!current) throw new ExtensionError(404, "未安装此扩展", "EXTENSION_NOT_INSTALLED");
-          return runtime.disable(current, result.data.revision, user.userId, result.data.configRevision);
+          const { revision, configRevision, themeRevision, themeSelections } = result.data;
+          const confirmed = themeRevision !== undefined && themeSelections !== undefined
+            ? { revision: themeRevision, selections: themeSelections } : undefined;
+          return runtime.disable(current, revision, user.userId, configRevision, confirmed);
         }
         return runtime.select(
           params.key,

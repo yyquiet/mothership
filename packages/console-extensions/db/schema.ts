@@ -1,4 +1,5 @@
-import { boolean, foreignKey, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 import type { Contracts, Manifest } from "@mothership/console-sdk";
 import type { BindingPolicy, LoadFailureRecord, RuntimeCleanup } from "../contracts";
 
@@ -63,6 +64,23 @@ export const servicePolicy = pgTable("console_extension_service_policy", {
   revision: integer().notNull(),
   policy: jsonb().$type<BindingPolicy>().notNull(),
 });
+
+/** Platform policy is serialized with extension selection and activation. */
+export const themePolicy = pgTable("console_extension_theme_policy", {
+  id: integer().primaryKey(),
+  defaultKey: text("default_key"),
+  allowedKeys: jsonb("allowed_keys").$type<string[]>().notNull().default([]),
+  revision: integer().notNull(),
+}, table => [
+  check("console_extension_theme_policy_singleton", sql`${table.id} = 1`),
+  foreignKey({ name: "theme_policy_default_fk", columns: [table.defaultKey], foreignColumns: [installation.key] }),
+]);
+
+/** No row follows the platform. An explicit NULL selects built-in Forest without a synthetic installation. */
+export const themePreference = pgTable("console_extension_theme_preference", {
+  userId: text("user_id").primaryKey(),
+  key: text().references(() => installation.key),
+}, table => [index("console_extension_theme_preference_key_idx").on(table.key)]);
 
 /** Audit intent and activation without capturing configuration values. */
 export const extensionEvent = pgTable("console_extension_event", {

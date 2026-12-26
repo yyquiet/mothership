@@ -130,3 +130,53 @@ test.skipIf(!url)("从 0007 逐步升级，新增运行清理状态时保留 000
     await rm(previous, { recursive: true, force: true });
   }
 });
+
+test.skipIf(!url)("theme preferences distinguish following, built-in Forest and an external installation", async () => {
+  const admin = openDatabase(url!);
+  try {
+    await using database = await temporaryDatabase(url!, admin.client);
+    const { db } = database;
+    await db.execute(sql`insert into console_extension (key) values ('external')`);
+    await db.execute(sql`insert into console_extension_theme_preference (user_id,key)
+      values ('one',null),('two','external')`);
+    await migrate(db, { migrationsFolder });
+    expect([...(await db.execute(sql`select * from console_extension_theme_preference order by user_id`))])
+      .toEqual([{ user_id: "one", key: null }, { user_id: "two", key: "external" }]);
+    await expect(db.execute(sql`insert into console_extension_theme_preference (user_id,key)
+      values ('three','unknown')`).execute()).rejects.toMatchObject({ cause: { code: "23503" } });
+  } finally {
+    await admin.client.end();
+  }
+});
+
+test.skipIf(!url)("0015 upgrades the pre-theme schema once, preserving existing brands and model diagnostics", async () => {
+  const admin = openDatabase(url!);
+  const previous = await mkdtemp(join(tmpdir(), "mothership-before-themes-"));
+  try {
+    const journal = await Bun.file(join(migrationsFolder, "meta/_journal.json")).json();
+    journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx < 15);
+    await mkdir(join(previous, "meta"));
+    await writeFile(join(previous, "meta/_journal.json"), JSON.stringify(journal));
+    for (const { tag } of journal.entries) await copyFile(join(migrationsFolder, tag + ".sql"), join(previous, tag + ".sql"));
+    await using database = await temporaryDatabase(url!, admin.client, previous);
+    const { db } = database;
+    await db.execute(sql`insert into console_extension (key, revision) values ('acme', 4)`);
+    await db.execute(sql`insert into gateway_models (name, alias, config, api_key_ciphertext, last_error)
+      values ('name', 'existing', '{}', '', '模型网关同步失败，请确认 LiteLLM 服务与数据库可用后重试。')`);
+    const models = () => db.execute(sql`select * from gateway_models`);
+    const original = [...await models()];
+    for (let attempt = 0; attempt < 2; attempt++) await migrate(db, { migrationsFolder });
+    expect([...await models()]).toEqual(original);
+    expect((await db.execute(sql`select revision from console_extension where key = 'acme'`))[0]?.revision).toBe(4);
+    expect((await db.execute(sql`select count(*)::int as n from drizzle.__drizzle_migrations`))[0]?.n)
+      .toBe(readMigrationFiles({ migrationsFolder }).length);
+    await db.execute(sql`insert into console_extension_theme_policy (id, revision, default_key) values (1, 1, 'acme')`);
+    expect((await db.execute(sql`select allowed_keys from console_extension_theme_policy`))[0]?.allowed_keys).toEqual([]);
+    await expect(db.execute(sql`insert into console_extension_theme_policy (id, revision) values (2, 1)`).execute())
+      .rejects.toMatchObject({ cause: { code: "23514" } });
+    await db.execute(sql`insert into console_extension_theme_preference (user_id, key) values ('forest', null), ('acme', 'acme')`);
+  } finally {
+    await admin.client.end();
+    await rm(previous, { recursive: true, force: true });
+  }
+});

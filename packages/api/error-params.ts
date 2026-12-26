@@ -96,7 +96,7 @@ export function projectErrorParams(code: string, input: unknown): FailureParams 
       return /^(?:scope|config(?:\.[A-Za-z][A-Za-z0-9_]{0,63})?)$/.test(location) ? { location } : undefined;
     if (/^(?:input|output)(?:\.(?:[A-Za-z][A-Za-z0-9_]{0,63}|[0-9]{1,10})){0,16}$/.test(location)) return { location };
     if (location === "capabilities.models") return { location };
-    const section = /^(manifest\.json|contracts\.json|extension\.zip|web\.mjs|server\.mjs|services|operations|features|capabilities|config|entry|resources|schedules|pages|slots|host)(?:\.|$)/.exec(location);
+    const section = /^(manifest\.json|contracts\.json|extension\.zip|web\.mjs|server\.mjs|services|operations|features|capabilities|config|entry|resources|schedules|pages|slots|host|theme|contributes)(?:\.|$)/.exec(location);
     return section ? { location: section[1]! } : undefined;
   }
   if (code === "EXTENSION_SERVICE_REQUIRED" && Object.hasOwn(source, "reason")) {

@@ -1,6 +1,12 @@
-import { expect, test } from "bun:test";
+import { forestTheme } from "@mothership/ui/theme";
+import { standard, illustrated } from "./theme-fixture";
+import { expect, spyOn, test } from "bun:test";
+import * as sdk from "@mothership/console-sdk";
 import { sql } from "drizzle-orm";
+import { PgSelectBuilder } from "drizzle-orm/pg-core";
+import { drizzle, PostgresJsSession } from "drizzle-orm/postgres-js";
 import { createConsoleExtensions, exposeServices, modelInstallations, recordModelChange, type BuiltinServices } from "@mothership/console-extensions";
+import { serveWorkbenchAppearance } from "../workbench/appearance";
 import { businessHost } from "../business-host";
 import { createAgentsModule } from "@mothership/agents";
 import { createExtensionResourcesModule } from "@mothership/extension-resources";
@@ -9,7 +15,7 @@ import { createModelsModule } from "@mothership/models";
 import { createScheduler } from "@mothership/scheduler";
 import type { Overview } from "@mothership/scheduler/contracts";
 import { extensionBudget, gatewayModel } from "../../../packages/models/db/schema";
-import { artifact, extensionEvent, extensionFile, installation } from "../../../packages/console-extensions/db/schema";
+import { artifact, extensionEvent, extensionFile, installation, themePolicy, themePreference } from "../../../packages/console-extensions/db/schema";
 import { pack, unpack, z, defineExtension } from "@mothership/console-sdk";
 import { createS3ObjectStore, ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import type { Permissions } from "@mothership/authorization";
@@ -77,6 +83,8 @@ async function packageHost(services: BuiltinServices[] = []) {
   const session = { loggedIn: true, account: "owner", teamAdmin: true };
   const team = crypto.randomUUID();
   const identity = {
+    activePlatformPermission: async (_tx: unknown, userId: string, action: string) =>
+      session.loggedIn && userId === session.account && !!permissions[action],
     actor: async () =>
       session.loggedIn ? { userId: session.account, name: "Admin", email: "user@example.test", platformAdmin: false, permissions: { ...permissions } } : null,
     membership: async (organizationId: string) => organizationId === team && session.account === "owner" ? {
@@ -131,6 +139,547 @@ async function packageHost(services: BuiltinServices[] = []) {
     },
   };
 }
+
+test.skipIf(!url)("legacy brand ZIPs retain exact and ranged host compatibility through the full lifecycle", async () => {
+  await using f = await packageHost();
+  const restart = async () => { await f.host.close(); f.host = await f.boot(); };
+  const key = "legacy-brand";
+  const versions = ["2.0.0", "~2.0.0", "^2.0.0", "2.1.0", "~2.1.0", "^2.1.0"];
+  const archives = versions.map((host, index) => pack({ key, name: "Legacy", host, version: "1.0." + index,
+    contributes: { appearance: { name: "Acme " + index } } }));
+  for (const [index, bytes] of archives.entries()) {
+    expect((await f.upload(bytes, index)).status).toBe(200);
+    await restart();
+    expect(await f.host.appearance()).toEqual({ name: "Acme " + index });
+  }
+  const item = (await f.host.call(base)).data.items[0];
+  expect(item.history.map((h: { available: boolean }) => h.available)).toEqual(versions.map(() => true));
+  const select = (digest: string | null, revision: number) =>
+    f.host.call(`${base}/${key}/selection`, "PUT", { digest, revision });
+  expect((await select(item.history[0].digest, 6)).status).toBe(200);
+  await restart();
+  expect(await f.host.appearance()).toEqual({ name: "Acme 0" });
+  expect((await select(null, 7)).status).toBe(200);
+  await restart();
+  f.permissions["extension.uninstall"] = "all";
+  expect((await f.host.call(`${base}/${item.id}/uninstall`, "POST", { revision: 8 })).status).toBe(200);
+  expect((await f.upload(archives[0]!, 9)).status).toBe(200);
+  await restart();
+  expect(await f.host.appearance()).toEqual({ name: "Acme 0" });
+}, 30000);
+
+test.skipIf(!url)("managed brand and theme share one installation read and keep separate account choices", async () => {
+  await using f = await packageHost();
+  expect((await f.upload(pack({ key: "company", name: "Brand", version: "1.0.0", host: "~2.0.0",
+    contributes: { appearance: { name: "Acme" } } }))).status).toBe(200);
+  expect((await f.upload(pack(illustrated))).status).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await f.host.call(base + "/theme/policy", "PUT", {
+    revision: 0, defaultKey: null, allowedKeys: [illustrated.key],
+  })).status).toBe(200);
+  expect((await f.host.call(base + "/theme", "PUT", { key: illustrated.key })).status).toBe(200);
+  using reads = spyOn(PgSelectBuilder.prototype, "from");
+  for (const user of ["owner", "other"]) {
+    reads.mockClear();
+    const result = await f.host.workbenchAppearance(user);
+    expect(result.brand).toEqual({ name: "Acme" });
+    expect(result.theme?.themeKey).toBe(user === "owner" ? illustrated.key : undefined);
+    for (const table of [installation, themePolicy, themePreference])
+      expect(reads.mock.calls.filter(([source]) => source === table)).toHaveLength(1);
+  }
+  await f.db.transaction(async lock => {
+    await lock.execute(sql`lock table console_extension_theme_policy in access exclusive mode`);
+    expect(await f.host.workbenchAppearance("owner")).toEqual({ brand: { name: "Acme" }, theme: null });
+  });
+  expect((await f.host.workbenchAppearance("owner")).theme?.themeKey).toBe(illustrated.key);
+});
+
+test("theme impact and audit require management access, and member digest hints are validated after login", async () => {
+  const permissions: Permissions = { "extension.read": "all" };
+  let loggedIn = false;
+  const identity = {
+    actor: async () => loggedIn ? { userId: "member", email: "member@example.test", platformAdmin: false, permissions } : null,
+    membership: async () => null,
+  };
+  const host = createConsoleExtensions({ db: drizzle.mock(), identity, secret: "fixture", origin, objectStore: null });
+  const app = createApp(host.plugin);
+  const id = crypto.randomUUID();
+  async function denied(path: string, status: number, code: string) {
+    const response = await app.handle(new Request(origin + base + path));
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ error: { code }, requestId: response.headers.get("X-Request-Id") });
+  }
+  const protectedPaths = [`/${id}/events?action=theme-allow`, `/${id}/theme-impact`];
+  for (const path of [...protectedPaths, "/theme?digest=bad"]) await denied(path, 401, "UNAUTHENTICATED");
+  loggedIn = true;
+  for (const path of protectedPaths) await denied(path, 403, "PERMISSION_DENIED");
+  for (const value of ["", "a".repeat(63), "A".repeat(64), "a".repeat(64) + "&digest=" + "b".repeat(64)])
+    await denied("/theme?digest=" + value, 422, "EXTENSION_THEME_SELECTION_INVALID");
+  permissions["extension.manage"] = "all";
+  await denied("/invalid/theme-impact", 422, "EXTENSION_SELECTION_INVALID");
+  await denied(`/${id}/events?page=0`, 422, "EXTENSION_AUDIT_FILTER_INVALID");
+  await host.close();
+});
+
+test.skipIf(!url)("extension summary skips theme SQL and only an installed theme's impact reads policy and preferences", async () => {
+  await using f = await packageHost();
+  const installed = await f.upload(pack(illustrated));
+  const ordinary = await f.upload(pack({ key: "company", name: "Brand", version: "1.0.0", host: "^2",
+    contributes: { appearance: { name: "Acme" } } }));
+  expect(installed.status).toBe(200);
+  expect(ordinary.status).toBe(200);
+  const impact = (id: string) => f.host.call(`${base}/${id}/theme-impact`);
+  // A pending theme has no live generation yet. Disabling it still requires a confirmed snapshot.
+  expect((await impact(installed.data.id)).data).toEqual({ isDefault: false, allowed: false, revision: 0, selections: 0 });
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await f.host.call(base + "/theme/policy", "PUT", {
+    revision: 0, defaultKey: illustrated.key, allowedKeys: [illustrated.key],
+  })).status).toBe(200);
+  expect((await f.host.call(base + "/theme", "PUT", { key: illustrated.key })).status).toBe(200);
+  using queries = spyOn(PostgresJsSession.prototype, "prepareQuery");
+  const themeSql = () => queries.mock.calls.map(([query]) => query).filter(query => query.sql.includes("console_extension_theme_"));
+  for (let i = 0; i < 3; i++) {
+    const summary = await f.host.call(base);
+    expect(summary.status).toBe(200);
+    expect(summary.data.items).toContainEqual(expect.objectContaining({ id: installed.data.id }));
+    expect(summary.text).not.toContain('"themeImpact"');
+  }
+  expect(themeSql()).toEqual([]);
+  for (const id of [ordinary.data.id, crypto.randomUUID()])
+    expect(await impact(id)).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  delete f.permissions["extension.manage"];
+  expect((await impact(installed.data.id)).status).toBe(403);
+  expect(themeSql()).toEqual([]);
+  f.permissions["extension.manage"] = "all";
+  const result = await impact(installed.data.id);
+  expect(result.status).toBe(200);
+  expect(result.data).toEqual({ isDefault: true, allowed: true, revision: 1, selections: 1 });
+  expect(JSON.parse(result.text).requestId).toBe(result.trace);
+  const reads = themeSql();
+  expect(reads).toHaveLength(2);
+  expect(reads[0].sql).toContain("console_extension_theme_policy");
+  expect(reads[1].sql).toContain("console_extension_theme_preference");
+  expect(reads[1].sql).toContain("count(*)");
+  expect(reads[1].params).toEqual([illustrated.key]);
+});
+
+test.skipIf(!url)("revoking management while a theme change waits on selection leaves policy and preferences intact", async () => {
+  await using f = await packageHost();
+  const key = illustrated.key;
+  const policy = base + "/theme/policy";
+  expect((await f.upload(pack(illustrated))).status).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await f.host.call(policy, "PUT", { revision: 0, defaultKey: key, allowedKeys: [key] })).status).toBe(200);
+  expect((await f.host.call(base + "/theme", "PUT", { key })).status).toBe(200);
+  const before = await f.db.select().from(extensionEvent);
+  const [archive] = f.objects.keys();
+  expect(f.objects.delete(archive!)).toBe(true);
+  for (const write of [
+    () => f.upload(pack(illustrated), 1),
+    () => f.host.call(policy, "PUT", { revision: 1, defaultKey: null, allowedKeys: [] }),
+    () => f.host.call(base + "/" + key + "/selection", "PUT", { digest: null, revision: 1, themeRevision: 1, themeSelections: 1 }),
+  ]) {
+    const { pending } = await f.db.transaction(async lock => {
+      await lock.execute(sql`select pg_advisory_xact_lock(78269134)`);
+      const pending = write();
+      // Revoke only after the route accepted the caller and the transaction is waiting.
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const rows = await lock.execute(sql`select 1 from pg_locks where locktype = 'advisory' and objid = 78269134
+          and database = (select oid from pg_database where datname = current_database()) and not granted`);
+        if (rows.length) {
+          delete f.permissions["extension.manage"];
+          return { pending };
+        }
+        await Bun.sleep(4);
+      }
+      throw Error("Theme write did not wait on the selection lock");
+    });
+    expect(await pending).toMatchObject({ status: 403, error: { code: "PERMISSION_DENIED" } });
+    f.permissions["extension.manage"] = "all";
+    expect((await f.host.call(policy)).data).toMatchObject({ revision: 1, defaultKey: key, allowedKeys: [key] });
+    expect((await f.host.call(base + "/theme")).data.selectedKey).toBe(key);
+    expect(await f.db.select().from(extensionEvent)).toHaveLength(before.length);
+    expect(f.objects.has(archive!)).toBe(false);
+  }
+  expect((await f.upload(pack(illustrated), 1)).status).toBe(200);
+  expect(f.objects.has(archive!)).toBe(true);
+});
+
+test.skipIf(!url)("a missing theme upgrade keeps only the validated running version and cleanup retry cannot erase a reinstall", async () => {
+  await using f = await packageHost();
+  const restart = async () => { await f.host.close(); f.host = await f.boot(); };
+  const path = base + "/theme";
+  const summary = async () => (await f.host.call(base)).data.items[0];
+  const preview = await f.upload(pack(standard), 0, false);
+  expect(preview.status).toBe(200);
+  expect((await f.host.call(base)).data.items).toEqual([]);
+  expect((await f.host.call(path + "/login")).data).toBeNull();
+  const installed = await f.upload(pack(standard));
+  await restart();
+  const old = await summary();
+  expect(old.running).toBe(preview.data.digest);
+  expect((await f.host.call(path + "/policy", "PUT", { revision: 0, defaultKey: standard.key, allowedKeys: [] })).status).toBe(200);
+  expect((await f.host.call(path + "/login")).data).not.toBeNull();
+  const conflict = await f.upload(pack({ ...standard, name: "Different" }), 1);
+  expect(conflict.error.code).toBe("EXTENSION_VERSION_CONFLICT");
+  expect((await f.upload(pack({ ...standard, version: "1.0.2" }), 1)).status).toBe(200);
+  const next = await summary();
+  expect(next.running).toBe(old.running);
+  expect(f.objects.delete(`console-extensions/${next.desired}.zip`)).toBe(true);
+  await restart();
+  expect(await summary()).toMatchObject({ running: old.running, desired: next.desired, failure: { code: "EXTENSION_ARCHIVE_MISSING" } });
+  expect((await summary()).generation).not.toBe(old.generation);
+  expect((await f.host.call(path)).data.theme).toEqual(standard.contributes.theme);
+  expect((await f.host.call(path + "/login")).data).not.toBeNull();
+  const events = (await f.host.call(`${base}/${installed.data.id}/events?action=failed`)).data.items;
+  expect(events[0].digest).toBe(next.desired);
+  const select = (digest: string | null, revision: number, impact?: { revision: number; selections: number }) =>
+    f.host.call(`${base}/${standard.key}/selection`, "PUT", { digest, revision, themeRevision: impact?.revision, themeSelections: impact?.selections });
+  expect((await select(old.running, 2)).status).toBe(200);
+  await restart();
+  const restored = await summary();
+  expect(restored.running).toBe(old.running);
+  expect(restored.generation).not.toBe(old.generation);
+  expect((await f.host.call(path + "/login")).data).not.toBeNull();
+  const uninstall = (revision: number) => f.host.call(`${base}/${installed.data.id}/uninstall`, "POST", { revision });
+  f.permissions["extension.uninstall"] = "all";
+  expect((await uninstall(3)).status).toBe(409);
+  const impact = await f.host.call(`${base}/${restored.id}/theme-impact`);
+  expect((await select(null, 3, impact.data)).status).toBe(200);
+  expect((await f.host.call(path + "?digest=" + old.running)).data).toEqual({
+    defaultKey: null, selectedKey: null, choices: [], theme: null,
+  });
+  expect((await f.host.call(path + "/policy")).data.defaultKey).toBeNull();
+  await restart();
+  const remove = f.objectStore.delete;
+  f.objectStore.delete = async () => { throw new Error("offline"); };
+  expect((await uninstall(4)).data.cleanupPending).toBe(true);
+  f.objectStore.delete = remove;
+  expect((await uninstall(5)).data.cleanupPending).toBe(false);
+  expect((await f.upload(pack(standard), 5)).status).toBe(200);
+  expect((await uninstall(5)).status).toBe(409);
+  await restart();
+  expect((await summary()).running).toBe(old.running);
+  expect((await f.host.call(path + "/login")).data).toBeNull();
+}, 30000);
+
+test.skipIf(!url)("member and workbench appearance release blocked connections before the HTTP fallback", async () => {
+  await using f = await packageHost();
+  const auth = await enterpriseFixture(f.db);
+  expect((await f.upload(pack(illustrated))).status).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await f.host.call(base + "/theme/policy", "PUT", {
+    revision: 0, defaultKey: illustrated.key, allowedKeys: [illustrated.key],
+  })).status).toBe(200);
+  const headers = new Headers({ cookie: auth.cookie });
+  const appearance = async () => {
+    const response = await serveWorkbenchAppearance(new URLSearchParams({ visualTheme: "1" }), auth.actor.userId, f.host);
+    return response.json();
+  };
+  const burst = () => Promise.all(Array.from({ length: 24 }, appearance));
+  expect((await burst()).every(result => result.themeKey === illustrated.key)).toBe(true);
+  await f.db.transaction(async lock => {
+    await lock.execute(sql`lock table console_extension_theme_policy in access exclusive mode`);
+    const members = Promise.all(Array.from({ length: 16 }, () => f.host.call(base + "/theme")));
+    const refresh = burst();
+    const loginBurst = Promise.all(Array.from({ length: 16 }, () => f.host.call(base + "/theme/login")));
+    // Keep the lock until after the checks. Racing a JS deadline alone would
+    // strand all nine other pool connections and prevent this login check.
+    const actor = await Promise.race([auth.identity.actor(headers), Bun.sleep(2000).then(() => null)]);
+    expect(actor?.userId).toBe(auth.actor.userId);
+    const polls = await Promise.race([members, Bun.sleep(2000).then(() => [])]);
+    expect(polls).toHaveLength(16);
+    for (const result of polls) expect(result).toMatchObject({ status: 200, data: { defaultKey: null, selectedKey: null, choices: [], theme: null } });
+    expect((await refresh).every(result => result.visualTheme === null)).toBe(true);
+    expect((await loginBurst).every(result => result.status === 200 && result.data === null)).toBe(true);
+    const managerPolicyRead = await Promise.race([f.host.call(base + "/theme/policy"), Bun.sleep(3000).then(() => null)]);
+    expect(managerPolicyRead).toMatchObject({ status: 503, error: { code: "EXTENSION_THEME_STORAGE_TIMEOUT" } });
+    const blocked = await lock.execute(sql`select pid from pg_locks
+      where relation = 'console_extension_theme_policy'::regclass and not granted
+        and database = (select oid from pg_database where datname = current_database())`);
+    expect(blocked).toHaveLength(0);
+    expect(await auth.signInMember()).toBeTruthy();
+  });
+  await f.db.transaction(async lock => {
+    await lock.execute(sql`select pg_advisory_xact_lock(78269134)`);
+    const memberChoice = f.host.call(base + "/theme", "PUT", { key: illustrated.key });
+    const managerPolicy = f.host.call(base + "/theme/policy", "PUT", { revision: 1, defaultKey: illustrated.key, allowedKeys: [illustrated.key] });
+    const disable = f.host.call(`${base}/${illustrated.key}/selection`, "PUT", { digest: null, revision: 1, themeRevision: 1, themeSelections: 0 });
+    const missingRevision = f.host.call(`${base}/${illustrated.key}/selection`, "PUT", { digest: null, revision: 1 });
+    for (const request of [memberChoice, managerPolicy, disable, missingRevision]) {
+      const response = await Promise.race([request, Bun.sleep(3000).then(() => null)]);
+      expect(response).toMatchObject({ status: 503, error: { code: "EXTENSION_THEME_STORAGE_TIMEOUT" } });
+      expect(response?.trace).toBeTruthy();
+    }
+  });
+  await f.db.transaction(async lock => {
+    await lock.execute(sql`select id from console_extension where key = ${illustrated.key} for update`);
+    const disable = f.host.call(`${base}/${illustrated.key}/selection`, "PUT", { digest: null, revision: 1, themeRevision: 1, themeSelections: 0 });
+    expect(await Promise.race([disable, Bun.sleep(3000).then(() => null)])).toMatchObject({
+      status: 503, error: { code: "EXTENSION_THEME_STORAGE_TIMEOUT" },
+    });
+  });
+  expect((await f.host.call(base + "/theme", "PUT", { key: illustrated.key })).status).toBe(200);
+  expect((await f.host.call(base + "/theme/policy", "PUT", { revision: 1, defaultKey: illustrated.key, allowedKeys: [illustrated.key] })).status).toBe(200);
+  expect((await f.upload(pack({ key: "directory", name: "Directory", version: "1.0.0", host: "^2", contributes: { directory: true } }))).status).toBe(200);
+  const items = (await f.host.call(base)).data.items;
+  const theme = items.find((item: { key: string }) => item.key === illustrated.key);
+  const impact = () => f.host.call(`${base}/${theme.id}/theme-impact`);
+  await f.db.transaction(async lock => {
+    await lock.execute(sql`lock table console_extension_theme_preference in access exclusive mode`);
+    const summary = await Promise.race([f.host.call(base), Bun.sleep(2000).then(() => null)]);
+    expect(summary?.status).toBe(200);
+    expect(summary?.text).not.toContain('"themeImpact"');
+    expect(await Promise.race([impact(), Bun.sleep(2000).then(() => null)])).toMatchObject({ status: 200, data: null });
+    // A previously reviewed disable may arrive even while new reviews are blocked.
+    const themeDisable = f.host.call(`${base}/${illustrated.key}/selection`, "PUT", { digest: null, revision: 1, themeRevision: 1, themeSelections: 0 });
+    const policyChange = f.host.call(base + "/theme/policy", "PUT", { revision: 1, defaultKey: null, allowedKeys: [] });
+    for (const request of [themeDisable, policyChange]) {
+      const response = await Promise.race([request, Bun.sleep(3000).then(() => null)]);
+      expect(response).toMatchObject({ status: 503, error: { code: "EXTENSION_THEME_STORAGE_TIMEOUT" } });
+      expect(response?.trace).toBeTruthy();
+    }
+    const disable = f.host.call(base + "/directory/selection", "PUT", { digest: null, revision: 1 });
+    expect((await Promise.race([disable, Bun.sleep(2000).then(() => null)]))?.status).toBe(200);
+  });
+  expect((await impact()).data).toEqual({ isDefault: true, allowed: true, revision: 1, selections: 1 });
+  expect((await appearance()).themeKey).toBe(illustrated.key);
+  expect((await f.host.call(base + "/theme")).data.defaultKey).toBe(illustrated.key);
+}, 30000);
+
+test.skipIf(!url)("extension history lists many theme versions alongside login and authenticated appearance", async () => {
+  await using f = await packageHost();
+  const auth = await enterpriseFixture(f.db);
+  using checks = spyOn(sdk, "isSupportedManifest");
+  for (let i = 0; i < 8; i++)
+    expect((await f.upload(pack({ ...illustrated, version: "1.0." + i }), i)).status).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await f.host.call(base + "/theme/policy", "PUT", {
+    revision: 0, defaultKey: illustrated.key, allowedKeys: [],
+  })).status).toBe(200);
+  // Uploaded candidates were already decoded during inspection, never again under selectionLock.
+  expect(checks.mock.calls.some(([m, mode]) => m.key === illustrated.key && mode !== "history")).toBe(false);
+  checks.mockClear();
+  const [lists, cookie, actor, appearance] = await Promise.all([
+    Promise.all(Array.from({ length: 4 }, () => f.host.call(base))),
+    auth.signInMember(),
+    auth.identity.actor(new Headers({ cookie: auth.cookie })),
+    f.host.workbenchAppearance(auth.actor.userId),
+  ]);
+  expect(cookie).toBeTruthy();
+  expect(actor?.userId).toBe(auth.actor.userId);
+  expect(appearance.theme?.themeKey).toBe(illustrated.key);
+  const versions = checks.mock.calls.filter(([manifest]) => manifest.key === illustrated.key);
+  expect(versions.length).toBeGreaterThanOrEqual(8);
+  expect(versions.every(([, mode]) => mode === "history")).toBe(true);
+  for (const list of lists) {
+    expect(list.data.items[0].history).toHaveLength(8);
+    expect(list.text).not.toContain("data:image/");
+    expect(list.text).not.toContain('"assets"');
+    expect(list.data.items[0].history.every((h: { available: boolean }) => h.available)).toBe(true);
+  }
+  const item = lists[0]!.data.items[0];
+  const preview = `${base}/${item.id}/themes/${item.history[0].digest}`;
+  expect((await f.host.call(preview)).data).toEqual(illustrated.contributes.theme);
+  delete f.permissions["extension.manage"];
+  expect((await f.host.call(preview)).status).toBe(403);
+  f.permissions["extension.manage"] = "all";
+  expect((await f.host.call(`${base}/${crypto.randomUUID()}/themes/${item.history[0].digest}`)).status).toBe(409);
+  const impactPath = `${base}/${item.id}/theme-impact`;
+  const impact = (await f.host.call(impactPath)).data;
+  expect((await f.host.call(`${base}/${item.key}/selection`, "PUT", {
+    revision: item.revision, digest: null, themeRevision: impact.revision, themeSelections: impact.selections,
+  })).status).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  f.permissions["extension.uninstall"] = "all";
+  expect((await f.host.call(`${base}/${item.id}/uninstall`, "POST", { revision: item.revision + 1 })).status).toBe(200);
+  expect((await f.host.call(preview)).status).toBe(409);
+  expect((await f.host.call(impactPath)).status).toBe(409);
+  const archived = await f.host.call(base);
+  expect(archived.text).not.toContain("data:image/");
+  expect(archived.data.items[0].history.every((h: { available: boolean }) => !h.available)).toBe(true);
+}, 30000);
+
+test.skipIf(!url)("built-in Forest selection survives external defaults and revocation clears only its preference", async () => {
+  await using f = await packageHost();
+  const path = base + "/theme";
+  const forest = "builtin:forest";
+  const read = async () => (await f.host.call(path)).data;
+  const select = (key: string | null) => f.host.call(path, "PUT", { key });
+  const policy = (revision: number, defaultKey: string | null, allowedKeys: string[]) =>
+    f.host.call(path + "/policy", "PUT", { revision, defaultKey, allowedKeys });
+  expect((await f.host.call(base)).data.items).toEqual([]);
+  expect((await f.host.call(path + "/policy")).data.choices).toEqual([{ key: forest, name: "Forest" }]);
+  expect((await select(forest)).status).toBe(422);
+  expect((await policy(0, forest, [])).status).toBe(422);
+  expect((await policy(0, null, [forest])).status).toBe(200);
+  // Forest has no installation. Preserve its event without attaching it to another extension.
+  const forestEvents = () => f.db.select().from(extensionEvent).where(sql`${extensionEvent.installationId} is null`);
+  expect(await forestEvents()).toMatchObject([{ actorId: "owner", action: "theme-allow", digest: null,
+    details: { theme: { key: forest, before: { allowed: false }, after: { allowed: true } } } }]);
+  expect((await select(forest)).status).toBe(200);
+  expect(await read()).toMatchObject({ selectedKey: forest, theme: null });
+  // An external theme can share Forest's palette, but never its reserved identity.
+  const custom = pack({ ...standard, key: "forest-theme", contributes: { theme: forestTheme } });
+  expect((await f.upload(custom)).status).toBe(200);
+  const installed = await f.upload(pack(illustrated));
+  expect(installed.status).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await policy(1, illustrated.key, [forest, illustrated.key])).status).toBe(200);
+  const audit = `${base}/${installed.data.id}/events`;
+  const log = await f.host.call(audit + "?actor=owner&action=theme-allow");
+  expect(log.data).toMatchObject({ more: false, items: [{ actorId: "owner", action: "theme-allow",
+    details: { theme: { key: illustrated.key, before: { revision: 1, allowed: false }, after: { revision: 2, allowed: true } } } }] });
+  expect((await f.host.call(audit + "?actor=other")).data.items).toEqual([]);
+  expect((await f.host.call(audit + "?action=theme-default")).data.items).toMatchObject([
+    { details: { theme: { key: illustrated.key, after: { isDefault: true } } } },
+  ]);
+  delete f.permissions["extension.manage"];
+  expect((await f.host.call(audit)).status).toBe(403);
+  f.permissions["extension.manage"] = "all";
+  expect(await read()).toMatchObject({ defaultKey: illustrated.key, selectedKey: forest, theme: null });
+  expect((await f.host.workbenchAppearance("owner")).theme).toBeNull();
+  const login = (await f.host.call(path + "/login")).data;
+  expect(login.light).toEqual(illustrated.contributes.theme.light);
+  expect(login.assets).toBeUndefined();
+  f.session.account = "other";
+  expect((await read()).theme).toEqual(illustrated.contributes.theme);
+  expect(((await f.host.workbenchAppearance("other")).theme)?.themeKey).toBe(illustrated.key);
+  expect((await select(illustrated.key)).status).toBe(200);
+  expect((await policy(2, illustrated.key, [illustrated.key])).status).toBe(200);
+  expect(await forestEvents()).toContainEqual(expect.objectContaining({ actorId: "other", action: "theme-disallow",
+    details: { theme: { key: forest, before: { revision: 2, allowed: true, isDefault: false, selections: 1 },
+      after: { revision: 3, allowed: false, isDefault: false, selections: 0 } } } }));
+  expect((await f.host.call(audit + "?action=theme-disallow")).data.items).toEqual([]);
+  expect((await read()).selectedKey).toBe(illustrated.key);
+  f.session.account = "owner";
+  expect((await policy(3, illustrated.key, [forest, illustrated.key])).status).toBe(200);
+  expect((await read()).selectedKey).toBeNull();
+  expect((await select(forest)).status).toBe(200);
+  expect((await select(null)).status).toBe(200);
+  expect((await read()).theme).toEqual(illustrated.contributes.theme);
+}, 30000);
+
+test.skipIf(!url)("theme packages: policy, account isolation, generation, recovery and reinstall", async () => {
+  await using f = await packageHost();
+  const path = base + "/theme";
+  const read = async (digest?: string) => (await f.host.call(digest ? path + "?digest=" + digest : path)).data;
+  const select = (key: string | null) => f.host.call(path, "PUT", { key });
+  const configure = (revision: number, allowedKeys: string[]) =>
+    f.host.call(path + "/policy", "PUT", { defaultKey: standard.key, allowedKeys, revision });
+  const restart = async (safe = false) => { await f.host.close(); f.host = await f.boot(safe); };
+  expect((await f.upload(pack(standard))).status).toBe(200);
+  const installed = await f.upload(pack(illustrated));
+  expect(installed.status).toBe(200);
+  expect((await read()).choices).toEqual([]);
+  expect((await configure(0, [illustrated.key])).error.code).toBe("EXTENSION_THEME_POLICY_INVALID");
+  await restart();
+  expect((await f.catalog()).text).not.toContain("data:image/");
+  expect((await f.host.call(path + "/policy")).data.choices).toHaveLength(3);
+  expect((await configure(0, [illustrated.key])).status).toBe(200);
+  expect((await configure(0, [])).status).toBe(409);
+  const mixedUpgrade = pack({ ...standard, version: "2.0.0", contributes: { appearance: { name: "Not a theme" } } });
+  expect((await f.upload(mixedUpgrade, 1)).error.code).toBe("EXTENSION_CONTRACT_INVALID");
+  const next = { ...standard, version: "1.1.0", name: "Standard 2", contributes: { theme: {
+    ...standard.contributes.theme, metrics: { ...standard.contributes.theme.metrics, headingSize: 31 },
+  } } };
+  expect((await f.upload(pack(next), 1)).status).toBe(200);
+  expect((await read()).theme.metrics.headingSize).toBe(standard.contributes.theme.metrics.headingSize);
+  await restart();
+  expect((await read()).theme.metrics.headingSize).toBe(31);
+  const items = (await f.host.call(base)).data.items;
+  const digest = items.find((item: { key: string }) => item.key === illustrated.key).running;
+  const history = items.find((item: { key: string }) => item.key === standard.key).history;
+  const first = history.find((entry: { manifest: { version: string } }) => entry.manifest.version === standard.version);
+  expect((await f.host.call(`${base}/${standard.key}/selection`, "PUT", { digest: first.digest, revision: 2 })).status).toBe(200);
+  await restart();
+  expect((await read()).theme.metrics.headingSize).toBe(standard.contributes.theme.metrics.headingSize);
+  delete f.permissions["extension.manage"];
+  expect((await configure(1, [])).status).toBe(403);
+  expect((await f.host.call(path + "/policy")).status).toBe(403);
+  expect((await select(standard.key)).error.code).toBe("EXTENSION_THEME_SELECTION_INVALID");
+  expect((await select(illustrated.key)).status).toBe(200);
+  const personal = await read();
+  expect(personal).toEqual({
+    defaultKey: standard.key, selectedKey: illustrated.key, choices: [{ key: illustrated.key, name: illustrated.name }],
+    digest, theme: illustrated.contributes.theme,
+  });
+  const hit = await f.host.call(path + "?digest=" + digest);
+  expect(hit.data).toEqual({ ...personal, theme: null, unchanged: true });
+  expect(hit.text).not.toContain("data:image/");
+  const workbench = (await f.host.workbenchAppearance("owner")).theme;
+  expect(workbench?.themeKey).toBe(illustrated.key);
+  expect(workbench?.digest).toBe(digest);
+  expect(Object.keys(workbench?.assets ?? {})).toEqual(["scene"]);
+  f.session.account = "other";
+  const fallback = { defaultKey: standard.key, selectedKey: null, digest: first.digest, theme: standard.contributes.theme };
+  expect(await read(digest)).toEqual({ ...fallback, choices: personal.choices });
+  f.session.loggedIn = false;
+  expect((await f.host.call(path + "?digest=" + digest)).status).toBe(401);
+  const login = (await f.host.call(path + "/login")).data;
+  expect(login.light).toEqual(standard.contributes.theme.light);
+  expect(login.assets).toBeUndefined();
+  f.session.loggedIn = true;
+  f.session.account = "owner";
+  f.permissions["extension.manage"] = "all";
+  await restart(true);
+  expect(await read(digest)).toEqual({ defaultKey: null, selectedKey: null, preferenceUnavailable: true, choices: [], theme: null });
+  expect((await f.host.workbenchAppearance("owner")).theme).toBeNull();
+  expect((await f.host.call(path + "/policy")).data).toMatchObject({
+    defaultKey: standard.key, allowedKeys: [illustrated.key], choices: [{ key: "builtin:forest", name: "Forest" }], revision: 1,
+  });
+  await restart();
+  expect((await read()).selectedKey).toBe(illustrated.key);
+  await restart(true);
+  expect((await select(null)).status).toBe(200);
+  expect(await read()).not.toHaveProperty("preferenceUnavailable");
+  await restart();
+  expect((await read()).selectedKey).toBeNull();
+  expect((await select(illustrated.key)).status).toBe(200);
+  expect((await configure(1, [])).status).toBe(200);
+  expect(await read(digest)).toEqual({ ...fallback, choices: [] });
+  expect((await configure(2, [illustrated.key])).status).toBe(200);
+  expect((await read()).selectedKey).toBeNull();
+  expect((await select(illustrated.key)).status).toBe(200);
+  const usage = async () => (await f.host.call(`${base}/${installed.data.id}/theme-impact`)).data;
+  const impact = await usage();
+  expect(impact).toEqual({ revision: 3, allowed: true, isDefault: false, selections: 1 });
+  const disable = (themeRevision?: number, themeSelections?: number) => f.host.call(`${base}/${illustrated.key}/selection`, "PUT",
+    { digest: null, revision: 1, themeRevision, themeSelections });
+  expect((await disable()).error.code).toBe("EXTENSION_STATE_CHANGED");
+  expect((await disable(2, impact.selections)).error.code).toBe("EXTENSION_STATE_CHANGED");
+  expect((await disable(impact.revision)).error.code).toBe("EXTENSION_STATE_CHANGED");
+  expect((await disable(impact.revision, -1)).error.code).toBe("EXTENSION_SELECTION_INVALID");
+  f.session.account = "other";
+  expect((await select(illustrated.key)).status).toBe(200);
+  f.session.account = "owner";
+  expect(await disable(impact.revision, impact.selections)).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  expect((await read()).selectedKey).toBe(illustrated.key);
+  f.session.account = "other";
+  expect((await read()).selectedKey).toBe(illustrated.key);
+  f.session.account = "owner";
+  const fresh = await usage();
+  expect(fresh).toEqual({ ...impact, selections: 2 });
+  expect((await disable(fresh.revision, fresh.selections)).status).toBe(200);
+  expect((await disable()).status).toBe(200);
+  const events = (await f.host.call(`${base}/${installed.data.id}/events?action=theme-policy-revoked`)).data;
+  expect(events.items[0].details.theme).toEqual({ key: illustrated.key, before: fresh, after: { revision: 4, allowed: false, isDefault: false, selections: 0 } });
+  expect(await read(digest)).toEqual({ ...fallback, choices: [] });
+  await restart();
+  f.permissions["extension.uninstall"] = "all";
+  expect((await f.host.call(`${base}/${installed.data.id}/uninstall`, "POST", { revision: 2 })).status).toBe(200);
+  expect((await f.upload(pack(illustrated), 3)).status).toBe(200);
+  await restart();
+  expect((await read()).selectedKey).toBeNull();
+  expect((await read()).choices).toEqual([]);
+}, 30000);
 
 test.skipIf(!url)("改选实现仅影响目标调用方，冷启动失败不切回原实现，修复后按选择重试", async () => {
   const contract = { contract: "sample.format", version: "1.0.0", methods: { format: {
