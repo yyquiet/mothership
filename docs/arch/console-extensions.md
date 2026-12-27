@@ -1,6 +1,6 @@
 # Mothership 控制台扩展
 
-企业可以让主线和定制代码分别发版。比如两家企业共用同一份控制层镜像，一家安装报表工具和企业目录，另一家只换品牌。更新 Mothership 时，运维按目标部署的 SDK 核对企业包，必要时重新构建，无需把客户改动逐个合回主线。
+企业可以让主线和定制代码分别发版。比如两家企业共用同一份控制层镜像，一家安装报表工具和企业目录，另一家只换品牌。更新 Mothership 时，无需把客户改动逐个合回主线。
 
 [开发第一个扩展](../developer/console-plugin-development.md) · [安装、升级与恢复](../operations/console-extensions.md) · [示例](../../examples/console-extensions/) · [开发 Skill](../../skills/mothership-console-plugin-development/SKILL.md)
 
