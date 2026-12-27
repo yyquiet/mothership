@@ -1,6 +1,6 @@
 # Mothership 控制台扩展
 
-企业可以让主线和定制代码分别发版。比如两家企业共用同一份控制层镜像，一家安装报表工具和企业目录，另一家只换品牌。更新 Mothership 时，运维复核企业包对新版宿主契约 的兼容性，无需把客户改动逐个合回主线。
+企业可以让主线和定制代码分别发版。比如两家企业共用同一份控制层镜像，一家安装报表工具和企业目录，另一家只换品牌。更新 Mothership 时，无需把客户改动逐个合回主线。
 
 [开发第一个扩展](../developer/console-plugin-development.md) · [安装、升级与恢复](../operations/console-extensions.md) · [示例](../../examples/console-extensions/) · [开发 Skill](../../skills/mothership-console-plugin-development/SKILL.md)
 
@@ -13,6 +13,11 @@
 | 主线提供标准业务 | [服务端清单](../../app/server/business-plugins.ts)和[浏览器登记](../../app/web/src/business-navigation.ts) | 随主线构建，必需业务没有独立卸载开关 |
 
 控制台内置业务由 Cordis 装配；企业扩展的服务端入口在独立 Bun 子进程中运行。DSH 保留原生插件机制。两者的运行上下文、清单、权限和安装流程各自独立。控制台不会把企业的 server.mjs 或 web.mjs 复制进工作台。
+
+## 平台与扩展的职责边界
+
+- **默认授信。** 管理员确认安装后，宿主默认信任扩展代码，避免不必要的限制和检查。平台现有的用户权限与资源访问规则仍然有效。
+- **最小化设计。** 宿主只提供必要的扩展点和基础能力。扩展能够独立实现的业务逻辑，全部由扩展自行实现。
 
 ## 当前可用能力
 
