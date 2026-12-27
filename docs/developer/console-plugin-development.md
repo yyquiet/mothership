@@ -11,7 +11,7 @@ bun install --frozen-lockfile
 bun run extension:pack examples/console-extensions/navigation /tmp/navigation.zip
 ```
 
-在「管理 → 控制台扩展 → 扩展管理 → 企业扩展」手动上传，核对 SHA-256、入口、依赖、权限和接口。取消不写入；确认信任后按提示重启控制台，打开「工作 → 常用工具 → 快捷操作」。这是全部署变更，不是个人预览。修改后递增版本，重新构建上传，无需共享服务器目录或源码监听。旧包见[迁移与回退](../operations/console-extensions.md#从格式-1-迁移)。
+在「管理 → 控制台扩展 → 扩展管理 → 企业扩展」手动上传，核对 SHA-256、入口、依赖、权限和接口。取消不写入；确认信任后按提示重启控制台，打开「工作 → 常用工具 → 快捷操作」。这是全部署变更，不是个人预览。修改后递增版本，重新构建上传，无需共享服务器目录或源码监听。旧包见[迁移与回退](../operations/console-extensions.md#入口与依赖)。
 
 ## 声明与校验
 
@@ -146,7 +146,7 @@ async function prepare({ storage, input }) {
 
 上传票据绑定申请时的文件版本。同一路径的两次上传如果基于同一版本，只有先提交的会生效。申请后文件被创建、覆盖或删除，旧票据提交时返回 `409 EXTENSION_FILE_VERSION_CONFLICT`。请先核对当前文件，再决定是否重新申请上传，不要自动重试。普通 `storage.write()` 覆盖语义不变。
 
-声明 `transfers: true` 的操作还可用 `storage.stat(path)` 获取 `{ size }` 或 `null`，用 `storage.createDownloadTicket(path)` 申请下载。申请下载需要读权限，申请上传需要写权限且操作不能是 GET。定时任务不签票。旧包无需重新打包，不会自动获得新接口。
+声明 `transfers: true` 的操作还可用 `storage.stat(path)` 获取 `{ size }` 或 `null`，用 `storage.createDownloadTicket(path)` 申请下载。申请下载需要读权限，申请上传需要写权限且操作不能是 GET。定时任务不签票。
 
 ### MCP 资源的只读文件
 
