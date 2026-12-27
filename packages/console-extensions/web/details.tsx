@@ -194,6 +194,8 @@ export function Review({ current, candidate }: Change) {
   const changes = navigationChanges(previous, manifest);
   function details(m: Candidate["manifest"]) {
     const graph = entryDependencies(m);
+    const transfers = new Set(m.operations.filter(op => op.transfers).map(op => "operations." + op.key));
+    const readAll = new Set(m.resources.filter(r => r.storage?.readAll).map(r => "resources." + r.key));
     const audiences = { authenticated: t("common.signedInAccounts"), organization: t("extensions.membersOfThisOrganization"),
       organizationAdmin: t("extensions.extensionAdministratorsInThisOrganization"), platform: t("extensions.platform") };
     const entries = [
@@ -213,10 +215,11 @@ export function Review({ current, candidate }: Change) {
         <div>{t("extensions.entryFiles")}{t("common.colon")}{Object.values(m.entry).join(", ") || t("common.none")}</div>
         {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")}){v.purpose && " · " + v.purpose}</div>)}
         {Object.entries(graph).map(([key, deps]) => deps.length > 0 &&
-          <div className="console-ext-break" key={key}>{key} · {deps.map(d =>
-            <Tag key={d.key}>{d.key} · {t(d.optional ? "extensions.entryOptional" : "extensions.entryRequired")}</Tag>)}</div>)}
-        {m.operations.filter(op => op.transfers).map(op => <div key={op.key}>operations.{op.key} · {t("extensions.fileTransfers")}</div>)}
-        {m.resources.map(r => r.storage && <div key={r.key}>resources.{r.key} · {r.storage.space} · {t("extensions.fileReadAll")}</div>)}
+          <div className="console-ext-break" key={key}>
+            {key} · {deps.map(d => <Tag key={d.key}>{d.key} · {t(d.optional ? "extensions.entryOptional" : "extensions.entryRequired")}</Tag>)}
+            {transfers.has(key) && <Tag>{t("extensions.fileTransfers")}</Tag>}
+            {readAll.has(key) && <Tag>{t("extensions.fileReadAll")}</Tag>}
+          </div>)}
         {m === manifest && candidate?.contracts && (!!m.operations.length || m.services) &&
           <details className="console-ext-break"><summary>{t("extensions.interfaces")}</summary>
             <pre className="console-ext-schema">{JSON.stringify({ ...candidate.contracts, services: m.services, entries: graph }, null, 2)}</pre>
