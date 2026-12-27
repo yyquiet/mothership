@@ -169,8 +169,7 @@ test("管理摘要和重启确认使用待生效提供方所在的修订", async
 function missingProvider() {
   const service = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
   const bytes = pack({ key: "reader", version: "1.0.0", name: "阅读", services: { consumes: { docs: service } },
-    features: { read: { name: "read", requires: ["services.docs"] } },
-    contributes: { operations: [{ key: "read", feature: "read", method: "GET", ...service.methods.read }] },
+    contributes: { operations: [{ key: "read", dependencies: { required: ["services.docs"] }, method: "GET", ...service.methods.read }] },
   }, `export function activate(){return {handlers:{read:()=>({})}}}`);
   const client = inspect(bytes);
   const docs = inspect(pack({ key: "docs", version: "1.0.0", name: "文档", services: { provides: { docs: service } },
@@ -233,8 +232,7 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
   host.repo.bindings.snapshot = async () => ({ ...snapshot, nodes: [snapshot.nodes[0], { ...snapshot.nodes[1], id: "builtin:docs" }] });
   function store(version: string, body: string) {
     const bytes = pack({ key: row.key, version, name: "阅读",
-      features: { read: { name: "read", requires: ["services.docs"] } },
-      contributes: { operations: [{ key: "read", feature: "read", method: "GET", output: z.strictObject({}) }] },
+      contributes: { operations: [{ key: "read", dependencies: { required: ["services.docs"] }, method: "GET", output: z.strictObject({}) }] },
       services: { consumes: { docs: { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } } } },
     }, `export function activate(){return {handlers:{read(){${body}}}}}`);
     const { digest } = inspect(bytes);
@@ -329,9 +327,9 @@ test("停用回执和首次对账都断线时，恢复连接后只清理一次�
 test("功能准入期间账号、权限、成员代次或安装变化，普通和流式操作都不能进入 Worker", async () => {
   const source = `export function activate(){let count=0; return {handlers:{run(){count++;return {}},
     async *watch(){count++;yield {}},count(){return {count}}}}}`;
-  const operation = { method: "POST" as const, feature: "write", access: "organizationAdmin" as const, output: z.strictObject({}) };
+  const operation = { method: "POST" as const, dependencies: { optional: ["models.chat"] }, access: "organizationAdmin" as const, output: z.strictObject({}) };
   const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", version: "1.0.0",
-    features: { write: { name: "写入" } }, contributes: { operations: [
+    contributes: { operations: [
       { ...operation, key: "run" }, { ...operation, key: "watch", stream: true },
       { key: "count", method: "GET", access: "authenticated", output: z.strictObject({ count: z.number() }) },
     ] } }, source));

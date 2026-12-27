@@ -11,7 +11,7 @@ bun install --frozen-lockfile
 bun run extension:pack examples/console-extensions/navigation /tmp/navigation.zip
 ```
 
-在「管理 → 控制台扩展 → 扩展管理 → 企业扩展」手动上传，核对 SHA-256、宿主契约、入口、用途、权限和接口。取消不写入；确认信任后按提示重启控制台，打开「工作 → 常用工具 → 快捷操作」。这是全部署变更，不是个人预览。修改后递增版本，重新构建上传，无需共享服务器目录或源码监听。旧包见[迁移与回退](../operations/console-extensions.md#从格式-1-迁移)。
+在「管理 → 控制台扩展 → 扩展管理 → 企业扩展」手动上传，核对 SHA-256、入口、依赖、权限和接口。取消不写入；确认信任后按提示重启控制台，打开「工作 → 常用工具 → 快捷操作」。这是全部署变更，不是个人预览。修改后递增版本，重新构建上传，无需共享服务器目录或源码监听。旧包见[迁移与回退](../operations/console-extensions.md#从格式-1-迁移)。
 
 ## 声明与校验
 
@@ -20,37 +20,38 @@ bun run extension:pack examples/console-extensions/navigation /tmp/navigation.zi
 ```ts
 import { defineExtension } from "@mothership/console-sdk";
 export default defineExtension({
-  key: "acme-brand", name: "企业品牌", version: "1.0.0", host: "^2",
+  key: "acme-brand", name: "企业品牌", version: "1.0.0",
   contributes: { appearance: { name: "青屿协作", preset: "ocean" } },
 });
 ```
 
-- `key` 是安装标识对应的稳定包键，`version` 是包版本，`host` 是宿主契约 semver 范围。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
+- `key` 是安装标识对应的稳定包键，`version` 是包版本。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
 - `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。宿主通过 `entry.server` 识别服务端入口，统一在独立 Worker 中执行。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
 - 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.params.location` 只返回声明区段、文件或已声明的字段路径，不含输入值。
-- `features` 按键声明名称、`requires` 与 `optional`，只允许直接引用已声明的 `models.answer`、`storage.docs`、`scheduler`、`services.audit` 等能力。不能重复或引用其他功能。入口用 `feature` 关联功能。将可选服务列为某功能的 `requires` 时，服务不可用只限制该功能。声明不是授权。
+- `requires` 声明账号权限。技术依赖写在各入口的 `dependencies.required` 或 `dependencies.optional` 中。省略表示没有额外依赖。
 - `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
 
-### 功能和能力范围
+### 入口和依赖
 
-纯展示页面不必声明功能。使用受控能力时，用 `feature` 将操作、任务或服务提供方关联到对应功能。以下为声明片段，假定已声明模型用途 `answer` 和调度用途：
+页面、挂载项、操作、任务、资源和服务提供方都可以声明直接依赖。下面的操作使用包内的 `services.consumes.greeting` 服务，模型不可用时仍能执行。
 
 ```ts
-features: {
-  browse: { name: "文档浏览" },
-  ask: { name: "问答", requires: ["models.answer"] },
-  search: { name: "搜索", optional: ["models.answer"] },
-  daily: { name: "日报", requires: ["models.answer", "scheduler"] },
-}
+const preview = {
+  key: "preview", method: "POST", access: "authenticated",
+  dependencies: { required: ["services.greeting"], optional: ["models.chat"] },
+  output: z.strictObject({ text: z.string() }),
+} as const;
 ```
 
-未授权时浏览可用、搜索降级、问答和日报受限。多个功能使用同一能力时分别声明。每个模型用途和消费服务必须关联到能使用它的入口。只有声明流式模型用途的功能可调用模型流。任务必须关联含 `scheduler` 的功能。操作和任务指定的文件空间也要列入该功能的依赖。
+模型可选 `models.chat` 或 `models.stream`，服务写作 `services.<消费别名>`。同一入口不能重复声明同一能力。多个入口可以复用普通 TypeScript 常量。空间由 `storage` 指定，任务自身表示需要调度。无需在依赖列表重复填写。
 
-功能状态不是执行保证。服务已绑定且运行正常，不代表其内部依赖全部可用。操作和任务开始时只检查本地模型授权及预算配置，不预扣额度。实际请求仍可能因余额耗尽或下游拒绝而失败。依赖模型结果的写入应在调用成功后执行；可选能力失败时由处理器提供降级路径。
+包级必选服务缺失会阻止启动。若只有个别入口需要它，将消费服务设为 `optional: true`，再按入口选择必选或可选。页面、挂载项和资源上的模型或服务依赖只影响状态，不能获得调用代理。至少一个可调用的入口须声明该能力。
 
-资源工具默认只接收资源定义、输入和取消信号。MCP 工具可另行声明[只读文件](#扩展文件存储)。关联功能可用于判断服务是否可用，但不会给资源处理器提供服务代理。每个消费服务必须另有非流式操作、任务或服务提供方关联；只在资源上引用会被打包和加载检查拒绝。服务调用最多经过 8 跳，同一安装不能出现在同一调用链的不同位置。
+入口状态仅供展示。服务已绑定且运行正常，不代表其内部依赖全部可用。操作和任务开始时只检查本地模型授权及预算配置，不预扣额度。实际请求仍可能因余额耗尽或下游拒绝而失败。依赖模型结果的写入应在调用成功后执行；可选能力失败时由处理器提供降级路径。
 
-页面在组件内调用 `useFeature("ask")`，读取 `status`（`available`、`degraded`、`blocked`、`unconfirmed`）。`unconfirmed` 表示未能及时确认状态，不等于停用或已授权；保留入口，可由用户主动尝试。已查明的依赖受限或降级优先显示。只对账号可访问的页面、挂载点和操作返回状态；未暴露的功能按受限处理。`api.canCall(key)` 还检查操作权限。整页受限由宿主提示；局部功能由插件按状态禁用或提供降级路径。目录每分钟、窗口重新聚焦及调用失败时刷新，不自动重放请求。前端判断不能替代服务端授权。
+资源工具默认只接收资源定义、输入和取消信号。MCP 工具可另行声明[只读文件](#扩展文件存储)。资源的服务依赖可用于判断服务是否可用，但不会给资源处理器提供服务代理。每个消费服务必须另有非流式操作、任务或服务提供方关联；只在资源上引用会被打包和加载检查拒绝。服务调用最多经过 8 跳，同一安装不能出现在同一调用链的不同位置。
+
+页面在组件内调用 `useEntryState("operations.ask")`，读取 `status`（`available`、`degraded`、`blocked`、`unconfirmed`）。`unconfirmed` 表示未能及时确认状态，不等于停用或已授权；保留入口，可由用户主动尝试。已查明的依赖受限或降级优先显示。只对账号可访问的页面、挂载点和操作返回状态；未暴露的入口按受限处理。`api.canCall(key)` 还检查操作权限。整页受限由宿主提示；局部功能由插件按状态禁用或提供降级路径。目录每分钟、窗口重新聚焦及调用失败时刷新，不自动重放请求。前端判断不能替代服务端授权。
 
 ## 错误与兼容
 
@@ -77,13 +78,18 @@ features: {
 - 将最低 `access`、`requires` 和允许后台调用的方法 `background` 写进双方共用的契约，禁止后台调用时写 `background: []`。替换实现不能放宽共享契约、契约所有者和已生效绑定的限制。平台与组织权限不能互换。替换平台服务时，宿主仍在调用和结果交付前执行原模块的资源授权。
 - 普通 HTTP 操作交付前重新检查成功调用涉及的权限和内置资源 ACL，包括嵌套调用和原模块授权。每项 ACL 以该项复核时的授权为准，撤权不会追溯取消已通过该项交付复核的结果。授权函数必须只读、可重复执行，不修改入参。
 - 每次操作最多派发 256 次服务调用，授权入参按 JSON 的 UTF-8 字节累计最多 4 MiB，含并发和嵌套调用。已派发后失败也计入额度，未取得调用槽不计入。超限在派发前拒绝（`EXTENSION_SERVICE_RECHECK_LIMIT`，HTTP 422）。
-- 只有静态确定的必选依赖才保证有代理。动态依赖数组或不确定的功能选择须先判空。流式操作没有跨插件 RPC 能力，仍可使用已声明且获授权的模型和文件能力。定时任务不使用 HTTP 交付额度。
+- 只有静态确定的必选依赖才保证有代理。动态依赖数组或可选依赖须先判空。流式操作没有跨插件 RPC 能力，仍可使用已声明且获授权的模型和文件能力。定时任务不使用 HTTP 交付额度。
 - 动态方法表与后台名单可能重叠时，先检查 `actor.kind`，并按方法判断 `services.notice?.send`。只检查 `services.notice` 不够：管理员可能只授权了同组的其他方法。当前绑定授权后，新任务立即获得对应方法。撤权后旧代理不能再调用该方法，重新授权也不会恢复旧代理。处理器应处理调用失败，不要缓存代理或自动重试。
 - 内置模块在控制台扩展装配前用 `life.expose(exposeServices(模块键, 声明, 实现, 授权函数))` 登记，授权函数必须核实具体资源和 ACL。调用方也须登记消费声明，按请求使用 `await extensions.clients(该登记对象, request, organizationId)`。不要向扩展直接暴露内部服务对象。
 
 ## 定时任务
 
-声明 `capabilities.scheduler: { purpose: "生成日报" }`，`contributes.schedules` 最多 10 项，例如 `[{"key":"daily-summary","feature":"daily","title":"生成每日摘要","cron":"0 8 * * *","timeoutSeconds":600,"enabled":false}]`。服务端入口的处理器必须与声明一一对应。下面的示例还需要声明文件空间并在任务上指定 `storage: "default"`，功能声明为 `features: { daily: { name: "日报", requires: ["scheduler", "storage.default"] } }`，不需要业务页面或 POST 操作。
+在 `contributes.schedules` 声明最多 10 项任务。服务端处理器与任务按键对应。下面的任务需要在 `capabilities.storage.default` 声明读写权限，可以独立于页面和操作运行。
+
+```ts
+const schedules = [{ key: "daily-summary", title: "生成每日摘要", cron: "0 8 * * *",
+  timeoutSeconds: 600, enabled: false, storage: "default" }];
+```
 
 ```js
 export function activate() {
@@ -105,7 +111,7 @@ export function activate() {
 
 ## 扩展文件存储
 
-在 `capabilities.storage` 按空间键声明用途和 `permissions`（read、write、delete），在操作或任务中用 `storage` 选择一个空间。`default` 继承原安装文件，其余空间相互隔离。宿主不向页面提供对象存储地址或凭据。GET 只能读；写入和删除使用 POST 或 PUT。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
+在 `capabilities.storage` 按空间键声明可选的 `purpose` 和必填的 `permissions`（read、write、delete），操作或任务用 `storage: "docs"` 选择必选空间，或用 `storage: { space: "docs", optional: true }` 选择可选空间。没有存储后端时，可选入口可继续执行，处理器需先检查 `storage`。各空间只读取已提交索引指向的文件。宿主不向页面提供对象存储地址或凭据。GET 只能读；写入和删除使用 POST 或 PUT。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
 
 ```js
 // 管理操作中保存文本和二进制。写入同名文件会覆盖原内容。
@@ -122,13 +128,13 @@ if (await storage.exists("index/v1/data.bin")) await storage.delete("index/v1/da
 - 同一安装实例的所有用户、组织和版本共用文件空间。需要按用户或组织隔离时，扩展须用宿主核验的 `actor` 判权和分区。SDK 隔离不同安装的路径，但独立 Worker 不是安全沙箱，不能用业务文件代替密钥配置。
 - 建议使用带发布者前缀的稳定 `key`（如 `acme-guide`）。相同标识和版本不能换内容。升级、回退和兼容重装沿用原文件；宿主不迁移、也不回滚文件格式。扩展自行管理兼容性，例如原文共享、索引分放 `index/v1/` 和 `index/v2/`。
 
-### 大文件传输（宿主契约 2.1）
+### 大文件传输
 
-新包建议声明 `host: "^2.1.0"`。假设 `capabilities.storage.docs` 已声明 `read`、`write`，功能 `files` 在 `requires` 中包含 `storage.docs`。管理员操作示例：
+在 `capabilities.storage.docs` 声明读写权限后，管理员操作还需显式开启传输。
 
 ```ts
 const ticket = z.strictObject({ url: z.string(), size: z.int(), expiresAt: z.int() });
-const upload = { key: "upload", method: "POST", feature: "files", storage: "docs", transfers: true,
+const upload = { key: "upload", method: "POST", storage: "docs", transfers: true,
   requires: ["extension.manage"], input: z.strictObject({ size: z.int().min(1) }), output: ticket };
 // 服务端 handlers.upload：先检查业务条件，由扩展选择路径。
 async function prepare({ storage, input }) {
@@ -144,11 +150,11 @@ async function prepare({ storage, input }) {
 
 ### MCP 资源的只读文件
 
-契约 2.2 的资源工具只支持显式的整空间只读授权。建议声明 `host: "^2.2.0"`，在 `resources[]` 中指定 `storage: { space: "components", readAll: true }` 和 `feature`。该功能须关联 `storage.components`，`capabilities.storage.components` 须声明 `read`。不声明 `storage` 就没有文件权限；工作台直接运行表单时也没有文件代理。
+在 `resources[]` 中指定 `storage: { space: "components", readAll: true }`，并在 `capabilities.storage.components` 声明 `read`。不声明 `storage` 就没有文件权限；工作台直接运行表单时也没有文件代理。
 
 受管 MCP 调用的 `storage` 类型为 `ResourceStorage`，只提供 `list(directory?)`、`read(path)`、`readBytes(path)`、`stat(path)` 和 `createDownloadTicket(path)`。路径相对于声明的空间，不能切换空间或安装实例，也不能写入、删除或申请上传。
 
-**兼容性**：不再接受 2.1 的 `pathField` 声明，不会自动将单文件权限升级到整个空间。移除 `ResourceFile` 类型和无参文件方法。未使用该声明的 2.0、2.1 包及普通操作的传输能力不受影响。
+旧的 `pathField` 单文件声明会被拒绝。整空间读取会扩大文件范围，改用前请独立核对授权。
 
 例如，给 `components` 单独存放可分发的安装包，资源声明 `fields: {}, inputs: { name: "组件名" }`。一个工具即可查出 `git/2.47.tar.gz` 和 `git/2.48.tar.gz`，每个版本返回独立的短期下载地址：
 
@@ -173,7 +179,7 @@ async function lookup({ storage, input }) {
 
 ## 服务端文本对话
 
-每个模型用途必须显式填写 `stream`。仅普通聊天填 `false`；至少一个用途填 `true` 才会提供 `models.stream()`。这和页面操作是否使用 SSE 无关。在 `capabilities.models` 按用途声明如 `answer: { name: "问答", purpose: "回答文档问题", type: "chat", stream: true }`，并声明 POST 操作或任务。平台管理员在「模型网关 → 模型接入 → 授权 → 指定扩展」选择安装实例，再到「扩展预算」设置正数月预算。模型 ID 是模型的 UUID，不是别名；由扩展自己的管理流程选择，不能让普通请求指定上游地址或密钥。
+在实际调用的 POST 操作或任务上声明 `models.chat` 或 `models.stream`。后者同时提供普通调用和流式调用，不能再重复声明前者。操作使用 SSE 不会自动取得模型能力。平台管理员在「模型网关 → 模型接入 → 授权 → 指定扩展」选择安装实例，再到「扩展预算」设置正数月预算。模型 ID 是模型的 UUID，不是别名；由扩展自己的管理流程选择，不能让普通请求指定上游地址或密钥。
 
 ```js
 // 在服务端 handlers 中注册。modelId 来自扩展维护的受信任设置。
@@ -329,4 +335,4 @@ TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/consol
 
 名称必填，最长 64 字符。title、loginHeading 最长 96 字符，loginCopy 最长 240 字符。preset 选 forest、ocean 或 plum，或单独指定 primary 为六位十六进制色值。logo、favicon 为 PNG data URL，各不超过 64 KiB 和 1024×1024，loginBackground 不超过 512 KiB 和 4096×4096。所有字段登录前可见。
 
-上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用并重启后 404。保留一份已验证的旧包和旧配置备份。用 `host: "^1"` 在契约 2 上打包应显示不兼容。核对接口变动后更新入口、范围和包版本，再做完整回归。主线允许破坏性升级，不承诺同时运行多代契约。
+上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用并重启后 404。保留一份已验证的旧包和旧配置备份。旧包需移除 `host`、`features`、`feature`、`capabilities.models` 和 `capabilities.scheduler`，按[入口和依赖](#入口和依赖)调整源码。将 `useFeature` 换为 `useEntryState` 并传入完整入口键。保留包键，递增包版本并重新构建。见[安装与恢复](../operations/console-extensions.md#入口与依赖)。

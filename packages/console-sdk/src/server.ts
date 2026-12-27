@@ -38,20 +38,19 @@ type Client<M extends Methods> = { [K in keyof M]: (input: InputOf<M[K]>, option
 type OptionalFlag<C> = C extends unknown ? C["optional" & keyof C] : never;
 export type Clients<T extends Extension> = { [K in keyof Consumers<T>]:
   Client<Consumers<T>[K]["methods"]> | (true extends OptionalFlag<Consumers<T>[K]> ? undefined : never) };
-// 内置模块直接登记服务。外置入口仅保证当前功能必选的代理，可选或动态声明需先判空。
+// 内置模块直接登记服务。外置入口仅保证当前入口必选的代理，可选或动态声明需先判空。
 // 只有元组中确定存在的元素才算必选。普通数组可能为空，联合类型的元素也不能证明命中。
 type IncludesDependency<R, D> = R extends readonly [infer First, ...infer Rest]
   ? [First] extends [D] ? true : IncludesDependency<Rest, D>
   : false;
-type RequiresService<F, E, A> = E extends { feature: infer K extends keyof F }
-  ? F[K] extends { requires: infer R } ? IncludesDependency<R, `services.${A & string}`> : false
-  : false;
-type DirectServices<T extends Extension, F, E> = {
-  [A in keyof Consumers<T>]: string extends A ? never : [RequiresService<F, E, A>] extends [true] ? A : never
+type RequiresService<E, A> = E extends { dependencies: { required: infer R } }
+  ? IncludesDependency<R, `services.${A & string}`> : false;
+type DirectServices<T extends Extension, E> = {
+  [A in keyof Consumers<T>]: string extends A ? never : [RequiresService<E, A>] extends [true] ? A : never
 }[keyof Consumers<T>];
-type EntryClients<T extends Extension, E> = T extends { features: infer F }
-  ? Partial<Clients<T>> & Pick<Clients<T>, DirectServices<T, F, E>>
-  : Clients<T>;
+type EntryClients<T extends Extension, E> = Partial<Clients<T>> & {
+  [A in DirectServices<T, E>]-?: NonNullable<Clients<T>[A]>
+};
 /** 后台逐方法授权；即便服务是必选依赖，也可能完全没有后台权限。 */
 export type BackgroundClients<T extends Extension> = { [K in keyof Consumers<T>]?: Partial<Client<Consumers<T>[K]["methods"]>> };
 export type ServiceActor = ({ kind: "user" } & Invocation["actor"]) | { kind: "service"; installationId: string };
@@ -64,11 +63,13 @@ export interface ServiceInvocation<T extends Extension = Extension> {
 // 仅允许用户发起的方法不会收到后台主体，保留其必选依赖的完整类型。
 // 可选字段也可能在运行时列出后台方法，只有确定不在名单中的方法才能假定存在用户。
 type BackgroundMethods<P> = P extends unknown ? Extract<P["background" & keyof P], readonly string[]>[number] : never;
-export type TypedServices<T extends Extension> = { [K in keyof Providers<T>]: {
+export type TypedServices<T extends Extension, Builtin extends boolean = false> = { [K in keyof Providers<T>]: {
   [M in keyof Providers<T>[K]["methods"]]: (request: {
     signal: AbortSignal;
     actor: [M & BackgroundMethods<Providers<T>[K]>] extends [never] ? Extract<ServiceActor, { kind: "user" }> : ServiceActor;
-    services: [M & BackgroundMethods<Providers<T>[K]>] extends [never] ? EntryClients<T, Providers<T>[K]> : BackgroundClients<T>;
+    services: [M & BackgroundMethods<Providers<T>[K]>] extends [never]
+      ? Builtin extends true ? Clients<T> : EntryClients<T, Providers<T>[K]>
+      : BackgroundClients<T>;
     input: InputOf<Providers<T>[K]["methods"][M]>;
   }) => OutputOf<Providers<T>[K]["methods"][M]> | Promise<OutputOf<Providers<T>[K]["methods"][M]>>;
 } };
@@ -85,7 +86,7 @@ export interface Invocation {
   /** 仅声明 models 的 POST 操作和定时任务可用，生命周期与本次操作一致。 */
   models?: {
     chat(input: ChatInput): Promise<{ content: string }>;
-    /** 仅至少一个用途声明 stream: true 时提供。停止交付后，上游已接受的请求仍可能计费。 */
+    /** 仅当前入口声明 models.stream 时提供。停止交付后，上游已接受的请求仍可能计费。 */
     stream?(input: ChatInput): AsyncIterable<{ content: string }>;
   };
   /** 同一次调用共用当前作用域的配置与密钥快照，平台 PUT 写入的新修订对后续调用可见。 */

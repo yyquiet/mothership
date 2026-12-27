@@ -9,9 +9,8 @@ export const formatContract = {
 export default defineExtension({
   key: "greeting", name: "问候语服务", version: "1.0.1",
   entry: { server: "server.ts" }, contributes: {},
-  features: { render: { name: "生成问候语", requires: ["services.session"] } },
   services: {
     consumes: { session: { ...sessionContract, version: "^1" } },
-    provides: { formatter: { ...formatContract, access: "authenticated", feature: "render" } },
+    provides: { formatter: { ...formatContract, access: "authenticated", dependencies: { required: ["services.session"] } } },
   },
 });

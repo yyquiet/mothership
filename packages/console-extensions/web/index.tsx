@@ -19,7 +19,7 @@ import { ActivationDiagnostic, ExtensionDetails, Impact, Review, type Change } f
 import { intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
 import { useRestart } from "./restart";
 import { ServiceSettings } from "./service-settings";
-import { FeatureCounts, type Repairs } from "./features";
+import { EntryCounts, type Repairs } from "./entries";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
 
@@ -362,7 +362,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                           {i.desired !== i.running && t("extensions.target") + version(i, i.desired)}
                         </small>
                         <Contributions item={i} />
-                        <FeatureCounts item={i} open={() => view(i.id, "features")} />
+                        <EntryCounts item={i} open={() => view(i.id, "entries")} />
                         {i.failure && <div><Typography.Text type={i.pendingProvider ? "warning" : "danger"}>
                           <ActivationDiagnostic item={i} />
                         </Typography.Text></div>}

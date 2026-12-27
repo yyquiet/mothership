@@ -62,7 +62,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     })
     .get("/api/console-extensions/:id/events", async ({ request, params, query }) => {
       const user = await actor(request, true);
-      const filter = z.strictObject({ feature: z.string().max(64).optional(), actor: z.string().max(256).optional(),
+      const filter = z.strictObject({ entry: z.string().max(75).optional(), actor: z.string().max(256).optional(),
         action: z.string().max(64).optional(), page: z.coerce.number().int().min(1).max(100000).default(1) }).safeParse(query);
       if (!z.uuid().safeParse(params.id).success || !filter.success)
         throw new ExtensionError(422, "Invalid audit filter.", "EXTENSION_AUDIT_FILTER_INVALID");

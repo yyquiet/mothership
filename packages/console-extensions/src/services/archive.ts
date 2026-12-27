@@ -19,7 +19,7 @@ export function inspect(bytes: Uint8Array) {
   const { manifest: m } = archive;
   if (m.appearance && !parseBrand(m.appearance)) throw loadError(422, "EXTENSION_BRAND_INVALID");
   if (m.directory && Object.keys(m.config).length) throw loadError(422, "EXTENSION_DIRECTORY_CONFIG_UNSUPPORTED");
-  for (const { feature, ...declaration } of m.resources)
+  for (const { dependencies, ...declaration } of m.resources)
     if (!resourceDeclarationSchema.safeParse(declaration).success) throw loadError(422, "EXTENSION_TOOL_INVALID");
   for (const item of [...m.pages, ...m.slots, ...m.operations, ...Object.values(m.services?.provides ?? {}), ...Object.values(m.services?.consumes ?? {})]) {
     if (item.requires?.some((k) => !permissionCatalog.some((p) => p.key === k && !p.requiresGrant &&

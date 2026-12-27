@@ -1,7 +1,8 @@
+import { entryDependencies } from "@mothership/console-sdk/web";
 import { currentLanguage, failureMessage, translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Space, Tabs, Tag, Typography } from "antd";
 import { Audit } from "./audit";
-import { Features, FeatureChanges, type Repairs } from "./features";
+import { Entries, EntryChanges, type Repairs } from "./entries";
 import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import { Settings } from "./settings";
 import { declaresModels, extensionText, runtimeCleanupErrors, slotDefinitions, type Candidate, type Installation } from "../contracts";
@@ -64,6 +65,12 @@ export function Impact({ item }: { item: Installation }) {
   );
 }
 
+function ScheduleStatus({ item, name }: { item: Installation; name: string }) {
+  const t = useT();
+  const scheduler = item.entryStates?.["schedules." + name]?.dependencies.find(dep => dep.key === "scheduler");
+  return scheduler && <Tag>{t(scheduler.issues.includes("schedulerOff") ? "common.disabled" : "common.enabled")}</Tag>;
+}
+
 /** Version history is informational after removal and never offers a deleted package for rollback. */
 export function ExtensionDetails({
   api,
@@ -123,7 +130,7 @@ export function ExtensionDetails({
         {manifest?.schedules && <div>
           <strong>{t("extensions.scheduledTasks")} {manifest.schedules.length}</strong>
           {openSchedules && <Button type="link" onClick={() => openSchedules(item.id)}>{t("extensions.openScheduler")}</Button>}
-          {manifest.schedules.map(task => <div key={task.key}>{task.title} {t("extensions.default")} {task.cron}{t("common.beijingTime")}</div>)}
+          {manifest.schedules.map(task => <div key={task.key}><ScheduleStatus item={item} name={task.key}/>{task.title} {t("extensions.default")} {task.cron}{t("common.beijingTime")}</div>)}
         </div>}
         <strong>{item.running ? t("extensions.activeEntries") : t("extensions.declaredEntriesUnloaded")}</strong>
         {[...destinations(manifest)].map(([key, location]) => (
@@ -131,8 +138,8 @@ export function ExtensionDetails({
         ))}
         {!destinations(manifest).size && <Typography.Text type="secondary">{t("extensions.noStandalonePagesOrTabs")}</Typography.Text>}
       </Space> },
-        { key: "features", label: t("extensions.featureTab"), children:
-          <Features api={api} item={item} repair={repair} refresh={refresh} disabled={disabled} scheduling={!!openSchedules}/> },
+        { key: "entries", label: t("extensions.entryTab"), children:
+          <Entries api={api} item={item} repair={repair} refresh={refresh} disabled={disabled} scheduling={!!openSchedules}/> },
         ...(item.canConfigure && item.generation && manifest && Object.values(manifest.config).some(f => f.scope === "platform") ? [{
           key: "config", label: t("extensions.configTab"), children:
             <Settings key={item.generation} api={api} target={{ id: item.id, generation: item.generation, locales: manifest.locales }} scopes={["platform"]} />,
@@ -186,6 +193,7 @@ export function Review({ current, candidate }: Change) {
   const manifest = localized(candidate?.manifest);
   const changes = navigationChanges(previous, manifest);
   function details(m: Candidate["manifest"]) {
+    const graph = entryDependencies(m);
     const audiences = { authenticated: t("common.signedInAccounts"), organization: t("extensions.membersOfThisOrganization"),
       organizationAdmin: t("extensions.extensionAdministratorsInThisOrganization"), platform: t("extensions.platform") };
     const entries = [
@@ -203,15 +211,19 @@ export function Review({ current, candidate }: Change) {
         {m.description && <p>{extensionText(m.locales, currentLanguage(), "description", m.description)}</p>}
         {m.changelog && <p>{extensionText(m.locales, currentLanguage(), "changelog", m.changelog)}</p>}
         <div>{t("extensions.entryFiles")}{t("common.colon")}{Object.values(m.entry).join(", ") || t("common.none")}</div>
-        {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")}) · {v.purpose}</div>)}
-        {Object.entries(m.capabilities?.models ?? {}).map(([k, v]) => <div key={k}>{v.name} ({k}) · {v.purpose}</div>)}
-        {m.capabilities?.scheduler && <div>{m.capabilities.scheduler.purpose}</div>}
-        {m === manifest && candidate?.contracts && (!!m.operations.length || m.services || m.features) &&
+        {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")}){v.purpose && " · " + v.purpose}</div>)}
+        {Object.entries(graph).map(([key, deps]) => deps.length > 0 &&
+          <div className="console-ext-break" key={key}>{key} · {deps.map(d =>
+            <Tag key={d.key}>{d.key} · {t(d.optional ? "extensions.entryOptional" : "extensions.entryRequired")}</Tag>)}</div>)}
+        {m.operations.filter(op => op.transfers).map(op => <div key={op.key}>operations.{op.key} · {t("extensions.fileTransfers")}</div>)}
+        {m.resources.map(r => r.storage && <div key={r.key}>resources.{r.key} · {r.storage.space} · {t("extensions.fileReadAll")}</div>)}
+        {m === manifest && candidate?.contracts && (!!m.operations.length || m.services) &&
           <details className="console-ext-break"><summary>{t("extensions.interfaces")}</summary>
-            <pre className="console-ext-schema">{JSON.stringify({ ...candidate.contracts, dependencies: m.services, features: m.features }, null, 2)}</pre>
+            <pre className="console-ext-schema">{JSON.stringify({ ...candidate.contracts, services: m.services, entries: graph }, null, 2)}</pre>
           </details>}
         {m.schedules?.map(task => <div key={task.key} className="console-ext-break">
           {t("extensions.backgroundTasks")}{t("common.labeledValue", { label: task.title, value: task.key })}· {task.cron} {t("extensions.beijingTime")} {task.timeoutSeconds ?? 600} {t("extensions.sec")}
+          {current && m === previous && <ScheduleStatus item={current} name={task.key}/>}
           {current?.uninstalled || task.enabled === false ? t("extensions.pausedByDefault") : t("extensions.enabledByDefault")}
         </div>)}
         {m.schedules && <div>{t("extensions.tasksCanRunWithoutSignedIn")}</div>}
@@ -256,7 +268,7 @@ export function Review({ current, candidate }: Change) {
         <Alert type="warning" showIcon title={t("extensions.reinstallingReusesExistingFilesAndSettings")}
           description={t("extensions.differentAuthorsCanUseTheSame")} />
       )}
-      {current && manifest && <FeatureChanges previous={previous} next={manifest}/>}
+      {current && manifest && <EntryChanges previous={previous} next={manifest}/>}
       {previous && (
         <Card size="small" title={t("extensions.activeNow")}>
           {details(previous)}

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { strToU8, unzipSync, zipSync } from "fflate";
-import { type Extension, defineExtension, featureDependencies, maxBytes, mismatch, pack, unpack, z } from "../index";
+import { type Extension, defineExtension, entryDependencies, maxBytes, mismatch, pack, unpack, z } from "../index";
 import type { Activate, BackgroundClients, Clients, Handlers, ScheduleInvocation, TypedServices } from "../server";
 import type { Register, WebHost } from "../web";
 
@@ -17,31 +17,60 @@ const ask = defineExtension({ ...base, contributes: { operations: [
   { key: "progress", method: "POST", stream: true, output: z.strictObject({ step: z.number() }) },
 ] } });
 
-test("不同功能可直接共享能力，不能通过必选或可选功能引用间接取得能力", () => {
-  const query = { name: "问答", requires: ["models.chat"] };
-  const extension = { ...ask, capabilities: { models }, contributes: { operations: [{ ...ask.contributes.operations[0], feature: "ask" }] } };
-  const valid = pack({ ...extension, features: { ask: query, search: { name: "搜索", optional: ["models.chat"] } } }, server);
-  expect(featureDependencies(unpack(valid).manifest.features)).toEqual({
-    ask: [{ key: "models.chat", optional: false }], search: [{ key: "models.chat", optional: true }],
+test("按入口区分普通、流式、可选模型和文件任务", () => {
+  const output = z.strictObject({ text: z.string() });
+  const spec = defineExtension({
+    key: "reports", name: "报表", version: "1.0.0",
+    capabilities: { storage: { docs: { permissions: ["read", "write"] } } },
+    contributes: {
+      operations: [
+        { key: "ask", method: "POST", dependencies: { required: ["models.chat"] }, output },
+        { key: "live", method: "POST", stream: true, dependencies: { required: ["models.stream"] }, output },
+        { key: "search", method: "POST", dependencies: { optional: ["models.chat"] }, output },
+        { key: "progress", method: "POST", stream: true, output },
+        { key: "upload", method: "POST", storage: "docs", transfers: true, output },
+      ],
+      schedules: [{ key: "daily", title: "日报", cron: "0 8 * * *", storage: "docs" }],
+    },
   });
-  for (const kind of ["requires", "optional"]) {
-    expect(() => pack({ ...extension, features: { ask: query, search: { name: "搜索", [kind]: ["features.ask"] } } }, server))
-      .toThrow(`features.search.${kind}`);
+  const m = unpack(pack(spec, "export function activate(){}")).manifest;
+  expect(m).not.toHaveProperty("features");
+  expect(m.capabilities).not.toHaveProperty("models");
+  expect(m.capabilities).not.toHaveProperty("scheduler");
+  expect(m.operations[1]?.dependencies?.required).toEqual(["models.stream"]);
+  expect(m.operations[3]?.dependencies).toBeUndefined();
+  expect(m.schedules?.[0]?.storage).toBe("docs");
+  const entries = entryDependencies(m);
+  expect(entries["operations.search"]).toEqual([{ key: "models.chat", optional: true }]);
+  expect(entries["schedules.daily"]).toEqual([{ key: "storage.docs", optional: false }, { key: "scheduler", optional: false }]);
+});
+
+test("依赖只认技术能力，拒绝用途表、旧功能、重复和未知依赖", () => {
+  const op = ask.contributes.operations[0];
+  for (const dependencies of [
+    { required: ["models.missing"] }, { optional: ["services.missing"] }, { required: ["scheduler"] },
+    { required: ["storage.docs"] }, { required: ["features.ask"] },
+    { required: ["models.chat", "models.chat"] }, { required: ["models.chat"], optional: ["models.stream"] },
+    { required: ["models.chat"], optional: ["models.chat"] },
+  ]) expect(() => pack({ ...base, contributes: { operations: [{ ...op, dependencies }] } }, server)).toThrow("dependencies");
+  for (const old of [{ features: {} }, { capabilities: { models } }, { capabilities: { scheduler: { purpose: "任务" } } },
+    { contributes: { operations: [{ ...op, feature: "ask" }] } }]) {
+    const source = { ...ask, ...old } as Extension;
+    expect(() => pack(source, server)).toThrow(expect.objectContaining({ code: "SDK_MANIFEST_INVALID" }));
   }
-  expect(() => pack({ ...extension, features: { ask: { ...query, optional: ["models.chat"] } } }, server)).toThrow("features.ask.optional");
 });
 
 test("共享权限写入消费契约，后台按别名和方法分别检查授权", () => {
   const lookup = { contract: "brand.search", version: "^1", access: "authenticated" as const,
     methods: { find: ask.contributes.operations[0], list: ask.contributes.operations[0] } };
-  const extension = defineExtension({ ...ask, features: { query: { name: "查询", requires: ["services.search"] } }, contributes: { operations: [{ ...ask.contributes.operations[0], feature: "query" }, ask.contributes.operations[1]] }, services: { consumes: { search: lookup } } });
+  const extension = defineExtension({ ...ask, contributes: { operations: [{ ...ask.contributes.operations[0], dependencies: { required: ["services.search"] } }, ask.contributes.operations[1]] }, services: { consumes: { search: lookup } } });
   const { manifest } = unpack(pack(extension, server));
   expect(manifest.services?.consumes?.search.access).toBe("authenticated");
   const scoped = defineExtension({ ...extension, contributes: { operations: [...extension.contributes.operations,
     { key: "info", method: "GET", output: z.strictObject({}) }] } });
   type Operations = Handlers<typeof scoped>;
   type Search = Parameters<Operations["ask"]>[0]["services"]["search"];
-  // @ts-expect-error 未关联查询功能的入口不能假定自己也有搜索代理。
+  // @ts-expect-error 未声明查询依赖的入口不能假定自己也有搜索代理。
   const _unavailable: Search = {} as Parameters<Operations["info"]>[0]["services"]["search"];
   type Progress = Parameters<Handlers<typeof extension>["progress"]>[0];
   // @ts-expect-error 流式响应不能先获取受保护的服务结果再分块交付。
@@ -54,7 +83,7 @@ test("共享权限写入消费契约，后台按别名和方法分别检查授�
   expect(required.search.list).toBeUndefined();
   expect(absent.search).toBeUndefined();
   const widened = { ...lookup, optional: true };
-  const mixed = defineExtension({ ...ask, features: { query: { name: "查询", requires: ["services.always"], optional: ["services.maybe"] } }, contributes: { operations: [{ ...ask.contributes.operations[0], feature: "query" }] }, services: { consumes: { maybe: widened, always: { ...lookup, optional: false } } } });
+  const mixed = defineExtension({ ...ask, contributes: { operations: [{ ...ask.contributes.operations[0], dependencies: { required: ["services.always"], optional: ["services.maybe"] } }] }, services: { consumes: { maybe: widened, always: { ...lookup, optional: false } } } });
   type Mixed = Clients<typeof mixed>;
   const missing: Mixed["maybe"] = undefined;
   // @ts-expect-error 显式 false 保持必选，不能误将所有代理都放宽为可缺失。
@@ -66,24 +95,24 @@ test("共享权限写入消费契约，后台按别名和方法分别检查授�
   const _subject: Parameters<Handler>[0]["actor"] = { kind: "service", installationId: "jobs" };
   expect(unpack(pack(provider, server)).manifest.services?.provides?.search.background).toEqual(["find"]);
 });
-// 仅供 tsc 检查：动态声明仍可打包，但调用前必须按实际功能、身份和授权收窄类型。
-function _checkDynamicServices(requires: Array<"services.search">, feature: "query" | "full",
+// 仅供 tsc 检查：动态声明仍可打包，但调用前必须按实际依赖、身份和授权收窄类型。
+function _checkDynamicServices(requires: Array<"services.search">, dynamic: boolean,
   methods: Record<string, typeof ask.contributes.operations[0]>) {
   const method = ask.contributes.operations[0];
   const lookup = { contract: "source.search", version: "1.0.0", methods: { find: method } };
   const extension = defineExtension({ ...base,
-    features: { query: { name: "查询", requires }, full: { name: "检索", requires: ["services.search"] } },
-    contributes: { operations: [{ ...method, feature: "query" }, { ...method, key: "dynamic", feature },
-      { ...method, key: "full", feature: "full" }] },
+    contributes: { operations: [{ ...method, dependencies: { required: requires } },
+      { ...method, key: "dynamic", dependencies: { required: dynamic ? requires : ["services.search"] } },
+      { ...method, key: "full", dependencies: { required: ["services.search"] } }] },
     services: { consumes: { search: lookup }, provides: {
-      index: { contract: "brand.index", version: "1.0.0", feature: "full", methods, background: ["find"] },
+      index: { contract: "brand.index", version: "1.0.0", dependencies: { required: ["services.search"] }, methods, background: ["find"] },
     } },
   });
   type Operations = Handlers<typeof extension>;
   type Proxy = Parameters<Operations["full"]>[0]["services"]["search"];
   // @ts-expect-error 动态数组可能为空，不能按静态元组调用。
   const _query: Proxy = {} as Parameters<Operations["ask"]>[0]["services"]["search"];
-  // @ts-expect-error 入口可能选到没有搜索权限的功能。
+  // @ts-expect-error 入口依赖在运行时才能确定。
   const _dynamic: Proxy = {} as Parameters<Operations["dynamic"]>[0]["services"]["search"];
   type Request = Parameters<TypedServices<typeof extension>["index"]["find"]>[0];
   function _handle({ actor, services }: Request) {
@@ -173,6 +202,8 @@ test("入口必须独立且导出匹配，不执行入口，重复键拒绝", ()
   for (const code of ['import React from "react"; export function register(){return React}',
     'export function register(){ return import("https://example.invalid/x") }'])
     expect(() => pack(page, undefined, code)).toThrow("独立模块");
+  const help = 'throw Error("never run"); /* require(ignored) */ export function register(){return "require(example)"}';
+  expect(unpack(pack(page, undefined, help)).web).toBe(help);
   const pages = page.contributes.pages;
   expect(() => pack({ ...page, contributes: { pages: [...pages, ...pages] } }, undefined, web)).toThrow("重复");
   expect(unpack(pack(ask, server)).manifest.operations[1].stream).toBe(true);
@@ -224,24 +255,13 @@ test("拒绝不可无损表达的校验、转换、未知依赖和密钥默认�
     const op = { ...ask.contributes.operations[0], input: z.strictObject({ bad }) };
     expect(() => pack({ ...base, contributes: { operations: [op] } }, server)).toThrow("operations.ask.input.bad");
   }
-  for (const dep of ["models.missing", "features.one"]) {
-    expect(() => pack({ ...manifest, features: { one: { name: "自身", requires: [dep] } } })).toThrow("features.one");
-  }
   const token = { type: "secret" as const, title: "密钥", default: "forbidden" };
   expect(() => pack({ ...manifest, config: { token } })).toThrow("config.token");
 });
 
 test("流式操作和模型限 POST，文件授权校验到空间", () => {
-  expect(() => pack({ ...manifest, capabilities: { models } })).toThrow("POST");
-  expect(() => pack({ ...ask, capabilities: { models: {} } }, server)).toThrow("capabilities.models");
-  expect(() => pack({ ...ask, capabilities: { models } }, server)).toThrow("capabilities.models.chat");
-  const files = unzipSync(pack({ ...ask, features: { query: { name: "问答", requires: ["models.chat"] } }, contributes: { operations: [{ ...ask.contributes.operations[0], feature: "query" }] }, capabilities: { models } }, server));
-  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
-  delete raw.capabilities.models.chat.stream;
-  expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 })))
-    .toThrow("capabilities.models.chat.stream");
-  raw.capabilities.models = {};
-  expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 }))).toThrow("capabilities.models");
+  const view = { ...ask.contributes.operations[0], dependencies: { required: ["models.chat"] }, method: "GET" as const };
+  expect(() => pack({ ...base, contributes: { operations: [view] } }, server)).toThrow("POST");
   expect(() => pack({ ...manifest, capabilities: { storage } })).toThrow("服务端操作");
   for (const method of ["GET", "PUT"] as const) {
     const op = { ...ask.contributes.operations[1], method };
@@ -256,18 +276,17 @@ test("普通操作须显式声明传输和存储空间才能签票", () => {
   expect(regular.manifest.operations[0].transfers).toBeUndefined();
   const operation = { ...ask.contributes.operations[0], transfers: true as const };
   expect(() => pack({ ...base, contributes: { operations: [operation] } }, server)).toThrow("ask.storage");
-  const bundle = { ...base, capabilities: { storage }, features: { view: { name: "查看", requires: ["storage.docs"] } },
-    contributes: { operations: [{ ...operation, feature: "view", storage: "docs" }] } };
+  const bundle = { ...base, capabilities: { storage },
+    contributes: { operations: [{ ...operation, storage: "docs" }] } };
   expect(unpack(pack(bundle, server)).manifest.operations[0].transfers).toBe(true);
 });
 
 // 显式标注数组类型会拓宽资源键，处理器仍须拿到同一个只读空间接口。
 const resources: NonNullable<Extension["contributes"]["resources"]> = [
-  { key: "search", title: "目录", feature: "view", protocol: 1, fields: {}, inputs: { name: "名称" },
+  { key: "search", title: "目录", protocol: 1, fields: {}, inputs: { name: "名称" },
     tool: "search", description: "查询文件", storage: { space: "docs", readAll: true } },
 ];
-const catalog = defineExtension({ ...base, capabilities: { storage },
-  features: { view: { name: "查看", requires: ["storage.docs"] } }, contributes: { resources } });
+const catalog = defineExtension({ ...base, capabilities: { storage }, contributes: { resources } });
 const _catalog: Activate<typeof catalog> = () => ({ resources: {
   search: async ({ storage }) => {
     if (!storage) return "";
@@ -280,10 +299,9 @@ const _catalog: Activate<typeof catalog> = () => ({ resources: {
   },
 } });
 
-test("只读空间要求明确可读授权和独立功能绑定，拒绝单文件和混合声明", () => {
+test("只读空间要求明确可读授权，拒绝单文件和混合声明", () => {
   const [search] = catalog.contributes.resources;
   expect(unpack(pack(catalog, server)).manifest.resources[0].storage).toEqual(search.storage);
-  expect(() => pack({ ...catalog, features: { view: { name: "查看" } } }, server)).toThrow("search.storage");
   expect(() => pack({ ...catalog, capabilities: { storage: { docs: { purpose: "写入", permissions: ["write"] } } } }, server))
     .toThrow("search.storage");
   const other = { ...search, storage: { space: "other", readAll: true as const } };
@@ -299,28 +317,21 @@ test("只读空间要求明确可读授权和独立功能绑定，拒绝单文�
   }
 });
 
-test("旧文件操作需把空间关联到入口功能后再打包", () => {
-  const view = { key: "view", method: "GET" as const, storage: "docs", output: z.strictObject({}) };
-  const legacy = { ...base, capabilities: { storage }, contributes: { operations: [view] } };
-  expect(() => pack(legacy, server)).toThrow("view.feature");
-  const migrated = pack({ ...legacy, version: "1.0.1", features: { view: { name: "查看", requires: ["storage.docs"] } },
-    contributes: { operations: [{ ...view, feature: "view" }] } }, server);
-  expect(unpack(migrated).manifest.operations[0]).toMatchObject({ key: "view", storage: "docs", feature: "view" });
+test("文件空间不重复声明，可选空间仍须存在", () => {
+  const storage = { docs: { permissions: ["read" as const] } };
+  const view = { key: "view", method: "GET" as const, storage: { space: "docs", optional: true as const }, output: z.strictObject({}) };
+  const spec = { ...base, capabilities: { storage }, contributes: { operations: [view] } };
+  expect(entryDependencies(unpack(pack(spec, server)).manifest)["operations.view"]).toEqual([{ key: "storage.docs", optional: true }]);
+  expect(() => pack({ ...spec, capabilities: { storage: {} } }, server)).toThrow("view.storage");
 });
 
 test("任务可独立申请模型和存储，拒绝缺失声明、秒级计划、重名及越界声明", () => {
-  const task = { key: "daily", title: "日报", feature: "daily", cron: "0 8 * * 1-5", storage: "docs" };
-  const data = { ...base, features: { daily: { name: "日报", requires: ["models.chat", "scheduler", "storage.docs"] } }, capabilities: { scheduler: { purpose: "日报" }, models, storage }, contributes: { schedules: [task] } };
+  const task = { key: "daily", title: "日报", dependencies: { required: ["models.chat"] }, cron: "0 8 * * 1-5", storage: "docs" };
+  const data = { ...base, capabilities: { storage }, contributes: { schedules: [task] } };
   expect(unpack(pack(data, server)).manifest.schedules).toEqual([task]);
-  expect(() => pack({ ...data, contributes: { schedules: [{ ...task, feature: undefined }] } }, server)).toThrow("schedules.daily.feature");
-  expect(() => pack({ ...data, features: { daily: { name: "日报", requires: ["scheduler", "models.chat"] } } }, server)).toThrow("daily.feature");
   expect(() => pack(data)).toThrow("入口");
-  expect(() => pack({ ...data, capabilities: {} }, server)).toThrow("schedules");
-  expect(() => pack({ ...manifest, capabilities: data.capabilities }, server)).toThrow("schedules");
-  const files = unzipSync(pack(data, server));
-  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
-  delete raw.capabilities.scheduler;
-  expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 }))).toThrow("schedules");
+  expect(() => pack({ ...data, capabilities: {} }, server)).toThrow("daily.storage");
+  expect(() => pack({ ...manifest, capabilities: data.capabilities }, server)).toThrow("文件");
   for (const schedules of [[task, task], [{ ...task, cron: "* * * * * *" }], [{ ...task, cron: "70 2 * * *" }],
     [{ ...task, timeoutSeconds: 3601 }], Array.from({ length: 11 }, (_, i) => ({ ...task, key: "task" + i }))]) {
     expect(() => pack({ ...data, contributes: { schedules } }, server)).toThrow();

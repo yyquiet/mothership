@@ -1,3 +1,4 @@
+import { modelMode } from "@mothership/console-sdk";
 import { mismatch, type Contracts, type ConfigScope } from "@mothership/console-sdk";
 import { z } from "zod";
 import type { Manifest } from "@mothership/console-sdk";
@@ -68,10 +69,9 @@ const chatInput = z.strictObject({
 });
 
 /** 用户调用与调度任务复用同一输入校验、预算归属、代次和撤销信号；模型生命周期单独计入重启等待。 */
-export function modelAccess(chat: Dependencies["models"], manifest: Manifest, row: Row, signal: AbortSignal,
+export function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal,
   retain: (work: Promise<unknown>) => void, allowed: ReadonlySet<string>): Invocation["models"] {
-  const purposes = Object.entries(manifest.capabilities?.models ?? {}).filter(([key]) => allowed.has("models." + key));
-  if (!chat || !purposes.length) return;
+  if (!chat || !(allowed.has("models.chat") || allowed.has("models.stream"))) return;
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
     const parsed = chatInput.safeParse(input);
@@ -85,7 +85,7 @@ export function modelAccess(chat: Dependencies["models"], manifest: Manifest, ro
       try { return await chat.chat(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
     },
-    stream: purposes.some(([, model]) => model.stream) ? async function* (input) {
+    stream: allowed.has("models.stream") ? async function* (input) {
       const checked = parseChat(input);
       try { yield* chat.stream(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
@@ -110,7 +110,7 @@ export async function invoke(
   trackStream: ((signal: AbortSignal) => void) | undefined,
   installationSignal: AbortSignal,
   services?: ServiceScope,
-  check?: (feature: string | undefined, signal: AbortSignal) => Promise<ReadonlySet<string>>,
+  check?: (signal: AbortSignal) => Promise<ReadonlySet<string>>,
   denied?: (code: string) => Promise<void>,
   issue?: IssueTicket,
 ) {
@@ -118,7 +118,7 @@ export async function invoke(
   if (!op || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
   if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
   if (!row.desired) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
-  // 匹配方法、流式模式和权限之后才能向调用方披露功能状态。
+  // 匹配方法、流式模式和权限之后才能向调用方披露入口状态。
   const contract = contracts.operations[key]!;
   const failure = mismatch(contract.input, data, "input");
   if (failure) throw new ExtensionError(422, "操作参数无效", "EXTENSION_CONTRACT_INVALID", { location: failure });
@@ -126,9 +126,7 @@ export async function invoke(
   const scope = member ? "organization" : op.access === "authenticated" ? "user" : "platform";
   if (!worker) throw unavailable();
   const channel = worker.channel;
-  const feature = op.feature && manifest.features?.[op.feature];
-  const model = (key: string) => key.startsWith("models.");
-  const chat = op.method === "POST" && feature && (feature.requires?.some(model) || feature.optional?.some(model)) ? deps.models : undefined;
+  const chat = op.method === "POST" && modelMode(op) ? deps.models : undefined;
   const lifetime = new AbortController();
   const signal = AbortSignal.any([request.signal, lifetime.signal, installationSignal, channel.signal,
     AbortSignal.timeout(trackStream ? 300_000 : chat ? 60_000 : 10_000)]);
@@ -145,7 +143,7 @@ export async function invoke(
       return value;
     } finally { signal.removeEventListener("abort", stop); }
   }
-  const capabilities = check ? await withinDeadline(() => check(op.feature, signal)) : new Set<string>();
+  const capabilities = check ? await withinDeadline(() => check(signal)) : new Set<string>();
   const call = {
     kind: "operation" as const, key, requestId: requestIdFor(request), stream: !!trackStream,
     actor: { userId: actor.userId, ...(member && { organizationId: member.organizationId, memberId: member.id, generation: member.generation }) },
@@ -179,7 +177,7 @@ export async function invoke(
     rpc: trackStream ? undefined : services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, delivery,
       refresh: serviceActor }, capabilities),
     storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage, op.transfers ? issue : undefined),
-    models: modelAccess(chat, manifest, row, active, retain, capabilities),
+    models: modelAccess(chat, row, active, retain, capabilities),
     secrets: { get: async name => (await config()).get(name) },
     config: {
       read: async () => (await config()).read(),
@@ -192,7 +190,7 @@ export async function invoke(
     },
   });
   // 依赖检查期间可能撤权，不能只在处理器产生副作用后拦截结果。
-  if (op.feature) await withinDeadline(verifyOperation);
+  if (op.dependencies || op.storage) await withinDeadline(verifyOperation);
   if (trackStream) {
     trackStream(signal);
     try {

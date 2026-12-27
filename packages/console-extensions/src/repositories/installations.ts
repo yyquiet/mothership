@@ -1,7 +1,7 @@
 import { and, desc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
-import { isSupportedManifest, type Manifest } from "@mothership/console-sdk";
+import { entryDependencies, isSupportedManifest, type Manifest } from "@mothership/console-sdk";
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
 import { fileIndex } from "./files";
@@ -30,7 +30,7 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     .orderBy(installation.id);
   const rows = await (ids ? query.for("share", { of: installation }) : query);
   const canGrant = ({ available, manifest }: typeof rows[number]) =>
-    available && !!manifest && declaresModels(manifest) && isSupportedManifest(manifest);
+    available && !!manifest && isSupportedManifest(manifest) && declaresModels(manifest);
   type Option = { id: string; key: string; installationRevision: number; installed: boolean; active: boolean;
     generation: string | null };
   const options = new Map<string, Option>();
@@ -66,7 +66,7 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     }
     for (const option of disabled) {
       const digest = latest.get(option.id);
-      option.installed = rows.some(row => row.id === option.id && (digest === undefined || row.digest === digest) && canGrant(row));
+      option.installed = rows.some(row => row.id === option.id && row.digest === digest && canGrant(row));
     }
   }
   // 只有模型模块持有真实授权。让它筛选已授权的历史安装，避免从失效清单猜测权限。
@@ -279,12 +279,11 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           if (row.runtimeCleanup && (digest || row.desired)) throw cleaning();
           if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任", "EXTENSION_UNINSTALLED");
           if (configRevision !== undefined && row.configRevision !== configRevision) throw changed();
-          if (row.desired === digest) {
-            if (candidate && row.revision === revision) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
-            return { id: row.id, revision: row.revision, retained: undefined };
-          }
-          if (row.revision !== revision) throw changed();
-          let features: string[] = [];
+          const unchanged = row.desired === digest;
+          const current = { id: row.id, revision: row.revision, retained: undefined };
+          if (unchanged && !digest) return current;
+          if (!unchanged && row.revision !== revision) throw changed();
+          let entries: string[] = [];
           let retained: Map<string, string[]> | undefined;
           if (digest) {
             const history = await tx.select().from(artifact).where(eq(artifact.key, key));
@@ -294,8 +293,12 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             // 历史选择直接使用数据库清单，不经过上传时的 ZIP 预检。
             if (!candidate && !isSupportedManifest(target.manifest))
               throw loadError(422, "EXTENSION_SDK_ARCHIVE_FORMAT");
+            if (unchanged) {
+              if (candidate && row.revision === revision) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
+              return current;
+            }
             await check(tx, row, target, history);
-            features = Object.keys(target.manifest.features ?? {});
+            entries = Object.keys(entryDependencies(target.manifest));
             const serviceSignatures = candidate?.contracts?.services ?? existing?.serviceSignatures ?? {};
             retained = await bindings.selection(tx, { id: row.id, key, services: target.manifest.services, signatures: serviceSignatures });
             if (candidate && existing?.available) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
@@ -315,7 +318,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             })
             .where(eq(installation.id, row.id));
           if (digest) {
-            await tx.insert(extensionEvent).values({ installationId: row.id, digest, actorId, action: row.uninstalled ? "reinstall" : "select", details: { features } });
+            await tx.insert(extensionEvent).values({ installationId: row.id, digest, actorId, action: row.uninstalled ? "reinstall" : "select", details: { entries } });
           } else await audit(tx, row.id, "disable", null, actorId);
           if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
           return { id: row.id, revision: revision + 1, retained };

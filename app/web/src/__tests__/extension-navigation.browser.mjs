@@ -43,6 +43,8 @@ const inspector = { id: "inspector", key: "inspector", generation: "one", digest
   pages: [{ key: "observability", title: "独立页面" }],
   slots: [{ at: "knowledge.detail.tabs", key: "observability", title: "诊断", icon: "ReadOutlined", order: 0 }] };
 const item = { id: "install", generation: "one", key: "acme", digest: "sha", slots: [], configScopes: ["platform"],
+  entryStates: { "operations.status": { status: "available" }, "operations.reset": { status: "available" },
+    "operations.progress": { status: "degraded" }, "pages.settings": { status: "available" } },
   operations: [{ key: "progress", method: "POST", stream: true }, { key: "status", method: "GET" }, { key: "reset", method: "PUT" }],
   groups: [{ key: "observability", title: "可观测性", order: 300, icon: "LineChartOutlined" }],
   pages: [{ key: "settings", title: "日志查询", group: "observability" },
@@ -118,7 +120,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
         worker: stopped ? undefined : health, desired: stopped ? null : item.digest, running: item.digest,
         revision: 1, configRevision: 0, failure: null, uninstalled: false, cleanupPending: false, bindings: 0,
         history: [{ manifest: navigation, digest: item.digest, available: true }] }],
-      builtins: [], storage: true, safe: false,
+      builtins: [], storage: true, safe: false, serviceRevision: 0,
       restart: { pending: false, mode: restartMode, bootId: String(restarts), snapshot: "test" },
     });
   }
@@ -155,9 +157,12 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     return new Response('event: chunk\ndata: {"text":"查询"}\n\nevent: chunk\ndata: {"text":"成功"}\n\nevent: done\ndata: {}\n\n',
       { headers: { "Content-Type": "text/event-stream" } });
   }
-  if (path === "/api/v1/extensions/install/assets/sha") return new Response(`export function register({React, api}) {
+  if (path === "/api/v1/extensions/install/assets/sha") return new Response(`export function register({React, api, useEntryState}) {
     function Settings() {
       const [result, set] = React.useState("日志内容");
+      const progress = useEntryState("operations.progress");
+      const hidden = useEntryState("operations.hidden");
+      if (progress.status !== "degraded" || hidden.status !== "blocked" || !api.canCall("progress") || api.canCall("hidden")) return null;
       return React.createElement("button", { onClick: async () => {
         if (!(await api.call("status", {})).ready || !(await api.call("reset")).reset) return;
         for await (const part of api.stream("progress", {query:"日志"})) set(old => old + part.text);
@@ -208,7 +213,9 @@ try {
     assert.equal(removable.revision, 2);
     if (pending) {
       await browser("click", ".console-ext-toolbar .ant-select");
+      await wait("document.querySelector('.ant-select-item-option[title=已卸载]') && !document.getAnimations().some(a => a.playState === 'running')");
       await browser("click", '.ant-select-item-option[title="已卸载"]');
+      await wait("location.search === '?status=removed' && !!document.querySelector('.console-ext-ops')");
       await browser("find", "text", "重试清理", "click", "--exact");
       await waitText("重试清理 demo-pending");
       await browser("click", ".ant-modal-footer .ant-btn-primary");

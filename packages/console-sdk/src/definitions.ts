@@ -31,9 +31,9 @@ export function accepts(field: ConfigField, value: unknown) {
     case "json": return z.json().safeParse(value).success && JSON.stringify(value).length <= 8192;
   }
 }
-const feature = z.strictObject({ name: label, description: purpose.optional(), requires: z.array(label).max(64).optional(), optional: z.array(label).max(64).optional() });
-const model = z.strictObject({ name: label, purpose, type: z.literal("chat"), stream: z.boolean() });
-const space = z.strictObject({ purpose, permissions: z.array(z.enum(["read", "write", "delete"])).min(1).max(3).refine(v => new Set(v).size === v.length) });
+const keys = z.array(label.regex(/^(models\.(chat|stream)|services\.[a-z][a-z0-9-]*)$/)).max(64).optional();
+export const dependencies = z.strictObject({ required: keys, optional: keys }).optional();
+const space = z.strictObject({ purpose: purpose.optional(), permissions: z.array(z.enum(["read", "write", "delete"])).min(1).max(3).refine(v => new Set(v).size === v.length) });
 const service = z.strictObject({ contract: z.string().regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/).max(128), version,
   methods: z.array(safeField).min(1).max(64).refine(v => new Set(v).size === v.length) });
 const securedService = service.extend({
@@ -42,7 +42,7 @@ const securedService = service.extend({
   background: z.array(safeField).max(64).optional(),
 });
 const consumer = securedService.extend({ version: z.string().trim().min(1).max(128).refine(v => !!validRange(v)), optional: z.boolean().optional() });
-const provider = securedService.extend({ implements: z.literal(true).optional(), feature: key.optional() });
+const provider = securedService.extend({ implements: z.literal(true).optional(), dependencies });
 
 export const definitions = {
   name: label,
@@ -50,21 +50,17 @@ export const definitions = {
   changelog: z.string().max(65536).optional(),
   locales: z.record(z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]+)*$/), z.record(z.string().regex(/^[\w.-]{1,150}$/), z.string().max(4096))).optional(),
   config: z.record(safeField, configField).default({}),
-  features: z.record(key, feature).optional(),
-  capabilities: z.strictObject({ models: z.record(key, model).optional(), storage: z.record(key, space).optional(), scheduler: z.strictObject({ purpose }).optional() }).optional(),
+  capabilities: z.strictObject({ storage: z.record(key, space).optional() }).optional(),
   services: z.strictObject({ provides: z.record(key, provider).optional(), consumes: z.record(key, consumer).optional() }).optional(),
 };
 
-/** 功能只引用本包声明的能力；跨包提供方选择和循环由宿主服务绑定时检查。 */
+/** 跨包提供方选择和循环由宿主服务绑定时检查。 */
 export function checkDefinitions(m: z.infer<z.ZodObject<typeof definitions>> & { key: string }) {
-  if (m.capabilities?.models && !Object.keys(m.capabilities.models).length)
-    throw new ContractError("capabilities.models", "请至少声明一个模型用途，或移除 models");
   for (const [id, field] of Object.entries(m.config)) {
     if ((field.type === "number" && (field.min ?? -Infinity) > (field.max ?? Infinity)) ||
       ("default" in field && field.default !== undefined && !accepts(field, field.default))) throw new ContractError("config." + id, "配置范围或默认值无效");
   }
   checkServices(m.services, m.key);
-  checkFeatures(m);
 }
 
 /** 内置服务由宿主登记命名空间，方法、主体和授权规则与上传包相同。 */
@@ -85,23 +81,5 @@ export function checkServices(services: z.infer<typeof definitions.services>, ow
       throw new ContractError("services.consumes." + id, "Background calls cannot assume user or organization permissions");
     if (!s.optional && Object.values(services?.provides ?? {}).some(p => p.contract === s.contract && satisfies(p.version, s.version)))
       throw new ContractError("services.consumes." + id, "服务不能强依赖自身");
-  }
-}
-
-function checkFeatures(m: z.infer<z.ZodObject<typeof definitions>>) {
-  const deps = new Set<string>();
-  for (const kind of ["models", "storage"] as const) for (const k of Object.keys(m.capabilities?.[kind] ?? {})) deps.add(kind + "." + k);
-  if (m.capabilities?.scheduler) deps.add("scheduler");
-  for (const k of Object.keys(m.services?.consumes ?? {})) deps.add("services." + k);
-  const features = Object.entries(m.features ?? {});
-  if (features.length > 128) throw new ContractError("features", "功能过多");
-  for (const [id, f] of features) {
-    const unique = new Set<string>();
-    for (const kind of ["requires", "optional"] as const) for (const dep of f[kind] ?? []) {
-      const path = `features.${id}.${kind}`;
-      if (unique.has(dep)) throw new ContractError(path, "依赖重复");
-      unique.add(dep);
-      if (!deps.has(dep)) throw new ContractError(path, "Unknown capability; reference a declared capability directly");
-    }
   }
 }

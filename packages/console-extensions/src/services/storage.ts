@@ -93,8 +93,9 @@ export async function transferFile(store: ObjectStore, files: Files, row: Instal
 
 /** 扩展无法指定桶、安装 ID 或版本。所有操作共用本次调用的取消信号。 */
 export function storageFor(store: ObjectStore | null, files: Files, row: Installation,
-  signal: AbortSignal, writable: boolean, manifest: Pick<Manifest, "capabilities">, space?: string, issue?: IssueTicket): ExtensionStorage | undefined {
-  if (!space) return;
+  signal: AbortSignal, writable: boolean, manifest: Pick<Manifest, "capabilities">, binding?: Manifest["operations"][number]["storage"], issue?: IssueTicket): ExtensionStorage | undefined {
+  if (!binding || (!store && typeof binding === "object" && binding.optional)) return;
+  const space = typeof binding === "string" ? binding : binding.space;
   const declaration = manifest.capabilities?.storage?.[space];
   if (!declaration) throw new ExtensionError(403, "未声明文件空间", "EXTENSION_FILE_ACCESS_DENIED");
   if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");

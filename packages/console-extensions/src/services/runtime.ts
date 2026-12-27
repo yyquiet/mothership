@@ -6,8 +6,8 @@ import { workerReleased } from "./worker/lock";
 import type { ResourceRegistry } from "@mothership/extension-resources";
 import type { Provider } from "@mothership/scheduler";
 import { requestIdFor } from "@mothership/api/server";
-import { featureDependencies } from "@mothership/console-sdk";
-import { blockingIssues, featureProjection, grants, publicState, type AdmissionContext } from "./features";
+import { entryDependencies } from "@mothership/console-sdk";
+import { blockingIssues, entryProjection, grants, publicState, type AdmissionContext } from "./entries";
 import { recordDenial } from "../repositories/events";
 import type { CatalogItem, ServiceLink } from "../../contracts";
 import { installations, type Row } from "../repositories/installations";
@@ -27,7 +27,7 @@ import { serviceAvailability, serviceRouter } from "./service-rpc";
 
 type Archive = Awaited<ReturnType<typeof readArchive>>;
 type Live = Archive & {
-  graph: ReturnType<typeof featureDependencies>;
+  graph: ReturnType<typeof entryDependencies>;
   generation: string;
   id: string;
   worker?: ExtensionWorker;
@@ -51,12 +51,12 @@ async function activateLive(row: Row, archive: Archive, canRecover: (generation:
     scope.own("worker", () => worker.close());
     scope.own("storage", () => worker.drainWrites());
   }
-  return { ...archive, generation, id: row.id, worker, scope, graph: featureDependencies(manifest.features) };
+  return { ...archive, generation, id: row.id, worker, scope, graph: entryDependencies(manifest) };
 }
 
 /** 资源注册只按显式必选服务过滤，实际派发另验权限。 */
-export function featureCheck(features: Archive["manifest"]["features"], available: (alias: string) => boolean) {
-  return (key?: string) => !key || (features?.[key]?.requires?.every(dep => !dep.startsWith("services.") || available(dep.slice(9))) ?? true);
+export function entryCheck(graph: Live["graph"], available: (alias: string) => boolean) {
+  return (key?: string) => !key || graph[key].every(dep => dep.optional || !dep.key.startsWith("services.") || available(dep.key.slice(9)));
 }
 
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
@@ -278,14 +278,14 @@ export function createRuntime(deps: Dependencies) {
     await prepare().catch(abort);
     staged.clear();
     routingRevision = state.revision;
-    router = serviceRouter(plan, live, builtins, repo.active, deps.identity, async (id, alias, feature, subject, signal) => {
+    router = serviceRouter(plan, live, builtins, repo.active, deps.identity, async (id, alias, subject, signal) => {
       const item = live.get(id);
       if (!item) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
       const background = subject.actor.kind === "service";
       const actorId = subject.actor.kind === "user" ? subject.actor.userId : subject.operator;
       const entry = "services." + alias;
-      const capabilities = await admit(item, feature, actorId, subject.requestId, entry, { background }, signal);
-      return { capabilities, denied: denialRecorder(item, actorId, subject.requestId, entry, feature) };
+      const capabilities = await admit(item, actorId, subject.requestId, entry, { background }, signal);
+      return { capabilities, denied: denialRecorder(item, actorId, subject.requestId, entry) };
     });
     published.resolve(true);
     for (const row of rows) {
@@ -327,11 +327,11 @@ export function createRuntime(deps: Dependencies) {
   const registry: ResourceRegistry = async (db, actor, mode) =>
     (await current(db)).flatMap(({ row, item }) => {
       if (!executable(row, item) || !item.manifest.resources.length) return [];
-      const enabled = featuresFor(item);
+      const enabled = entriesFor(item);
       return item.manifest.resources
-        .filter(r => (mode === "invocation" || enabled(r.feature)) && (!actor || !r.pageKey || item.manifest.pages.some(p =>
-          p.key === r.pageKey && enabled(p.feature) && permitted(actor, p))))
-        .map((r) => ({
+        .filter(r => (mode === "invocation" || enabled("resources." + r.key)) && (!actor || !r.pageKey || item.manifest.pages.some(p =>
+          p.key === r.pageKey && enabled("pages." + p.key) && permitted(actor, p))))
+        .map(({ dependencies: _, ...r }) => ({
           ...r,
           groups: item.manifest.groups?.filter(group => group.key === r.group).map(group => {
             // 纯资源包不进入页面目录，只投影当前分组对应的词条。
@@ -345,10 +345,10 @@ export function createRuntime(deps: Dependencies) {
           generation: item.generation,
           packageKey: item.manifest.key,
           canSaveDraft: tx => repo.canSaveDraft(tx, item.id, item.generation, r),
-          recordUnavailable: mode === "invocation" && !enabled(r.feature) ? (actorId, requestId) => {
-            const missing = r.feature && item.graph[r.feature].some(dep => !dep.optional &&
+          recordUnavailable: mode === "invocation" && !enabled("resources." + r.key) ? (actorId, requestId) => {
+            const missing = item.graph["resources." + r.key].some(dep => !dep.optional &&
               dep.key.startsWith("services.") && !plan.routes.get(item.id)?.has(dep.key.slice(9)));
-            return recordDenial(deps.db, item, actorId, requestId, "resources." + r.key, r.feature,
+            return recordDenial(deps.db, item, actorId, requestId, "resources." + r.key,
               enabled() ? "EXTENSION_FEATURE_BLOCKED" : "EXTENSION_SERVICE_UNAVAILABLE", [missing ? "serviceMissing" : "serviceDown"]);
           } : undefined,
           download: r.storage ? async (token, binding, request, authorize) => {
@@ -365,7 +365,7 @@ export function createRuntime(deps: Dependencies) {
           async run({ definition, input, signal, actorId, requestId, authorize, workspace }) {
             // 发布服务可能已持有旧的资源描述；执行时再核对停用与运行代次。
             if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
-            await admit(item, r.feature, actorId, requestId, "resources." + r.key, { background: false }, signal);
+            await admit(item, actorId, requestId, "resources." + r.key, { background: false }, signal);
             // 宿主检查依赖期间可能撤销发布授权或 Agent 固定版本，不能先把定义交给 Worker。
             await authorize();
             const storage = r.storage;
@@ -384,14 +384,14 @@ export function createRuntime(deps: Dependencies) {
           },
         }));
     });
-  function featuresFor(item: Live) {
+  function entriesFor(item: Live) {
     const routes = plan.routes.get(item.id);
     const available = serviceAvailability(plan, live);
     // 只暂停新业务，保留调用方进程和任务注册。不能把纯页面包当成失联的 Worker。
     for (const route of routes?.values() ?? []) {
       if (!route.optional && !available(route.node.id)) return () => false;
     }
-    return featureCheck(item.manifest.features, alias => {
+    return entryCheck(item.graph, alias => {
       const route = routes?.get(alias);
       return !!route && available(route.node.id);
     });
@@ -505,45 +505,45 @@ export function createRuntime(deps: Dependencies) {
     return bindings;
   }
   // 哪个位置先完成就继续取下一项，不让一个慢安装卡住整批。网关整体最多等待两轮，结果仍按原目录排列。
-  async function preview<T>(items: T[], projectItem: (item: T, evaluate: ReturnType<typeof featureProjection>) => Promise<void>) {
-    const evaluate = featureProjection(deps, plan, live, AbortSignal.timeout(2400));
+  async function preview<T>(items: T[], projectItem: (item: T, evaluate: ReturnType<typeof entryProjection>) => Promise<void>) {
+    const evaluate = entryProjection(deps, plan, live, AbortSignal.timeout(2400));
     const pending = items.values();
     await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
       for (const item of pending) await projectItem(item, evaluate);
     }));
   }
   // 每个处理器调用独立归因，避免回调抛错、流监控和外层捕获重复记录同一次拒绝。
-  function denialRecorder(item: Live, actorId: string | undefined, trace: string, entry: string, feature?: string) {
+  function denialRecorder(item: Live, actorId: string | undefined, trace: string, entry: string) {
     const recorded = new Set<string>();
     return async (code: string) => {
       if (recorded.has(code)) return;
       recorded.add(code);
-      await recordDenial(deps.db, item, actorId, trace, entry, feature, code);
+      await recordDenial(deps.db, item, actorId, trace, entry, code);
     };
   }
-  async function admit(item: Live, feature: string | undefined, actorId: string | undefined, trace: string, entry: string,
+  async function admit(item: Live, actorId: string | undefined, trace: string, entry: string,
     context: AdmissionContext, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (feature) {
-      const reasons = await blockingIssues(deps, plan, serviceAvailability(plan, live), item, feature, context);
+    if (item.graph[entry].length) {
+      const reasons = await blockingIssues(deps, plan, serviceAvailability(plan, live), item, entry, context);
       signal.throwIfAborted();
       if (reasons.length) {
-        await recordDenial(deps.db, item, actorId, trace, entry, feature, "EXTENSION_FEATURE_BLOCKED", reasons);
-        throw new ExtensionError(503, "Required feature dependency unavailable.", "EXTENSION_FEATURE_BLOCKED");
+        await recordDenial(deps.db, item, actorId, trace, entry, "EXTENSION_FEATURE_BLOCKED", reasons);
+        throw new ExtensionError(503, "Required entry dependency unavailable.", "EXTENSION_FEATURE_BLOCKED");
       }
     }
-    if (!featuresFor(item)()) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
-    return grants(item.graph, feature);
+    if (!entriesFor(item)()) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
+    return grants(item.graph, entry);
   }
   function project(actor: ExtensionActor, item: Live): CatalogItem {
-    const enabled = featuresFor(item);
+    const enabled = entriesFor(item);
     const { id, digest, generation, manifest } = item;
-    // 入口权限与功能状态分开；局部受限时仍保留导航及已挂载组件。
+    // 入口权限与依赖状态分开；局部受限时仍保留导航及已挂载组件。
     const allow = (entry: Parameters<typeof permitted>[1]) => permitted(actor, entry) && enabled();
     const pages = manifest.pages.filter(allow).flatMap((page) => {
       const type = manifest.resources.find((r) => r.pageKey === page.key);
       if (!type) return [page];
-      return enabled(type.feature) && can(actor, "extensionResource.read") ? [{ ...page, resourceType: manifest.key + "." + type.key }] : [];
+      return enabled("resources." + type.key) && can(actor, "extensionResource.read") ? [{ ...page, resourceType: manifest.key + "." + type.key }] : [];
     });
     const slots = manifest.slots.filter(allow);
     const operations = manifest.operations.filter(allow);
@@ -560,9 +560,9 @@ export function createRuntime(deps: Dependencies) {
       organizationId: scoped ? actor.member?.organizationId : undefined,
       directory: manifest.directory && can(actor, "extension.manage"),
       groups: manifest.groups?.filter((group) => pages.some((page) => page.group === group.key)),
-      pages,
-      slots,
-      operations,
+      pages: pages.map(({ dependencies: _, ...page }) => page),
+      slots: slots.map(({ dependencies: _, ...slot }) => slot),
+      operations: operations.map(({ dependencies: _, ...op }) => op),
     };
   }
   async function scheduleProvider(item: Live, row: Row): Promise<Provider | undefined> {
@@ -580,15 +580,15 @@ export function createRuntime(deps: Dependencies) {
         async admit(runId, actorId, signal) {
           if (item.scope.signal.aborted || !await repo.active(id, item.generation)) return false;
           try {
-            await admit(item, task.feature, actorId, runId, "schedules." + task.key,
-              { background: true, admittedTask: true }, AbortSignal.any([signal, item.scope.signal]));
+            await admit(item, actorId, runId, "schedules." + task.key,
+              { background: true }, AbortSignal.any([signal, item.scope.signal]));
             return true;
           } catch (error) {
             if (!(error instanceof ExtensionError)) throw error;
             if (error.code === "EXTENSION_FEATURE_BLOCKED") return false;
-            // 包级必选服务可能未列在任务功能里。只在派发前转为依赖跳过，执行中的异常仍算失败。
+            // 包级必选服务可能未列在任务依赖里。只在派发前转为依赖跳过，执行中的异常仍算失败。
             if (error.code !== "EXTENSION_SERVICE_UNAVAILABLE") throw error;
-            await recordDenial(deps.db, item, actorId, runId, "schedules." + task.key, task.feature, error.code, ["serviceDown"]);
+            await recordDenial(deps.db, item, actorId, runId, "schedules." + task.key, error.code, ["serviceDown"]);
             return false;
           }
         },
@@ -598,7 +598,7 @@ export function createRuntime(deps: Dependencies) {
           if (!currentRow.desired || live.get(id) !== item) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
           const { runId, scheduledAt, trigger } = context;
           // 调度器已在当前执行位置复核依赖，实际调用时仍由能力提供方鉴权。
-          const scope = grants(item.graph, task.feature);
+          const scope = grants(item.graph, "schedules." + task.key);
           const descendants = new Set<Promise<unknown>>();
           await item.worker!.channel.request({ kind: "schedule", key: task.key, task: { runId, scheduledAt, trigger } },
             AbortSignal.any([context.signal, item.scope.signal]), signal => {
@@ -606,7 +606,7 @@ export function createRuntime(deps: Dependencies) {
               let snapshot: ReturnType<typeof configuration> | undefined;
               const config = () => snapshot ??= configuration(deps.secret, currentRow, manifest);
               return {
-                denied: denialRecorder(item, context.actorId, runId, "schedules." + task.key, task.feature),
+                denied: denialRecorder(item, context.actorId, runId, "schedules." + task.key),
                 async authorize() {
                   if (!await repo.active(id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
                 },
@@ -618,7 +618,7 @@ export function createRuntime(deps: Dependencies) {
                     return null;
                   } }, scope),
                 storage: storageFor(deps.objectStore, repo.files, currentRow, signal, true, manifest, task.storage),
-                models: modelAccess(deps.models, manifest, currentRow, signal, manage.retain, scope),
+                models: modelAccess(deps.models, currentRow, signal, manage.retain, scope),
               };
             }).finally(async () => {
               // 根调用终态已撤销代理，不再接收新请求。等下游实际退出后才归还调度槽。
@@ -684,7 +684,7 @@ export function createRuntime(deps: Dependencies) {
       return { id, generation };
     },
     async hasDirectory() {
-      return (await current()).some(({ row, item }) => item.manifest.directory && executable(row, item) && featuresFor(item)());
+      return (await current()).some(({ row, item }) => item.manifest.directory && executable(row, item) && entriesFor(item)());
     },
     async appearance() {
       return (await current()).find((v) => v.item.manifest.appearance)?.item.manifest.appearance ?? null;
@@ -693,9 +693,9 @@ export function createRuntime(deps: Dependencies) {
       const summary = await manage.summary(actor);
       await preview(summary.items, async (row, evaluate) => {
         const item = live.get(row.id);
-        if (!item?.manifest.features || item.generation !== row.generation) return;
-        row.features = {};
-        for (const key of Object.keys(item.graph)) row.features[key] = await evaluate(item, key, true);
+        if (!item || item.generation !== row.generation) return;
+        row.entryStates = {};
+        for (const key of Object.keys(item.graph)) row.entryStates[key] = await evaluate(item, key);
       });
       return summary;
     },
@@ -713,10 +713,10 @@ export function createRuntime(deps: Dependencies) {
       await preview(entries, async (result, evaluate) => {
         const item = live.get(result.id)!;
         // 用户仅能看到已通过权限过滤的入口所关联的状态，不能枚举后台任务和依赖详情。
-        for (const entry of [...result.pages, ...result.slots, ...result.operations]) {
-          if (!entry.feature) continue;
-          result.features ??= {};
-          result.features[entry.feature] ??= publicState(await evaluate(item, entry.feature));
+        result.entryStates = {};
+        for (const kind of ["pages", "slots", "operations"] as const) for (const entry of result[kind]) {
+          const key = kind + "." + entry.key;
+          result.entryStates[key] = publicState(await evaluate(item, key));
         }
       });
       return entries;
@@ -759,7 +759,7 @@ export function createRuntime(deps: Dependencies) {
       // 先拒绝冒用票据的请求，避免以签发者身份触发依赖检查和审计。
       checkPrincipal(actor);
       const authorize = async () => {
-        await admit(item, op.feature, userId, requestIdFor(request), "operations." + op.key, { background: false }, request.signal);
+        await admit(item, userId, requestIdFor(request), "operations." + op.key, { background: false }, request.signal);
         if (!await repo.active(id, item.generation)) throw invalidTicket();
         // 依赖检查可能等待模型授权或预算查询，开始传输和最终交付都不能复用等待前的权限。
         checkPrincipal(await principal());
@@ -776,7 +776,7 @@ export function createRuntime(deps: Dependencies) {
       const { row, item } = await find(id);
       const trace = requestIdFor(request);
       const op = item.manifest.operations.find(o => o.key === operation);
-      const denied = op && denialRecorder(item, actor.userId, trace, "operations." + operation, op.feature);
+      const denied = op && denialRecorder(item, actor.userId, trace, "operations." + operation);
       try {
         if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面", "EXTENSION_GENERATION_CHANGED");
         if (!executable(row, item)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
@@ -785,7 +785,7 @@ export function createRuntime(deps: Dependencies) {
           userId: actor.userId, member: member && { id: member.id, organizationId: member.organizationId, generation: member.generation } }) : undefined;
         return await invoke(repo, deps, row, item.manifest, item.contracts, item.worker, actor, request, operation, input,
           manage.retain, principal, streaming ? manage.trackStream : undefined, item.scope.signal, router?.scope(id),
-          (feature, signal) => admit(item, feature, actor.userId, trace, "operations." + operation, { background: false }, signal), denied, issue);
+          signal => admit(item, actor.userId, trace, "operations." + operation, { background: false }, signal), denied, issue);
       } catch (error) {
         if (error instanceof ExtensionError && error.code !== "EXTENSION_FEATURE_BLOCKED" && error.code !== "EXTENSION_CALL_CANCELLED" &&
           (error.status === 401 || error.status === 403 || error.status === 409 || error.status === 503)) await denied?.(error.code);

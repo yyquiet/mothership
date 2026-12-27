@@ -13,7 +13,7 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 ## 从主仓构建
 
-确认目标宿主契约版本。参照 examples/console-extensions，在 extension.ts 中从 @mothership/console-sdk 导入 defineExtension 和 z，默认导出声明。稳定包键、名称、版本、host: "^2"、entry 和 contributes 分开声明。不安装独立 SDK 或 CLI，不手写交付 JSON。格式 1 需迁移并递增包版本，不直接加载。页面通过 useText() 跟随宿主语言。功能和服务声明不等于实际绑定。
+使用目标部署对应的主仓。参照 examples/console-extensions，在 extension.ts 中从 @mothership/console-sdk 导入 defineExtension 和 z，默认导出声明。稳定包键、名称、版本、entry 和 contributes 分开声明。不安装独立 SDK 或 CLI，不手写交付 JSON。旧包移除 host、features、feature 以及模型和调度用途表，递增插件版本并重新构建。页面通过 useText() 跟随宿主语言。页面用 useEntryState("operations.preview") 读取可见入口状态。
 
 ## 先决定入口和数据归属
 
@@ -28,11 +28,12 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 - **品牌**。`appearance` 可用 `name`、`title`、`loginHeading`、`loginCopy`、`logo`、`favicon` 和 `loginBackground`。图片只用 PNG data URL。`preset` 选 forest、ocean 或 plum，也可只填 `primary` 六位十六进制色。品牌全实例公开，保留明暗偏好。
 - **页面与挂载项**。`web.mjs` 命名导出 `register({React,ui,api})`，返回 `{pages:{键:组件},slots:{键:组件}}`。用宿主 React.createElement 和 ui 的 Button、Input、Alert、Space、Card、Typography、Form。根据 `api.canCall(key)` 显示写入口，调用 `api.call(key,input?,signal?)`。后台仍须验证权限，不信任页面传入的账号、组织和资源归属。
-- **流式操作**。只给 POST 声明 `stream:true`，服务端用异步生成器逐段返回符合 `output` 的对象，页面用 `for await (const part of api.stream(key,input,signal))` 消费。限时 5 分钟，空闲 60 秒断开，累计数据帧上限 4 MiB。不重放失败请求。自定义进度无需模型；模型用途必须显式填写 `stream: true` 或 `stream: false`，至少一个为真时才提供 `models.stream`。使用 `models.chat()` 或迭代 `models.stream()` 的 `{content}` 还需清单声明 `models`、管理员授权和独立预算。
+- **流式操作**。只给 POST 声明 `stream:true`，服务端用异步生成器逐段返回符合 `output` 的对象，页面用 `for await (const part of api.stream(key,input,signal))` 消费。限时 5 分钟，空闲 60 秒断开，累计数据帧上限 4 MiB。不重放失败请求。自定义进度无需模型。按 POST 操作或任务选择 `models.chat` 或包含普通调用的 `models.stream`。实际调用仍需安装授权和预算。
+- **入口依赖**。账号权限用 `requires`。模型与服务按入口填写 `dependencies.required` 或 `dependencies.optional`，例如 `["services.greeting"]`。空间和调度由绑定推导。页面、挂载项和资源不获得服务或模型代理。
 - **跨扩展服务**。用 `services.provides` 和 `services.consumes` 共享契约。普通操作按 `services.别名.方法` 调用；流式操作不开放代理。可选依赖可能被关闭，后台任务须逐个检查方法授权。多实现按调用方和别名选择，重启失败不自动切换实现或拉起历史 ZIP。参见[服务契约与调用](../../docs/developer/console-plugin-development.md#服务契约与调用)。
-- **定时任务**。声明 `capabilities.scheduler` 用途与任务清单，在 `activate()` 返回同键 `schedules` 处理器，不私建定时器。任务无用户身份，配置只读，模型和文件仍需包声明与授权。响应 `signal` 并等待全部操作退出。参见[任务契约](../../docs/developer/console-plugin-development.md#定时任务)。
-- **文件存储**。在 `capabilities.storage` 分空间声明用途、权限并用 `storage` 指定空间后服务端操作可用 `storage.read/readBytes/exists/list`，POST 和 PUT 还可用 `write/delete`。普通读写单文件最多 16 MiB。契约 2.1 操作显式声明 `transfers: true` 后可申请上传和下载票据，由宿主处理最大 256 MiB 的上传。票据不是授权，下载须携带原入口的有效身份。版本切换和重装不回滚文件；自行维护数据格式兼容和用户、组织间的访问控制。
-- **MCP 文件**。契约 2.2 仅支持 `storage: { space, readAll: true }`，必须声明读权限和功能依赖。用 `list(directory?)` 筛选、`createDownloadTicket(path)` 逐个签票。不同受众的数据分空间存放；已有草稿或历史版本的资源键不能更改文件范围，改用新键并独立授权。禁止写入、删除和上传；未声明文件空间或使用表单入口均不提供文件代理。见[只读文件](../../docs/developer/console-plugin-development.md#mcp-资源的只读文件)。
+- **定时任务**。直接声明 `contributes.schedules`，在 `activate()` 返回同键 `schedules` 处理器，不私建定时器。任务无用户身份，配置只读，模型和文件仍需包声明与授权。响应 `signal` 并等待全部操作退出。参见[任务契约](../../docs/developer/console-plugin-development.md#定时任务)。
+- **文件存储**。在 `capabilities.storage` 分空间声明权限，用 `storage: "docs"` 或可选的 `storage: { space: "docs", optional: true }` 指定空间后服务端操作可用 `storage.read/readBytes/exists/list`，POST 和 PUT 还可用 `write/delete`。普通读写单文件最多 16 MiB。操作显式声明 `transfers: true` 后可申请上传和下载票据，由宿主处理最大 256 MiB 的上传。票据不是授权，下载须携带原入口的有效身份。版本切换和重装不回滚文件；自行维护数据格式兼容和用户、组织间的访问控制。
+- **MCP 文件**。仅支持 `storage: { space, readAll: true }`，必须声明读权限。用 `list(directory?)` 筛选、`createDownloadTicket(path)` 逐个签票。不同受众的数据分空间存放；已有草稿或历史版本的资源键不能更改文件范围，改用新键并独立授权。禁止写入、删除和上传；未声明文件空间或使用表单入口均不提供文件代理。见[只读文件](../../docs/developer/console-plugin-development.md#mcp-资源的只读文件)。
 - **运行时**。每个含服务端入口的安装独占一个常驻 Bun 子进程。宿主按调用授权，不继承宿主密钥；不得跨调用缓存凭据、代理和用户数据。所有异步操作在返回前等待完成并响应取消。进程异常会自动恢复，不重放请求。不是文件或网络沙箱，只安装可信代码。
 - **API**。`contributes.operations` 使用严格 Zod 对象声明输入输出，GET 不传输入。`server.mjs` 命名导出 `activate({installationId})`，返回 `{handlers:{键:函数},resources:{键:函数},dispose?}`，只保留用到的项。激活期不写业务数据。使用 SDK 的 `/server` 与 `/web` 类型入口核对签名。
 - **配置**。`config` 按字段声明 title、type、scope、apply。平台、组织、用户独立，secret 不回显。handler 接收 `{actor,input,config,secrets,signal}`。`await config.read()` 返回 revision、values、configured。同一次调用的配置和密钥使用同一修订。PUT 调用 `await config.update(input.revision, patch)`。服务端按实际归属声明并用 `await secrets.get(key)` 读取密钥：平台操作和定时任务仅读平台密钥，`authenticated` 仅读当前用户密钥，`organization` 和 `organizationAdmin` 仅读当前组织密钥。不为跨范围访问把用户或组织密钥提升到平台；密钥不得进入清单、日志、响应或工具参数。`requires` 只能收紧对应范围内的动作，不能替代资源授权。
@@ -45,4 +46,4 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 在获授权的测试部署确认来源、摘要与权限后上传，重启控制层，分别用有权和无权账号核对菜单与直调。服务端代码与宿主同权限，页面同源。没有安装权限时交付包、摘要和验证步骤，说明未执行的环境测试。
 
-升级时旧页面提交应得到 409，刷新后重试。安装、换版、回退和启停在重启后生效；停用生效后原 API 返回 404。检查目录过期、冻结和撤权会拒绝使用。遇到版本不兼容，核对 host 范围、capabilities 和入口，适配后递增版本。卸载移除 ZIP，保留安装身份、加密配置、企业数据及资源授权，撤销模型授权并清零扩展预算。重装必须重新提交可信包并核对配置和协议，不能假设同键就能恢复；验证取消信号和 `dispose()`，不保留私有计时器。无法正常启动时由运维设置 `MOTHERSHIP_EXTENSIONS_SAFE_MODE=true` 跳过外部代码。交付时说明版本、信任边界、实际验证和回退方法。
+升级时旧页面提交应得到 409，刷新后重试。安装、换版、回退和启停在重启后生效；停用生效后原 API 返回 404。检查目录过期、冻结和撤权会拒绝使用。遇到版本不兼容，核对依赖声明和入口，适配后递增版本。卸载移除 ZIP，保留安装身份、加密配置、企业数据及资源授权，撤销模型授权并清零扩展预算。重装必须重新提交可信包并核对配置和协议，不能假设同键就能恢复；验证取消信号和 `dispose()`，不保留私有计时器。无法正常启动时由运维设置 `MOTHERSHIP_EXTENSIONS_SAFE_MODE=true` 跳过外部代码。交付时说明版本、信任边界、实际验证和回退方法。

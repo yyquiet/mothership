@@ -1,3 +1,4 @@
+import { storageSpace } from "@mothership/console-sdk/web";
 import { translate } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import type { Manifest } from "@mothership/console-sdk";
@@ -47,7 +48,7 @@ export function intent(row: Installation) {
   return !row.desired ? translate("extensions.pendingDisable") : row.running ? translate("extensions.pendingVersionChange") : translate("extensions.pendingEnable");
 }
 
-type FilePermission = NonNullable<NonNullable<Manifest["capabilities"]>["storage"]>[string]["permissions"][number];
+type FilePermission = NonNullable<NonNullable<Manifest["capabilities"]>["storage"]>[string]["permissions"][number] | "transfers" | "readAll";
 
 /** 与宿主一致：按入口绑定空间，GET 只能读。相同空间的不同入口可能获得不同的新增权限。 */
 export function addedStoragePermissions(previous: Manifest | undefined, next: Manifest) {
@@ -55,10 +56,15 @@ export function addedStoragePermissions(previous: Manifest | undefined, next: Ma
     const result = new Map<string, { space: string; permissions: FilePermission[] }>();
     if (!m) return result;
     for (const area of ["operations", "schedules"] as const) for (const entry of m[area] ?? []) {
-      if (!entry.storage) continue;
-      const permissions = m.capabilities?.storage?.[entry.storage]?.permissions ?? [];
-      result.set(area + "." + entry.key, { space: entry.storage,
-        permissions: "method" in entry && entry.method === "GET" ? permissions.filter(p => p === "read") : permissions });
+      const space = storageSpace(entry.storage);
+      if (!space) continue;
+      const permissions = m.capabilities?.storage?.[space]?.permissions ?? [];
+      const allowed: FilePermission[] = "method" in entry && entry.method === "GET" ? permissions.filter(p => p === "read") : [...permissions];
+      if ("transfers" in entry && entry.transfers) allowed.push("transfers");
+      result.set(area + "." + entry.key, { space, permissions: allowed });
+    }
+    for (const resource of m.resources) {
+      if (resource.storage) result.set("resources." + resource.key, { space: resource.storage.space, permissions: ["read", "readAll"] });
     }
     return result;
   }
@@ -83,15 +89,14 @@ export function addedStoragePermissions(previous: Manifest | undefined, next: Ma
   return result;
 }
 
-/** 同名操作改变调用方式后，即便功能声明不变，也可能首次得到模型、配置写入或跨包代理。 */
+/** 同名操作改变调用方式后，即便依赖声明不变，也可能首次得到模型、配置写入或跨包代理。 */
 export function expandedOperations(previous: Manifest | undefined, next: Manifest) {
   if (!previous) return [];
   const before = new Map(previous.operations.map(op => [op.key, op]));
   return next.operations.flatMap(op => {
     const old = before.get(op.key);
     if (!old) return [];
-    const feature = op.feature ? next.features?.[op.feature] : undefined;
-    const added = [...(feature?.requires ?? []), ...(feature?.optional ?? [])].filter(key =>
+    const added = [...(op.dependencies?.required ?? []), ...(op.dependencies?.optional ?? [])].filter(key =>
       (key.startsWith("models.") && old.method !== "POST" && op.method === "POST") ||
       (key.startsWith("services.") && old.stream && !op.stream));
     if (old.method !== "PUT" && op.method === "PUT") added.push("config.update");

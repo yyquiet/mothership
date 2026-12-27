@@ -33,7 +33,7 @@ export type BuiltinServices<S extends Definition = Definition> = ServiceNode & {
 
 /** 由内置模块持有资源归属与 ACL 判定。未列出的方法、内部对象和数据库连接均不能通过代理访问。 */
 export function exposeServices<const S extends Definition>(key: string, declaration: S,
-  handlers: TypedServices<Declared<S>>, authorize: BuiltinServices["authorize"], replaceable: readonly string[] = []): BuiltinServices<S> {
+  handlers: TypedServices<Declared<S>, true>, authorize: BuiltinServices["authorize"], replaceable: readonly string[] = []): BuiltinServices<S> {
   const { signatures, services } = compileServices(declaration);
   for (const [alias, offer] of Object.entries(services?.provides ?? {})) {
     const table = (handlers as BuiltinServices["handlers"])[alias];
@@ -99,7 +99,7 @@ export function serviceAvailability(plan: Plan, live: ReadonlyMap<string, Provid
 /** 只使用启动事务发布的路由。调用树继承原始主体、请求编号和上游整个生命周期，不能由 IPC 指定目标。 */
 export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins: BuiltinServices[],
   active: (id: string, generation: string) => Promise<boolean>, identity: Dependencies["identity"],
-  checkProvider?: (id: string, alias: string, feature: string | undefined, subject: Subject, signal: AbortSignal) =>
+  checkProvider?: (id: string, alias: string, subject: Subject, signal: AbortSignal) =>
     Promise<{ capabilities: ReadonlySet<string>; denied: (code: string) => Promise<void> }>) {
   const lifetime = new AbortController();
   const busy = new Map<string, number>();
@@ -179,9 +179,9 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       const invoke = async () => {
         await check();
         // 服务处理器使用自己的声明，不能沿用上游操作或其他服务持有的能力。
-        const delegated = target && checkProvider ? await checkProvider(node.id, route.alias, route.offer.feature, subject, signal) : undefined;
+        const delegated = target && checkProvider ? await checkProvider(node.id, route.alias, subject, signal) : undefined;
         // 等待提供方依赖时，上游身份和原模块资源 ACL 都可能失效。
-        if (delegated && route.offer.feature) await check();
+        if (delegated && route.offer.dependencies) await check();
         const nested = (child: AbortSignal) => bind(node.id, child, subject, [...chain, id], check, delegated?.capabilities);
         if (signal.aborted) throw cancelled();
         // Worker 的 bind 在取得调用槽后、发送前执行；被通道拒绝的请求不消耗额度。

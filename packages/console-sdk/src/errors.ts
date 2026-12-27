@@ -8,7 +8,6 @@ const diagnostics = {
   SDK_GROUP_SCOPE: "Workspace pages cannot use administration groups.",
   SDK_PAGE_BINDING: "Check for missing or duplicate page bindings.",
   SDK_PAGE_SCOPE: "Resource pages require platform access in the administration area.",
-  SDK_SCHEDULE_REQUIRED: "Declare the schedules capability together with scheduled tasks.",
   SDK_MODELS_REQUIRED: "The models capability requires a POST operation or scheduled task.",
   SDK_STORAGE_REQUIRED: "The storage capability requires a server operation or scheduled task.",
   SDK_STREAM_METHOD: "Use POST for streaming operations.",

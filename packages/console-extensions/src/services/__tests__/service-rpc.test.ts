@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { compileServices, pack, z, type Extension } from "@mothership/console-sdk";
 import { emptyPolicy, publishedPolicy, resolveServices, validateChange, type ServiceNode } from "../service-plan";
-import { featureCheck } from "../runtime";
+import { entryCheck } from "../runtime";
 import { exposeServices, serviceAvailability, serviceRouter } from "../service-rpc";
 import { ExtensionWorker } from "../worker/supervisor";
 
@@ -132,9 +132,9 @@ test("同一调用方的其他功能不能拿到必选服务代理或伪造调�
 });
 
 test("资源入口只因直接必选服务失效而隐藏", () => {
-  const enabled = featureCheck({
-    search: { name: "搜索", optional: ["services.index"] },
-    rebuild: { name: "重建", requires: ["services.index"] },
+  const enabled = entryCheck({
+    search: [{ key: "services.index", optional: true }],
+    rebuild: [{ key: "services.index", optional: false }],
   }, () => false);
   expect(enabled("search")).toBe(true);
   expect(enabled("rebuild")).toBe(false);
@@ -153,7 +153,7 @@ test("必选下游熔断时撤下上游可选代理并拒绝存量代理，重�
       { docs: { get: () => ({ value: "middle" }) } }, () => true);
     const plan = resolveServices([index, middle, client], emptyPolicy());
     const router = serviceRouter(plan, live, [middle, client], async () => true, identity);
-    const feature = () => featureCheck({ read: { name: "阅读", requires: ["services.docs"] } },
+    const feature = () => entryCheck({ read: [{ key: "services.docs", optional: false }] },
       () => serviceAvailability(plan, live)(middle.id))("read");
     return { feature, clients: () => router.clients(client, new Request("http://localhost")), close: router.close };
   };

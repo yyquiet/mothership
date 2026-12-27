@@ -1,3 +1,4 @@
+import { isSupportedManifest } from "@mothership/console-sdk";
 import { eq, or, sql } from "drizzle-orm";
 import type { PostgresJsDatabase as DB } from "drizzle-orm/postgres-js";
 import { isDeepStrictEqual } from "node:util";
@@ -31,11 +32,14 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
   }
   async function selected(tx: DB, includeId?: string): Promise<(ServiceNode & { generation?: string | null })[]> {
     const rows = await tx.select({ id: installation.id, key: installation.key, generation: installation.generation,
-      digest: artifact.digest, services: sql<ServiceNode["services"]>`${artifact.manifest}->'services'`,
+      digest: artifact.digest, manifest: artifact.manifest,
       signatures: artifact.serviceSignatures }).from(installation).innerJoin(artifact, eq(artifact.digest, installation.desired))
       .where(or(sql`${artifact.manifest} ? 'services'`, includeId ? eq(installation.id, includeId) : undefined))
       .orderBy(installation.key);
-    return [...builtins, ...rows];
+    // 旧归档保留安装身份以清理授权，但不能成为新的服务提供方或消费方。
+    return [...builtins, ...rows.map(({ manifest, ...node }) => ({
+      ...node, services: isSupportedManifest(manifest) ? manifest.services : undefined,
+    }))];
   }
   return {
     state,

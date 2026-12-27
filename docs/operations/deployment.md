@@ -10,7 +10,7 @@
 
 首次部署和后续升级时，Compose 的 `migrate` 服务会先运行 `bun run db:migrate`，应用 [app/drizzle/](../../app/drizzle/) 中尚未执行的迁移，再运行 `bun run admin:bootstrap`。两步成功后，控制层才会启动。
 
-**从稳定版 0007 升级**时，先停写并备份数据库、对象存储、部署密钥和旧镜像。按顺序执行 `0008` 至 `0011`，分别增加扩展分作用域配置、更新错误记录结构、增加运行清理状态和文件索引。扩展包须按[格式 1 迁移说明](console-extensions.md#从格式-1-迁移)重建。需要降级时[成套恢复升级前的备份](console-extensions.md#文件索引升级与控制层降级)。
+**从稳定版 0007 升级**时，先停写并备份数据库、对象存储、部署密钥和旧镜像。按顺序执行 `0008` 至 `0011`，分别增加扩展分作用域配置、更新错误记录结构、增加运行清理状态和文件索引。旧扩展包须按[入口与依赖](console-extensions.md#入口与依赖)重建，切换前检查未索引的文件。需要降级时[成套恢复升级前的备份](console-extensions.md#文件索引升级与控制层降级)。
 
 [0009 迁移](../../app/drizzle/0009_business_error_codes.sql)保留安装配置与调度运行状态，清除旧的 `console_extension.failure` 和 `scheduler_run.reason` 文本。新记录分别使用可空的 `failure` JSONB（`{ code, params? }`）和 `reason_code`。若需查阅旧诊断，请在升级前归档。恢复后核对扩展代次、加载诊断和调度终态，不为补充文案重跑任务。
 
