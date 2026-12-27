@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { pack, unpack, z, validateGroupSet, type Manifest } from "../index";
 
-const base = { name: "示例", key: "demo", version: "1.0.0", host: "^2" };
+const base = { name: "示例", key: "demo", version: "1.0.0" };
 const page = { key: "reports", title: "报表" };
 const group = { key: "reports", title: "报表", icon: "FileTextOutlined", order: 50 };
 const web = "export function register(){}";

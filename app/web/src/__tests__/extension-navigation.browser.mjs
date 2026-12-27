@@ -118,7 +118,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
         worker: stopped ? undefined : health, desired: stopped ? null : item.digest, running: item.digest,
         revision: 1, configRevision: 0, failure: null, uninstalled: false, cleanupPending: false, bindings: 0,
         history: [{ manifest: navigation, digest: item.digest, available: true }] }],
-      builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
+      builtins: [], storage: true, safe: false,
       restart: { pending: false, mode: restartMode, bootId: String(restarts), snapshot: "test" },
     });
   }

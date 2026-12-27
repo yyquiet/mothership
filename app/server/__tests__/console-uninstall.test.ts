@@ -12,7 +12,7 @@ const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
 const origin = "http://localhost";
 const base = "/api/console-extensions";
 const manifest = defineExtension({
-  key: "retained", name: "保留", host: "^2", version: "1.0.0",
+  key: "retained", name: "保留", version: "1.0.0",
   config: { token: { type: "secret", title: "密钥" } },
   features: { check: { name: "check", requires: ["scheduler"] } },
   capabilities: { scheduler: { purpose: "检查" } },
@@ -147,7 +147,7 @@ test.skipIf(!url)(
     const grouped = (key: string, title: string, version = "1.0.0") =>
       pack(
         {
-          name: key, host: "^2",
+          name: key,
           key,
           version,
           contributes: { groups: [{ key: "shared", title }],

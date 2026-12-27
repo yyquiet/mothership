@@ -30,7 +30,7 @@ export function Audit({ api, item }: { api: BrowserApi; item: Installation }) {
   function label(key: string) {
     return t(`extensions.${Object.hasOwn(actions, key) ? actions[key as keyof typeof actions] : "auditUnknown"}`);
   }
-  const names = new Set(item.history.flatMap(h => Object.keys(h.manifest.features ?? {})));
+  const names = new Set(item.history.flatMap(h => Object.keys(h.manifest?.features ?? {})));
   const endpoint = path + "/" + item.id + "/events?" + new URLSearchParams({ ...filter, page: String(page) });
   const log = useQuery({ queryKey: [path, endpoint], retry: false,
     queryFn: ({ signal }) => api<{ items: AuditEntry[]; more: boolean }>(endpoint, "GET", undefined, signal) });
@@ -43,9 +43,10 @@ export function Audit({ api, item }: { api: BrowserApi; item: Installation }) {
     {log.data && !log.data.items.length && <Empty description={t("extensions.auditEmpty")}/>}
     {log.data?.items.map(event => {
       const d = event.details;
-      const m = item.history.find(h => h.digest === event.digest)?.manifest;
+      const record = item.history.find(h => h.digest === event.digest);
+      const m = record?.manifest;
       return <article key={event.id} className="console-ext-service">
-        <Space wrap><strong>{label(event.action)}</strong>{m && "v" + m.version}
+        <Space wrap><strong>{label(event.action)}</strong>{record && "v" + (record.manifest ? record.manifest.version : record.version)}
           <Typography.Text type="secondary">{new Date(event.at).toLocaleString(currentLanguage())}</Typography.Text></Space>
         <div>{event.actorId ?? t("extensions.auditSystem")}</div>
         {!!d?.features?.length && <div>{t("extensions.featureTab")}{t("common.colon")}{d.features.join(t("common.listSeparator"))}</div>}

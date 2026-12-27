@@ -142,13 +142,13 @@ export function ExtensionDetails({
         {item.history.map((h) => (
           <Card size="small" key={h.digest}>
             <Space wrap>
-              <strong>v{h.manifest.version}</strong>
+              <strong>v{h.manifest ? h.manifest.version : h.version}</strong>
               {h.digest === item.running && <Tag color="success">{t("common.currentVersion")}</Tag>}
               {h.digest === item.desired && h.digest !== item.running && <Tag>{t("extensions.targetVersion")}</Tag>}
               {!h.available && <Tag>{t("extensions.packageUnavailable")}</Tag>}
             </Space>
             <div>
-              {t("extensions.author")}　{h.manifest.author ?? t("extensions.notProvided")}　·　{h.manifest.format === 2 ? t("extensions.hostContract") + " " + h.manifest.host : t("extensions.rebuildRequired")}
+              {h.manifest ? <>{t("extensions.author")}　{h.manifest.author ?? t("extensions.notProvided")}</> : t("extensions.rebuildRequired")}
             </div>
             <Typography.Paragraph className="console-ext-break" copyable>
               SHA-256 {h.digest}
@@ -186,7 +186,6 @@ export function Review({ current, candidate }: Change) {
   const manifest = localized(candidate?.manifest);
   const changes = navigationChanges(previous, manifest);
   function details(m: Candidate["manifest"]) {
-    if (m.format !== 2) return <Alert type="warning" title={t("extensions.rebuildRequired")} />;
     const audiences = { authenticated: t("common.signedInAccounts"), organization: t("extensions.membersOfThisOrganization"),
       organizationAdmin: t("extensions.extensionAdministratorsInThisOrganization"), platform: t("extensions.platform") };
     const entries = [
@@ -200,7 +199,7 @@ export function Review({ current, candidate }: Change) {
           {m.key} · {m.version}
         </strong>
         <div>{t("extensions.authorStatement")} {m.author ?? t("extensions.notProvided")}</div>
-        <div>{extensionText(m.locales, currentLanguage(), "name", m.name)} · {t("extensions.hostContract")} {m.host}</div>
+        <div>{extensionText(m.locales, currentLanguage(), "name", m.name)}</div>
         {m.description && <p>{extensionText(m.locales, currentLanguage(), "description", m.description)}</p>}
         {m.changelog && <p>{extensionText(m.locales, currentLanguage(), "changelog", m.changelog)}</p>}
         <div>{t("extensions.entryFiles")}{t("common.colon")}{Object.values(m.entry).join(", ") || t("common.none")}</div>

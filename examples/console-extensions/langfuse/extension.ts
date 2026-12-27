@@ -1,7 +1,7 @@
 import { defineExtension, z } from "@mothership/console-sdk";
 
 export default defineExtension({
-  key: "acme-langfuse", name: "平台观测", version: "1.0.0", host: "^2", author: "Mothership examples",
+  key: "acme-langfuse", name: "平台观测", version: "1.0.1", author: "Mothership examples",
   entry: { server: "server.mjs", web: "web.mjs" },
   config: {
     project: { title: "项目", type: "string", required: true },

@@ -63,7 +63,7 @@ test("版本范围只在同一提供方内择优，拒绝重号、保留命名�
   expect(resolveServices([source, provider], { "report/lookup/docs.lookup": { provider: "versions" } }).blocked.has("report")).toBe(true);
   const official = node("other", { provides: { search: { ...provide, contract: "mothership.identity.session" } } });
   expect(() => resolveServices([official], emptyPolicy())).toThrow("replacement");
-  expect(() => pack({ key: "docs", host: "^2", name: "文档", version: "1.0.0", contributes: {},
+  expect(() => pack({ key: "docs", name: "文档", version: "1.0.0", contributes: {},
     services: { provides: { first: provide, duplicate: { ...provide, version: "1.2.0" } } } }, "export function activate(){}"))
     .toThrow("duplicate");
 });
@@ -332,7 +332,7 @@ test("仅发布成功的绑定才会固定；失败后新增第二个实现不�
 
 test("打包与内置服务登记都拒绝拼错的消费声明，不静默丢弃", () => {
   const services = { provides: { docs: provide }, consume: { lookup: consume } };
-  expect(() => pack({ key: "store", name: "文档", version: "1.0.0", host: "^2", services, contributes: {} },
+  expect(() => pack({ key: "store", name: "文档", version: "1.0.0", services, contributes: {} },
     "export function activate(){}")).toThrow("manifest.json.services");
   expect(() => exposeServices("store", services, { docs: { get: () => ({ value: "x" }) } }, () => true))
     .toThrow("Invalid service declaration");

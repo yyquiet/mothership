@@ -2,12 +2,9 @@ import { SdkError } from "./errors";
 import { Cron } from "croner";
 import { featureDependencies } from "./features";
 import { z } from "zod";
-import { satisfies } from "semver";
 import { key, label, version, definitions, checkDefinitions } from "./definitions";
 import { ContractError, safeField as field } from "./schema";
 
-/** 宿主支持的静态协议版本，不依赖构建工具的发布版本。 */
-export const contractVersion = "2.2.0";
 const slotPoints = ["knowledge.detail.tabs", "header.actions", "account.menu"] as const;
 const feature = key.optional();
 const permissions = z
@@ -41,7 +38,6 @@ export const manifestSchema = z.strictObject({
   format: z.literal(2),
   key,
   version,
-  host: z.string().trim().min(1).max(128),
   author: label.optional(),
   entry: z.strictObject({ server: z.literal("server.mjs").optional(), web: z.literal("web.mjs").optional() }),
   schedules: z.array(z.strictObject({
@@ -149,19 +145,19 @@ export function isSupportedManifest(manifest: Manifest): boolean {
 
 /** 打包与加载应用完全相同的声明、能力与入口约束。 */
 export function validateManifest(input: unknown, server?: string, web?: string): Manifest {
+  if (!input || typeof input !== "object" || !("format" in input) || input.format !== 2)
+    throw new ContractError("manifest.json.format", "扩展包格式不受支持，请重新构建", "SDK_ARCHIVE_FORMAT");
+  if (Object.hasOwn(input, "host"))
+    throw new ContractError("manifest.json.host", "移除 host 并重新构建", "SDK_ARCHIVE_FORMAT");
   const parsed = manifestSchema.safeParse(input);
   if (!parsed.success) {
+    if (parsed.error.issues.some(i => i.code === "unrecognized_keys" && i.path[0] === "resources" &&
+      i.path[2] === "storage" && i.keys.includes("pathField")))
+      throw new ContractError("manifest.json.resources", "不支持单文件声明，请重新构建", "SDK_ARCHIVE_FORMAT");
     const issue = parsed.error.issues[0]!;
     throw new ContractError("manifest.json." + (issue.path.join(".") || "root"), "声明无效");
   }
   const m = parsed.data;
-  // 精确锁定旧契约的包仍可加载，但不能借旧版本声明启用后来新增的文件能力。
-  if (!satisfies(contractVersion, m.host)) {
-    const space = m.resources.some(r => r.storage);
-    const transfers = m.operations.some(op => op.transfers);
-    if (space || !(satisfies("2.1.0", m.host) || (!transfers && satisfies("2.0.0", m.host))))
-      throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE", { declared: m.host, current: contractVersion });
-  }
   if (!!m.capabilities?.scheduler !== !!m.schedules) throw new ContractError("schedules", "调度能力与任务必须同时提供", "SDK_SCHEDULE_REQUIRED");
   checkDefinitions(m);
   try { validateGroupSet([m]); }

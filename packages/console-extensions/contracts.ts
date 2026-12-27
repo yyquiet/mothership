@@ -42,7 +42,7 @@ export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CON
   "EXTENSION_WORKER_UNAVAILABLE", "EXTENSION_CALL_CANCELLED", "EXTENSION_CALL_FAILED"] as const;
 /** 仅识别模型用途声明。新增授权还需由服务端校验当前宿主契约。 */
 export function declaresModels(manifest: Manifest | null | undefined) {
-  return manifest?.format === 2 && !!manifest.entry.server && Object.keys(manifest.capabilities?.models ?? {}).length > 0;
+  return manifest?.format === 2 && !!manifest.entry?.server && Object.keys(manifest.capabilities?.models ?? {}).length > 0;
 }
 
 /** 按当前安装版本解析，不向全局翻译表注册扩展词条。 */
@@ -115,7 +115,8 @@ export type Installation = {
   pendingProvider?: string;
   /** 仅包含生效版本的进程状态，纯前端或未激活的安装不返回。 */
   worker?: "running" | "recovering" | "tripped";
-  history: (Candidate & { available: boolean })[];
+  history: ((Candidate & { available: boolean }) |
+    { digest: string; version: string; available: false; manifest?: undefined; hasResources: boolean })[];
   bindings: number;
   impact?: ExtensionImpact;
 };
@@ -129,7 +130,6 @@ export type Summary = {
   items: Installation[];
   storage: boolean;
   safe: boolean;
-  contractVersion: string;
   builtins: Builtin[];
   hasDirectory: boolean;
   restart: { mode: "automatic" | "manual" | "denied"; bootId: string; snapshot: string; pending: boolean };

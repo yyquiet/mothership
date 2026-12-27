@@ -1,7 +1,7 @@
 import { defineExtension } from "@mothership/console-sdk";
 
 export default defineExtension({
-  key: "acme-observability", name: "导航示例", version: "1.1.0", host: "^2", author: "Mothership examples",
+  key: "acme-observability", name: "导航示例", version: "1.1.1", author: "Mothership examples",
   entry: { web: "web.mjs" },
   description: "在工作区、管理区和账号菜单增加入口。",
   changelog: "增加工作区快捷操作和个人偏好。",

@@ -28,7 +28,6 @@ const data: Summary = {
   items: [row],
   storage: true,
   safe: false,
-  contractVersion: "2.0.0",
   builtins: [],
   hasDirectory: false,
   restart: { pending: false, mode: "automatic", snapshot: "1", bootId: "old" },
@@ -69,7 +68,7 @@ test("show explicit group moves, removed entries, fallback and top-level placeme
   const manifest = (group?: string | null) =>
     unpack(
       pack(
-        { name: "测试", key: "test", version: "1.0.0", host: "^2", contributes: { pages: [{ key: "p", title: "成本", group }] } },
+        { name: "测试", key: "test", version: "1.0.0", contributes: { pages: [{ key: "p", title: "成本", group }] } },
         undefined,
         "export function register(){}",
       ),
@@ -81,7 +80,7 @@ test("show explicit group moves, removed entries, fallback and top-level placeme
 
 test("同一文件空间升级提示新增写入和删除权限，不误报顺序变化、收窄或只读入口", () => {
   const manifest = (permissions: ("read" | "write" | "delete")[]) => unpack(pack({
-    key: "docs", name: "文档", host: "^2", version: "1.0.0", features: { wiki: { name: "文档", requires: ["storage.docs", "scheduler"] } },
+    key: "docs", name: "文档", version: "1.0.0", features: { wiki: { name: "文档", requires: ["storage.docs", "scheduler"] } },
     capabilities: { storage: { docs: { purpose: "文档", permissions } }, scheduler: { purpose: "更新文档" } },
     contributes: {
       operations: [{ key: "list", method: "GET", storage: "docs", feature: "wiki", output: z.strictObject({}) }],
@@ -98,7 +97,7 @@ test("声明不变时按操作比较 GET 转写入、换空间和流式转普通
   const output = z.strictObject({});
   const space = { purpose: "文档", permissions: ["read", "write", "delete"] as ("read" | "write" | "delete")[] };
   const manifest = (after: boolean) => unpack(pack({
-    key: "reports", name: "报告", host: "^2", version: "1.0.0",
+    key: "reports", name: "报告", version: "1.0.0",
     features: { daily: { name: "日报", requires: ["storage.docs", "storage.logs", "models.chat", "services.search", "scheduler"] } },
     capabilities: { storage: { docs: space, logs: space }, scheduler: { purpose: "日报" },
       models: { chat: { name: "问答", purpose: "回答问题", type: "chat", stream: false } } },
@@ -125,7 +124,7 @@ test("声明不变时按操作比较 GET 转写入、换空间和流式转普通
 });
 
 test("安装预览区分工作区和三个挂载点的同名入口", () => {
-  const { manifest } = unpack(pack({ name: "导航", key: "demo", host: "^2", version: "1.0.0", contributes: {
+  const { manifest } = unpack(pack({ name: "导航", key: "demo", version: "1.0.0", contributes: {
     pages: [{ key: "help", title: "帮助", area: "work", access: "authenticated" }],
     slots: [{ key: "help", title: "帮助", at: "header.actions" }, { key: "profile", title: "帮助", at: "account.menu" },
       { key: "guide", title: "帮助", at: "knowledge.detail.tabs", access: "authenticated" }],

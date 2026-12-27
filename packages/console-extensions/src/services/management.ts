@@ -1,5 +1,4 @@
 import { can } from "@mothership/authorization";
-import { contractVersion } from "@mothership/console-sdk";
 import type { Actor } from "@mothership/identity";
 import { z } from "zod";
 import type { RuntimeCleanup, Summary } from "../../contracts";
@@ -21,7 +20,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
   async function checkImpact(actor: Actor, id: string) {
     if (!deps.impact) return;
     const row = (await repo.list()).find((entry) => entry.id === id);
-    if (!row?.history.some((h) => h.manifest.resources.length)) return;
+    if (!row?.history.some((h) => h.manifest ? h.manifest.resources.length : h.hasResources)) return;
     const result = await deps.impact(actor, id).catch(() => unknownImpact);
     if (result.resources === null || result.references === null)
       throw new ExtensionError(409, "无法核实关联资源和 Agent 引用，暂不能执行此操作", "EXTENSION_IMPACT_UNAVAILABLE");
@@ -33,7 +32,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
       if (item.running) item.worker = health(item.id);
       if (item.runtimeCleanup) item.runtimeCleanup = cleanup(item.id) ?? item.runtimeCleanup;
       item.canConfigure = !!item.generation && !!item.desired && can(actor, "extension.read") && can(actor, "extension.configure");
-      if (deps.impact && item.history.some((h) => h.manifest.resources.length)) {
+      if (deps.impact && item.history.some((h) => h.manifest ? h.manifest.resources.length : h.hasResources)) {
         const impact = await deps.impact(actor, item.id).catch(() => unknownImpact);
         item.impact = impact.resources === null || impact.references === null
           ? { ...impact, failure: { code: "EXTENSION_IMPACT_INCOMPLETE", message: "无法核实完整影响，请检查权限和服务状态" } }
@@ -65,14 +64,13 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
     const snapshot = new Bun.CryptoHasher("sha256").update(JSON.stringify([revision, state])).digest("hex");
     return {
       items,
-      contractVersion,
       serviceChanges: revision !== active.revision,
       serviceRevision: revision,
       serviceFailures: active.failures,
       storage: !!deps.objectStore,
       safe: !!deps.safe,
       builtins: deps.builtins?.() ?? [],
-      hasDirectory: items.some((item) => item.history.some((h) => h.digest === item.running && h.manifest.directory)),
+      hasDirectory: items.some((item) => item.history.some((h) => h.digest === item.running && h.manifest?.directory)),
       restart: {
         bootId,
         snapshot,

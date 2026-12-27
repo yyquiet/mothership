@@ -19,16 +19,16 @@ export const path = "/api/console-extensions";
 export function version(item: Installation, digest: string | null) {
   if (!digest) return translate("common.disable");
   const value = item.history.find((h) => h.digest === digest);
-  return value ? "v" + value.manifest.version : translate("extensions.unknownVersion");
+  return value ? "v" + (value.manifest ? value.manifest.version : value.version) : translate("extensions.unknownVersion");
 }
 
 /** Prefer the active manifest when presenting the impact of a pending change. */
 export function manifestOf(row: Installation) {
   return (
-    row.history.find((h) => h.digest === row.running)?.manifest ??
-    row.history.find((h) => h.digest === row.desired)?.manifest ??
-    row.history.at(-1)?.manifest
-  );
+    row.history.find((h) => h.digest === row.running) ??
+    row.history.find((h) => h.digest === row.desired) ??
+    row.history.at(-1)
+  )?.manifest;
 }
 
 // 保留的静态页面摘要并不表示后台仍然运行；重选同版本也必须重新启动。

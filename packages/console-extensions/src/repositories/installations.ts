@@ -32,16 +32,13 @@ export async function modelInstallations(db: DB, ids?: string[]) {
   const canGrant = ({ available, manifest }: typeof rows[number]) =>
     available && !!manifest && declaresModels(manifest) && isSupportedManifest(manifest);
   type Option = { id: string; key: string; installationRevision: number; installed: boolean; active: boolean;
-    generation: string | null; everModels: boolean };
+    generation: string | null };
   const options = new Map<string, Option>();
   const states = new Map<string, { desired: string | null; running: string | null; uninstalled: boolean }>();
   for (const row of rows) {
     const option = options.get(row.id) ?? { id: row.id, key: row.key, installationRevision: row.installationRevision,
-      installed: false, active: false, generation: row.generation, everModels: false };
+      installed: false, active: false, generation: row.generation };
     states.set(row.id, { desired: row.desired, running: row.running, uninstalled: row.uninstalled });
-    // 不兼容的历史包仍需显示名称和修订，以便保留或撤销已有授权。
-    const history: { format: number; requires?: string[] } | null = row.manifest;
-    if (declaresModels(row.manifest) || (history?.format === 1 && history.requires?.includes("models"))) option.everModels = true;
     if (!row.uninstalled && row.digest && (row.desired === row.digest || row.running === row.digest) && canGrant(row)) {
       option.installed = true;
       if (row.desired && row.running === row.digest && row.generation) option.active = true;
@@ -72,7 +69,8 @@ export async function modelInstallations(db: DB, ids?: string[]) {
       option.installed = rows.some(row => row.id === option.id && (digest === undefined || row.digest === digest) && canGrant(row));
     }
   }
-  return [...options.values()].filter((option) => option.everModels).map(({ everModels: _, ...option }) => option);
+  // 只有模型模块持有真实授权。让它筛选已授权的历史安装，避免从失效清单猜测权限。
+  return [...options.values()];
 }
 
 /** Serialize intent changes with activation without holding locks while importing code. */
@@ -117,7 +115,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     if (deps && row) {
       // 历史字段不能通过换作用域变成其他账号或组织的公开配置。
       for (const entry of history) {
-        if (entry.manifest.format !== 2) continue;
+        if (!entry.manifest.config) continue;
         for (const [name, field] of Object.entries(entry.manifest.config)) {
           const next = candidate.manifest.config[name];
           if (next && (field.scope !== next.scope || field.type !== next.type))
@@ -135,11 +133,11 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     validateSelection(
       candidate,
       history,
-      selected.map((item) => item.manifest),
+      selected.map((item) => item.manifest).filter(isSupportedManifest),
     );
-    if (row && (row.uninstalled || history.some(h => h.manifest.resources.some(r => changesStorage(candidate.manifest, r))))) {
+    if (row && (row.uninstalled || history.some(h => h.manifest.resources?.some(r => changesStorage(candidate.manifest, r))))) {
       if (!deps) throw new ExtensionError(503, "无法检查保留数据", "EXTENSION_RETAINED_DATA_UNAVAILABLE");
-      const protocols = deps.protocols ? await deps.protocols(row.id, tx) : history.flatMap((item) => item.manifest.resources);
+      const protocols = deps.protocols ? await deps.protocols(row.id, tx) : history.flatMap((item) => item.manifest.resources ?? []);
       validateRetainedResources(candidate.manifest, protocols, row.uninstalled);
     }
   }
@@ -240,9 +238,9 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         running,
         failure: publicLoadFailure(failure),
         bindings: policies.filter((p) => p.policy?.sourceId === id).length,
-        history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({
-          manifest, digest, available: available && isSupportedManifest(manifest),
-        })),
+        history: history.filter(a => a.key === key).map(({ manifest, version, digest, available }) =>
+          isSupportedManifest(manifest) ? { manifest, digest, available }
+            : { version, digest, available: false as const, hasResources: !!manifest.resources?.length }),
       }));
     },
     async preview(candidate: Candidate) {
@@ -295,7 +293,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             if (!target) throw changed();
             // 历史选择直接使用数据库清单，不经过上传时的 ZIP 预检。
             if (!candidate && !isSupportedManifest(target.manifest))
-              throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
+              throw loadError(422, "EXTENSION_SDK_ARCHIVE_FORMAT");
             await check(tx, row, target, history);
             features = Object.keys(target.manifest.features ?? {});
             const serviceSignatures = candidate?.contracts?.services ?? existing?.serviceSignatures ?? {};

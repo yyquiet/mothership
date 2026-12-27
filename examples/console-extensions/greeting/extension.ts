@@ -7,7 +7,7 @@ export const formatContract = {
 };
 
 export default defineExtension({
-  key: "greeting", name: "问候语服务", version: "1.0.0", host: "^2",
+  key: "greeting", name: "问候语服务", version: "1.0.1",
   entry: { server: "server.ts" }, contributes: {},
   features: { render: { name: "生成问候语", requires: ["services.session"] } },
   services: {

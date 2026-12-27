@@ -63,9 +63,8 @@ export function unpack(bytes: Uint8Array) {
     catch { throw new ContractError(name, "无效 JSON"); }
   }
   const raw = json("manifest.json");
-  if (raw?.format !== 2) throw new ContractError("manifest.json.format", "扩展包格式不受支持，请重新构建", "SDK_ARCHIVE_FORMAT");
   for (const name of ["server", "web"]) {
-    if (raw.entry?.[name] && !seen.has(name + ".mjs")) throw new ContractError(name + ".mjs", "缺少入口", "SDK_ENTRY_MISMATCH");
+    if (raw?.entry?.[name] && !seen.has(name + ".mjs")) throw new ContractError(name + ".mjs", "缺少入口", "SDK_ENTRY_MISMATCH");
   }
   const manifest = validateManifest(raw, server, web);
   const contracts = parseContracts(manifest, json("contracts.json"));

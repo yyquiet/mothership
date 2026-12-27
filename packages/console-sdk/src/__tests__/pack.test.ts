@@ -4,7 +4,7 @@ import { type Extension, defineExtension, featureDependencies, maxBytes, mismatc
 import type { Activate, BackgroundClients, Clients, Handlers, ScheduleInvocation, TypedServices } from "../server";
 import type { Register, WebHost } from "../web";
 
-const base = { name: "品牌", key: "brand", version: "1.0.0", host: "^2" };
+const base = { name: "品牌", key: "brand", version: "1.0.0" };
 const manifest = { ...base, contributes: { appearance: { name: "ACME" } } };
 const page = { ...base, contributes: { pages: [{ key: "settings", title: "Sample" }] } };
 const server = 'throw Error("静态检查不能执行入口"); export function activate(){}';
@@ -131,11 +131,15 @@ function _typed({ api }: WebHost<typeof ask>) {
   return handler;
 }
 
-test("纯声明包确定性、版本限制、旧包拒绝与归档完整性", () => {
+test("纯声明包确定性、旧包拒绝与归档完整性", () => {
   const bytes = pack(manifest);
   expect(bytes).toEqual(pack(manifest));
   expect(unpack(bytes).manifest.key).toBe("brand");
-  expect(() => pack({ ...manifest, host: "^1" })).toThrow("host");
+  expect(unpack(bytes).manifest).not.toHaveProperty("host");
+  for (const host of ["2.0.0", "2.1.0", "^2.2.0", "*"]) {
+    const legacy = { ...manifest, host };
+    expect(() => pack(legacy)).toThrow(expect.objectContaining({ code: "SDK_ARCHIVE_FORMAT" }));
+  }
   expect(() => unpack(zipSync({ "manifest.json": strToU8('{"format":1}') }, { level: 0 }))).toThrow("manifest.json.format");
   expect(() => unpack(zipSync({ "../server.mjs": bytes }))).toThrow();
   const files = unzipSync(pack(ask, server));
@@ -247,15 +251,14 @@ test("流式操作和模型限 POST，文件授权校验到空间", () => {
   expect(() => pack({ ...base, capabilities: { storage }, contributes: { operations: [op] } }, server)).toThrow("ask.storage");
 });
 
-test("2.0 锁版包不能启用传输，2.1 普通操作仍可签票", () => {
-  const old = unpack(pack({ ...ask, host: "2.0.0" }, server));
-  expect(old.manifest.operations[0].transfers).toBeUndefined();
+test("普通操作须显式声明传输和存储空间才能签票", () => {
+  const regular = unpack(pack(ask, server));
+  expect(regular.manifest.operations[0].transfers).toBeUndefined();
   const operation = { ...ask.contributes.operations[0], transfers: true as const };
   expect(() => pack({ ...base, contributes: { operations: [operation] } }, server)).toThrow("ask.storage");
-  const bundle = { ...base, host: "2.1.0", capabilities: { storage }, features: { view: { name: "查看", requires: ["storage.docs"] } },
+  const bundle = { ...base, capabilities: { storage }, features: { view: { name: "查看", requires: ["storage.docs"] } },
     contributes: { operations: [{ ...operation, feature: "view", storage: "docs" }] } };
   expect(unpack(pack(bundle, server)).manifest.operations[0].transfers).toBe(true);
-  expect(() => pack({ ...bundle, host: "2.0.0" }, server)).toThrow("host");
 });
 
 // 显式标注数组类型会拓宽资源键，处理器仍须拿到同一个只读空间接口。
@@ -263,7 +266,7 @@ const resources: NonNullable<Extension["contributes"]["resources"]> = [
   { key: "search", title: "目录", feature: "view", protocol: 1, fields: {}, inputs: { name: "名称" },
     tool: "search", description: "查询文件", storage: { space: "docs", readAll: true } },
 ];
-const catalog = defineExtension({ ...base, host: "^2.2.0", capabilities: { storage },
+const catalog = defineExtension({ ...base, capabilities: { storage },
   features: { view: { name: "查看", requires: ["storage.docs"] } }, contributes: { resources } });
 const _catalog: Activate<typeof catalog> = () => ({ resources: {
   search: async ({ storage }) => {
@@ -277,10 +280,9 @@ const _catalog: Activate<typeof catalog> = () => ({ resources: {
   },
 } });
 
-test("只读空间要求 2.2、明确可读授权和独立功能绑定，拒绝单文件和混合声明", () => {
+test("只读空间要求明确可读授权和独立功能绑定，拒绝单文件和混合声明", () => {
   const [search] = catalog.contributes.resources;
   expect(unpack(pack(catalog, server)).manifest.resources[0].storage).toEqual(search.storage);
-  for (const host of ["2.0.0", "2.1.0", "~2.1.0"]) expect(() => pack({ ...catalog, host }, server)).toThrow("host");
   expect(() => pack({ ...catalog, features: { view: { name: "查看" } } }, server)).toThrow("search.storage");
   expect(() => pack({ ...catalog, capabilities: { storage: { docs: { purpose: "写入", permissions: ["write"] } } } }, server))
     .toThrow("search.storage");
@@ -291,7 +293,9 @@ test("只读空间要求 2.2、明确可读授权和独立功能绑定，拒绝�
   const legacy = { space: "docs", pathField: "path" };
   for (const binding of [{ space: "docs" }, { space: "docs", readAll: false }, legacy, { ...legacy, readAll: true }]) {
     raw.resources[0].storage = binding;
-    expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 }))).toThrow("resources.0.storage");
+    const bytes = zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 });
+    if ("pathField" in binding) expect(() => unpack(bytes)).toThrow(expect.objectContaining({ code: "SDK_ARCHIVE_FORMAT" }));
+    else expect(() => unpack(bytes)).toThrow("resources.0.storage");
   }
 });
 
@@ -334,7 +338,7 @@ test("pack CLI prints stable English errors across locales without printing reje
       const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../pack.ts"), cwd], { cwd, env: { LC_ALL: lang } });
       expect(result.exitCode).toBe(1);
       expect(result.stdout.toString()).toBe("");
-      expect(result.stderr.toString()).toBe("[SDK_VERSION_INCOMPATIBLE] The declared host contract version is incompatible.\n");
+      expect(result.stderr.toString()).toBe("[SDK_ARCHIVE_FORMAT] Rebuild the archive with the SDK.\n");
     }
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });

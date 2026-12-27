@@ -50,14 +50,18 @@ function storageFixture() {
   return { controller, open, id, index, objects, storage: open("default", ["read", "write", "delete"]) };
 }
 
-test("命名空间沿用已有索引读写，不直接读取同路径对象", async () => {
+test.each(["default", "docs"])("%s 只读写已提交索引，不读取、列举或回收同路径对象", async (space) => {
   const { open, id, index, objects } = storageFixture();
-  const files = open("docs", ["read", "write", "delete"]);
+  const files = open(space, ["read", "write", "delete"]);
   const path = "目录/资料.txt";
-  const key = `console-extension-spaces/${id}/docs/${path}`;
+  const key = space === "default" ? `console-extension-data/${id}/${path}` : `console-extension-spaces/${id}/docs/${path}`;
   const objectId = crypto.randomUUID();
   objects.set(key, Buffer.from("未收录"));
   expect(await files.read(path)).toBeNull();
+  expect(await files.exists(path)).toBe(false);
+  expect(await files.list()).toEqual([]);
+  await files.delete(path);
+  expect(objects.has(key)).toBe(true);
   index.set(key, objectId);
   objects.set(`console-extension-blobs/${id}/${objectId}`, Buffer.from("原文"));
   expect(await files.read(path)).toBe("原文");

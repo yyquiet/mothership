@@ -346,8 +346,8 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                   const m = manifestOf(i);
                   const waiting = needsRestart(i) && !i.failure;
                   const stopped = i.generation === null && !!i.running;
-                  const active = i.history.find((h) => h.digest === i.running);
-                  const reusable = i.history.filter((h) => h.available);
+                  const active = i.history.find(h => h.digest === i.running && h.available);
+                  const reusable = i.history.flatMap(h => h.available ? [h] : []);
                   const failed = !!i.failure || !!i.runtimeCleanup?.failure;
                   const tripped = i.worker === "tripped";
                   return (
@@ -356,7 +356,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                         {m?.directory ? <ApartmentOutlined /> : m?.slots.length ? <LineChartOutlined /> : <ApiOutlined />}
                       </div>
                       <div className="console-ext-copy">
-                        <strong>{i.key}</strong>　{active ? "v" + active.manifest.version : ""}
+                        <strong>{i.key}</strong>　{i.running ? version(i, i.running) : ""}
                         <small>
                           {m?.author ?? t("extensions.authorUnavailable")}
                           {i.desired !== i.running && t("extensions.target") + version(i, i.desired)}
@@ -397,7 +397,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                           <Button
                             type="link"
                             disabled={disabled}
-                            onClick={() => choose({ current: i, candidate: stopped ? undefined : active, undo: true })}
+                            onClick={() => choose({ current: i, candidate: stopped || !active?.available ? undefined : active, undo: true })}
                           >
                             {t("extensions.undo")}
                           </Button>
@@ -432,7 +432,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
               <Empty description={q ? t("extensions.noMatchingExtensions") : archived ? t("extensions.noUninstallHistory") : t("extensions.noExtensionsInstalled")} />
             )}
           </div>
-          <Typography.Text type="secondary">{t("extensions.hostContract")} {data.contractVersion}　{t("extensions.enterpriseExtensionZipFilesUpTo")}</Typography.Text>
+          <Typography.Text type="secondary">{t("extensions.enterpriseExtensionZipFilesUpTo")}</Typography.Text>
         </>
       )}
       {selected && detail && <ExtensionDetails key={selected.id} api={api} item={selected} initialTab={detail.tab}

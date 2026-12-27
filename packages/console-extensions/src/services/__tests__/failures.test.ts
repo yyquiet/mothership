@@ -45,10 +45,10 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     // SDK ZIPs store uncompressed entries. Exercise manifest checks before the canonical byte comparison.
     for (const [original, replacement, code, expectedParams] of [
       ['"format":2', '"format":1', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
-      ['"^2"', '"^3"', "EXTENSION_SDK_VERSION_INCOMPATIBLE", { declared: "^3", current: "2.2.0" }],
+      ['"name":"Sample"', '"host":"secret"', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
       ['"fixture"', '"INVALID"', "EXTENSION_CONTRACT_INVALID", { location: "manifest.json" }],
     ] as const) {
-      const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", host: "^2", version: "1.0.0", contributes: { directory: true } }));
+      const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", version: "1.0.0", contributes: { directory: true } }));
       const offset = bytes.indexOf(original);
       expect(offset).toBeGreaterThan(0);
       bytes.write(replacement, offset);
@@ -93,7 +93,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
   const objects = new Map<string, Uint8Array>();
   const rows: Row[] = [];
   function add(key: string, options: Record<string, unknown> = {}, server?: string) {
-    const bytes = pack({ key, name: key, host: "^2", version: "1.0.0", contributes: { directory: true, ...options } }, server);
+    const bytes = pack({ key, name: key, version: "1.0.0", contributes: { directory: true, ...options } }, server);
     const { digest } = inspect(bytes);
     objects.set("console-extensions/" + digest + ".zip", bytes);
     const row: Row = { key, id: key, desired: digest, generation: null, running: null, failure: null,
@@ -168,12 +168,12 @@ test("管理摘要和重启确认使用待生效提供方所在的修订", async
 
 function missingProvider() {
   const service = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
-  const bytes = pack({ key: "reader", version: "1.0.0", host: "^2", name: "阅读", services: { consumes: { docs: service } },
+  const bytes = pack({ key: "reader", version: "1.0.0", name: "阅读", services: { consumes: { docs: service } },
     features: { read: { name: "read", requires: ["services.docs"] } },
     contributes: { operations: [{ key: "read", feature: "read", method: "GET", ...service.methods.read }] },
   }, `export function activate(){return {handlers:{read:()=>({})}}}`);
   const client = inspect(bytes);
-  const docs = inspect(pack({ key: "docs", version: "1.0.0", host: "^2", name: "文档", services: { provides: { docs: service } },
+  const docs = inspect(pack({ key: "docs", version: "1.0.0", name: "文档", services: { provides: { docs: service } },
     contributes: {} }, `export function activate(){return {services:{docs:{read:()=>({})}}}}`));
   const nodes = [client, docs].map(({ manifest, contracts }) => ({ id: crypto.randomUUID(), key: manifest.key,
     services: manifest.services, signatures: contracts.services }));
@@ -232,7 +232,7 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
   const snapshot = await host.repo.bindings.snapshot();
   host.repo.bindings.snapshot = async () => ({ ...snapshot, nodes: [snapshot.nodes[0], { ...snapshot.nodes[1], id: "builtin:docs" }] });
   function store(version: string, body: string) {
-    const bytes = pack({ key: row.key, version, host: "^2", name: "阅读",
+    const bytes = pack({ key: row.key, version, name: "阅读",
       features: { read: { name: "read", requires: ["services.docs"] } },
       contributes: { operations: [{ key: "read", feature: "read", method: "GET", output: z.strictObject({}) }] },
       services: { consumes: { docs: { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } } } },
@@ -277,7 +277,7 @@ test.serial("目标无法握手时不启动上游，不发布虚假绑定", asyn
   const [reader, store] = rows;
   const docs = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
   const install = (version: string) => {
-    const bytes = pack({ key: store.key, version, name: "文档", host: "^2", contributes: {},
+    const bytes = pack({ key: store.key, version, name: "文档", contributes: {},
       services: { provides: { docs } } }, `export function activate(){throw Error('unavailable')}`);
     const { digest } = inspect(bytes);
     objects.set(`console-extensions/${digest}.zip`, bytes);
@@ -300,7 +300,7 @@ test.serial("目标无法握手时不启动上游，不发布虚假绑定", asyn
 });
 
 test("停用回执和首次对账都断线时，恢复连接后只清理一次，不重放停用", async () => {
-  const bytes = pack({ key: "offline", name: "离线", host: "^2", version: "1.0.0", contributes: { directory: true } });
+  const bytes = pack({ key: "offline", name: "离线", version: "1.0.0", contributes: { directory: true } });
   const row = { id: crypto.randomUUID(), key: "offline", desired: inspect(bytes).digest, revision: 1,
     configRevision: 0, sealed: null, runtimeCleanup: null } as Row;
   const host = createRuntime({ ...deps, objectStore: archives(new Map([[`console-extensions/${row.desired}.zip`, bytes]])) });
@@ -330,7 +330,7 @@ test("功能准入期间账号、权限、成员代次或安装变化，普通�
   const source = `export function activate(){let count=0; return {handlers:{run(){count++;return {}},
     async *watch(){count++;yield {}},count(){return {count}}}}}`;
   const operation = { method: "POST" as const, feature: "write", access: "organizationAdmin" as const, output: z.strictObject({}) };
-  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0",
+  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", version: "1.0.0",
     features: { write: { name: "写入" } }, contributes: { operations: [
       { ...operation, key: "run" }, { ...operation, key: "watch", stream: true },
       { key: "count", method: "GET", access: "authenticated", output: z.strictObject({ count: z.number() }) },
@@ -384,7 +384,7 @@ test("功能准入期间账号、权限、成员代次或安装变化，普通�
 });
 
 test("第三方异常不能伪造身份响应，配置能力的宿主错误仍返回原状态和原因", async () => {
-  const bytes = pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0", contributes: {
+  const bytes = pack({ name: "Test", key: "extension", version: "1.0.0", contributes: {
     operations: [{ key: "read", method: "GET", access: "authenticated", output: z.strictObject({}) }],
   } }, "export function activate(){}");
   const { manifest, contracts } = inspect(bytes);
@@ -417,7 +417,7 @@ test("第三方异常不能伪造身份响应，配置能力的宿主错误仍�
 
 test("流式操作满载在 SSE 前返回限流错误，释放重启计数和未发送的调用槽", async () => {
   const source = "export function activate(){return {handlers:{async *read(){yield {}}}}}";
-  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0", contributes: {
+  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", version: "1.0.0", contributes: {
     operations: [{ key: "read", method: "POST", stream: true, access: "authenticated", output: z.strictObject({}) }],
   } }, source));
   const host = createRuntime(deps);

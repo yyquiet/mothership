@@ -9,7 +9,7 @@ export const sessionContract = {
 export { satisfies as satisfiesService, rcompare as compareServiceVersions } from "semver";
 export { compileServices } from "./declaration";
 export { featureDependencies, type FeatureState, type FeatureStatus, type FeatureDependency } from "./features";
-export { contractVersion, isSupportedManifest, validateGroupSet, type Manifest } from "./manifest";
+export { isSupportedManifest, validateGroupSet, type Manifest } from "./manifest";
 export { defineExtension, type Contracts, type Extension } from "./declaration";
 export { accepts, type ConfigField, type ConfigScope } from "./definitions";
 export { mismatch, ContractError, type WireSchema } from "./schema";
