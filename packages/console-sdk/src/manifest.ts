@@ -195,7 +195,9 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     collect("operations." + op.key, op.services);
   }
   for (const task of m.schedules ?? []) collect("schedules." + task.key, task.services);
-  for (const [alias, offer] of Object.entries(m.services?.provides ?? {})) collect("services." + alias, offer.services);
+  // 提供方的别名已在 checkServices 中核对，内置服务也使用该检查。
+  for (const offer of Object.values(m.services?.provides ?? {}))
+    for (const alias of offer.services ?? []) used.add(alias);
   for (const resource of m.resources) {
     if (!resource.storage) continue;
     const { space } = resource.storage;

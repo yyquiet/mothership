@@ -391,3 +391,18 @@ test("构建和外部归档均拒绝带字段的 GET，上传不能用同数量�
   delete contracts.operations.ask;
   expect(() => replace("contracts.json", contracts)).toThrow("operations.ask");
 });
+
+test("仅由提供方使用的服务别名也参与引用检查", () => {
+  const methods = { lookup: ask.contributes.operations[0] };
+  function build(aliases?: string[], contract = "external.lookup") {
+    const services = {
+      provides: { index: { contract: "brand.index", methods, services: aliases } },
+      consumes: { upstream: { contract, methods } },
+    };
+    return unpack(pack({ ...base, contributes: {}, services }, server));
+  }
+  expect(build(["upstream"]).manifest.services?.provides?.index.services).toEqual(["upstream"]);
+  expect(() => build(["unknown"])).toThrow("services.provides.index.services");
+  expect(() => build()).toThrow("services.consumes.upstream");
+  expect(() => build(["upstream"], "brand.index")).toThrow("服务不能调用自身");
+});

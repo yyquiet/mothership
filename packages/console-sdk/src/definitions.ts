@@ -76,7 +76,7 @@ export function checkServices(services: z.infer<typeof definitions.services>, ow
     provided.add(family);
   }
   for (const [id, s] of Object.entries(services?.consumes ?? {})) {
-    if (Object.values(services?.provides ?? {}).some(p => p.contract === s.contract))
+    if (provided.has(s.contract))
       throw new ContractError("services.consumes." + id, "服务不能调用自身");
   }
 }
