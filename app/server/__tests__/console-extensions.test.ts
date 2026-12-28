@@ -1211,12 +1211,12 @@ test.skipIf(!url)("传输清理：慢读取期间同名对象被替换，交付�
   expect(await (await download((await get("download")).data.url)).text()).toBe("new");
 });
 
-test.skipIf(!url)("传输清理：索引回滚回收临时对象，提交回执丢失保留生效对象", async () => {
+test.skipIf(!url).each(["普通写入", "票据上传"])("%s：索引回滚回收临时对象，提交回执丢失保留生效对象", async mode => {
   await using f = await packageHost();
   const { upload, put, get } = await transferHost(f);
   const write = f.objectStore.put;
   for (const committed of [false, true]) {
-    const next = (await upload(3)).data.url;
+    const next = mode === "票据上传" ? (await upload(3)).data.url : undefined;
     let key = "";
     f.objectStore.put = async (name, body, options) => {
       key = name;
@@ -1229,11 +1229,14 @@ test.skipIf(!url)("传输清理：索引回滚回收临时对象，提交回执�
       };
       return result;
     };
-    expect((await put(next, "new")).ok).toBe(false);
+    // 申请票据的处理器先通过 storage.write 写入普通文件。
+    if (next) expect((await put(next, "new")).ok).toBe(false);
+    else expect((await upload(3)).status).toBe(502);
+    expect(key).not.toBe("");
     expect(!!await f.objectStore.head(key)).toBe(committed);
     f.objectStore.put = write;
   }
-  expect((await get("legacy")).data.value).toBe("new");
+  if (mode === "票据上传") expect((await get("legacy")).data.value).toBe("new");
 });
 
 test.skipIf(!url)("文件票据：先提交者生效，迟到上传不覆盖新文件、不复活已删除文件并清理临时对象", async () => {

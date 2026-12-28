@@ -31,12 +31,28 @@ function objectKey(id: string, ref: string | null | undefined) {
   return ref ? blob(id, ref) : null;
 }
 
+// 发布回执丢失时必须先在安装锁内核对索引。无法核实时保留对象，不能误删已提交的内容。
+async function reclaim(store: ObjectStore, files: Files, id: string, path: string, objectId: string, uncertain = false) {
+  const remove = async () => {
+    if (uncertain && await files.referenced(id, path, objectId)) return;
+    await store.delete(blob(id, objectId), AbortSignal.timeout(2000));
+  };
+  try { await remove(); } catch {
+    console.warn("扩展文件待回收", id);
+    return remove;
+  }
+}
+
 async function publish(store: ObjectStore, files: Files, row: Installation, signal: AbortSignal, path: string,
   objectId: string | null) {
-  const previous = await files.replace(row, path, objectId, signal);
-  // 只在提交得到确认后回收旧对象。提交回执丢失时不能误删可能刚生效的新内容。
-  const old = objectKey(row.id, previous);
-  if (old) await store.delete(old, signal).catch(() => console.warn("扩展旧文件待回收", row.id));
+  let previous;
+  try {
+    previous = await files.replace(row, path, objectId, signal);
+  } catch (error) {
+    if (objectId) await reclaim(store, files, row.id, path, objectId, true);
+    throw error;
+  }
+  if (previous) await reclaim(store, files, row.id, path, previous);
 }
 
 export const invalidTicket = () => new ExtensionError(403, "文件凭证不可用", "EXTENSION_FILE_TICKET_INVALID");
@@ -96,16 +112,6 @@ export async function transferFile(store: ObjectStore, files: Files, row: Instal
     completed.abort();
     done.resolve();
   }
-  // 删除使用独立超时，给代次清理留出重试时间，避免占用受控重启计数。
-  async function reclaim(name: string, uncertainId?: string) {
-    const remove = async () => {
-      if (!uncertainId || !await files.referenced(row.id, path, uncertainId)) await store.delete(name, AbortSignal.timeout(2000));
-    };
-    try { await remove(); } catch {
-      retry = remove;
-      console.warn("扩展文件待回收", row.id);
-    }
-  }
   let streaming = false;
   try {
     signal.throwIfAborted();
@@ -121,11 +127,11 @@ export async function transferFile(store: ObjectStore, files: Files, row: Instal
         signal.throwIfAborted();
         publishing = true;
         const previous = await files.replace(row, path, objectId, signal, transfer.expectedVersion);
-        if (previous) await reclaim(blob(row.id, previous));
+        if (previous) retry = await reclaim(store, files, row.id, path, previous);
       } catch (error) {
         const rejected = error instanceof ExtensionError &&
           (error.code === "EXTENSION_FILE_VERSION_CONFLICT" || error.code === "EXTENSION_DISABLED");
-        await reclaim(name, publishing && !rejected ? objectId : undefined);
+        retry = await reclaim(store, files, row.id, path, objectId, publishing && !rejected);
         throw error;
       }
       return { size };
