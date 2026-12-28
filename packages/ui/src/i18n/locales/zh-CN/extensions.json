@@ -200,6 +200,7 @@
   "packageCleanupComplete": "安装包已清理。",
   "undoPendingChanges": "撤销待生效变更？",
   "verifySourceAndChanges": "确认扩展来源与变更",
+  "confirmEnabling": "确认启用 {{name}} v{{version}}",
   "confirmDisabling": "确认停用 ",
   "confirmUndo": "确认撤销",
   "trustAndApply": "信任此包并应用",

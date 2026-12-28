@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { addedStoragePermissions, compareRestart, expandedOperations, intent, navigationChanges, restartTicket } from "../management";
+import { addedStoragePermissions, compareRestart, expandedOperations, enableCandidate, intent, navigationChanges, restartTicket } from "../management";
 import { extensionText, type Installation, type Summary } from "../../contracts";
 import { pack, unpack, z } from "@mothership/console-sdk";
 
@@ -24,6 +24,18 @@ const row: Installation = {
   uninstalled: false,
   history: [],
 };
+test("启用开关找回上次运行的包，不能替用户换到其他可用版本", () => {
+  const candidate = (version: string) => ({ digest: crypto.randomUUID(), ...unpack(pack({ key: "demo", name: "示例", version,
+    contributes: { pages: [{ key: "home", title: "首页", area: "work", access: "authenticated" }] },
+  }, undefined, "export function register(){}")), available: true });
+  const a = candidate("1.0.0"), b = candidate("2.0.0");
+  const off = { ...row, running: null, desired: null, history: [a, b] };
+  expect(enableCandidate({ ...off, resumeDigest: a.digest })?.digest).toBe(a.digest);
+  expect(enableCandidate({ ...off, running: b.digest, generation: null })?.digest).toBe(b.digest);
+  expect(enableCandidate({ ...off, history: [b] })?.digest).toBe(b.digest);
+  expect(enableCandidate({ ...off, resumeDigest: a.digest, history: [{ ...a, available: false }, b] })).toBeUndefined();
+  expect(enableCandidate(off)).toBeUndefined();
+});
 const data: Summary = {
   items: [row],
   storage: true,

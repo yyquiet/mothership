@@ -16,7 +16,7 @@ import {
 import { type Candidate, type Installation, type Summary } from "../contracts";
 import { BuiltinRow, builtinName } from "./builtins";
 import { ActivationDiagnostic, ExtensionDetails, Impact, Review, type Change } from "./details";
-import { intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
+import { enableCandidate, intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
 import { useRestart } from "./restart";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
@@ -227,6 +227,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
     ) ?? [];
   const modules = data?.builtins.filter((i) => (i.key + builtinName(i.key)).toLowerCase().includes(q)) ?? [];
   const selected = data?.items.find((i) => i.id === detail?.id);
+  const enabling = change?.current && !change.file && !change.undo && !change.current.desired && change.candidate;
   return (
     <section className="ms-page">
       <PageHeader
@@ -341,8 +342,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                   const m = manifestOf(i);
                   const waiting = needsRestart(i) && !i.failure;
                   const stopped = i.generation === null && !!i.running;
-                  const active = i.history.find(h => h.digest === i.running && h.available);
-                  const reusable = i.history.flatMap(h => h.available ? [h] : []);
+                  const resume = enableCandidate(i);
                   const failed = !!i.failure || !!i.runtimeCleanup?.failure;
                   const tripped = i.worker === "tripped";
                   return (
@@ -391,7 +391,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                           <Button
                             type="link"
                             disabled={disabled}
-                            onClick={() => choose({ current: i, candidate: stopped || !active?.available ? undefined : active, undo: true })}
+                            onClick={() => choose({ current: i, candidate: i.running && !stopped ? resume : undefined, undo: true })}
                           >
                             {t("extensions.undo")}
                           </Button>
@@ -403,10 +403,10 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                           <Switch
                             aria-label={t("extensions.toggle") + i.key}
                             checked={!!i.running && !stopped}
-                            disabled={disabled || (!i.running && !reusable.length)}
+                            disabled={disabled || ((!i.running || stopped) && !resume)}
                             onChange={(on) => {
-                              if (on && reusable.length > 1) view(i.id);
-                              else choose({ current: i, candidate: on ? reusable[0] : undefined });
+                              if (!on) choose({ current: i });
+                              else if (resume) choose({ current: i, candidate: resume });
                             }}
                           />
                         )}
@@ -450,10 +450,11 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
       {change && (
         <Modal
           open
-          title={change.undo ? t("extensions.undoPendingChanges") : change.candidate ? t("extensions.verifySourceAndChanges") : t("extensions.confirmDisabling") + change.current?.key}
+          title={enabling ? t("extensions.confirmEnabling", { name: enabling.manifest.key, version: enabling.manifest.version }) :
+            change.undo ? t("extensions.undoPendingChanges") : change.candidate ? t("extensions.verifySourceAndChanges") : t("extensions.confirmDisabling") + change.current?.key}
           width={680}
           styles={{ body: { maxHeight: "min(68dvh, calc(100dvh - 180px))", overflowY: "auto" } }}
-          okText={change.undo ? t("extensions.confirmUndo") : change.candidate ? t("extensions.trustAndApply") : t("common.confirmDisable")}
+          okText={enabling ? t("common.enable") : change.undo ? t("extensions.confirmUndo") : change.candidate ? t("extensions.trustAndApply") : t("common.confirmDisable")}
           confirmLoading={save.isPending}
           okButtonProps={{ disabled: restart.pending }}
           onCancel={() => {

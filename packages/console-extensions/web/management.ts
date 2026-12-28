@@ -23,11 +23,19 @@ export function version(item: Installation, digest: string | null) {
   return value ? "v" + (value.manifest ? value.manifest.version : value.version) : translate("extensions.unknownVersion");
 }
 
+/** 启用不隐式换版。没有运行记录且只有一个可用包时，选择该包。 */
+export function enableCandidate(row: Installation) {
+  const digest = row.running ?? row.resumeDigest;
+  const available = row.history.flatMap(h => h.available ? [h] : []);
+  return digest ? available.find(h => h.digest === digest) : available.length === 1 ? available[0] : undefined;
+}
+
 /** Prefer the active manifest when presenting the impact of a pending change. */
 export function manifestOf(row: Installation) {
   return (
     row.history.find((h) => h.digest === row.running) ??
     row.history.find((h) => h.digest === row.desired) ??
+    row.history.find((h) => h.digest === row.resumeDigest) ??
     row.history.at(-1)
   )?.manifest;
 }

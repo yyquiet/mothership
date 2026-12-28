@@ -223,6 +223,16 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         db.select().from(artifact).orderBy(artifact.key, artifact.version, artifact.digest),
         directoryRepository(db).boundResources(),
       ]);
+      const disabled = rows.filter(r => !r.uninstalled && !r.running && !r.desired).map(r => r.id);
+      // 重装是新起点。未启动过才用已确认的选择，避免把升级意图误当成上次运行版本。
+      const resume = disabled.length ? await db.selectDistinctOn([extensionEvent.installationId], {
+        id: extensionEvent.installationId, digest: extensionEvent.digest,
+      }).from(extensionEvent).where(and(
+        inArray(extensionEvent.installationId, disabled),
+        inArray(extensionEvent.action, ["activate", "reinstall", "select"]),
+        isNotNull(extensionEvent.digest),
+      )).orderBy(extensionEvent.installationId, sql`${extensionEvent.action} = 'select'`, desc(extensionEvent.at)) : [];
+      const byId = new Map(resume.map(event => [event.id, event.digest]));
       return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, runtimeCleanup, desired, running, generation, failure }) => ({
         generation,
         id,
@@ -234,6 +244,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         runtimeCleanup: runtimeCleanup ?? undefined,
         desired,
         running,
+        resumeDigest: byId.get(id) ?? undefined,
         failure: publicLoadFailure(failure),
         bindings: policies.filter((p) => p.policy?.sourceId === id).length,
         history: history.filter(a => a.key === key).map(({ manifest, version, digest, available }) =>

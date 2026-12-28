@@ -1307,6 +1307,41 @@ async function resourceDownloads(f: Awaited<ReturnType<typeof packageHost>>) {
   return { ...enterprise, bindings, resources, app, api, publish, change };
 }
 
+test.skipIf(!url)("重新启用恢复最后成功运行的包，忽略未生效的换版和卸载前的记录", async () => {
+  await using f = await packageHost();
+  const bundle = (version: string) => pack({ key: "resume", name: "便签", version, contributes: {
+    pages: [{ key: "home", title: "首页", area: "work", access: "authenticated" }],
+  } }, undefined, "export function register(){return {pages:{home:()=>null}}}");
+  const state = async () => (await f.host.call(base)).data.items[0];
+  const select = async (digest: string | null) => {
+    const result = await f.host.call(base + "/resume/selection", "PUT", { digest, revision: (await state()).revision });
+    expect(result.status, result.text).toBe(200);
+  };
+  async function restart() {
+    await f.host.close();
+    f.host = await f.boot();
+    return state();
+  }
+  const first = bundle("1.0.0"), second = bundle("2.0.0");
+  expect((await f.upload(first)).status).toBe(200);
+  const old = (await restart()).running;
+  expect((await f.upload(second, 1)).status).toBe(200);
+  const latest = (await restart()).running;
+  expect(latest).not.toBe(old);
+  await select(old);
+  expect((await restart()).running).toBe(old);
+  await select(latest);
+  await select(null);
+  expect((await state()).running).toBe(old);
+  const off = await restart();
+  expect(off).toMatchObject({ running: null, desired: null, resumeDigest: old });
+  f.permissions["extension.uninstall"] = "all";
+  expect((await f.host.call(`${base}/${off.id}/uninstall`, "POST", { revision: off.revision })).status).toBe(200);
+  expect((await f.upload(second, (await state()).revision)).status).toBe(200);
+  await select(null);
+  expect((await state()).resumeDigest).toBe(latest);
+});
+
 test.skipIf(!url)("混合协议按发布快照调用，回选和重装不要求支持历史业务协议", async () => {
   await using f = await packageHost();
   const { resources, publish, app, request } = await resourceDownloads(f);

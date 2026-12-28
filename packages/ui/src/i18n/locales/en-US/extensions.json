@@ -201,6 +201,7 @@
   "packageCleanupComplete": "Package cleanup complete.",
   "undoPendingChanges": "Undo pending changes?",
   "verifySourceAndChanges": "Verify source and changes",
+  "confirmEnabling": "Confirm enabling {{name}} v{{version}}",
   "confirmDisabling": "Confirm disabling ",
   "confirmUndo": "Confirm undo",
   "trustAndApply": "Trust and apply",
