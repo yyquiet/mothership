@@ -95,7 +95,7 @@ export class Capabilities {
     if (args.length !== 1) throw denied();
     // 模型参数在 modelAccess 中按严格契约重新解析；网关仅接收解析结果。
     if (models && method === "chat") return models.chat(first as ChatInput);
-    if (models?.stream && method === "stream") {
+    if (models && method === "stream") {
       if (this.streams.size >= 4) throw new ExtensionError(429, "并行模型流过多", "EXTENSION_MODEL_STREAM_LIMIT");
       const id = crypto.randomUUID();
       this.streams.set(id, { iterator: models.stream(first as ChatInput)[Symbol.asyncIterator](), reading: false, first: true });

@@ -967,7 +967,7 @@ async function transferHost(f: Awaited<ReturnType<typeof packageHost>>, models?:
     capabilities: { storage: { docs: { permissions: ["read", "write", "delete"], purpose: "归档" } } },
     contributes: {
       operations: [
-        { ...files, key: "upload", method: "POST", models: models ? "chat" : undefined, requires: ["extension.manage"], input: z.strictObject({ size: z.int() }) },
+        { ...files, key: "upload", method: "POST", models: models ? true : undefined, requires: ["extension.manage"], input: z.strictObject({ size: z.int() }) },
         { ...files, key: "download", method: "GET", access: "organizationAdmin" },
         { ...files, key: "bad", method: "GET" },
         { key: "remove", storage: "docs", method: "POST", output: z.strictObject({}) },
@@ -2118,13 +2118,13 @@ test.skipIf(!url)("同名入口各自声明，Worker 只获得当前操作的能
       slots: [{ key, title: "挂载", at: "header.actions" }],
       schedules: [{ key, title: "任务", enabled: false, cron: "0 8 * * *" }],
       operations: [
-        { ...operation, key, models: "chat" },
-        { ...operation, key: "live", models: "stream" as const },
+        { ...operation, key, models: true as const },
+        { ...operation, key: "live" },
         { ...operation, key: "progress", stream: true },
         { ...operation, key: "files", storage: "docs" },
         { ...operation, key: "optional", storage: { space: "docs", optional: true } },
       ],
-    } }, `const run = ({models,storage}) => ({mode: !models ? "none" : models.stream ? "stream" : "chat", files: !!storage});
+    } }, `const run = ({models,storage}) => ({mode: models?.chat && models.stream ? "both" : "none", files: !!storage});
       export function activate(){return {handlers:{${key}:run,live:run,files:run,optional:run,
         async *progress(ctx){yield run(ctx)}},schedules:{${key}(){}}}}`, "export function register(){}"));
   expect(result.status).toBe(200);
@@ -2137,8 +2137,8 @@ test.skipIf(!url)("同名入口各自声明，Worker 只获得当前操作的能
   expect(item.operations[0]).not.toHaveProperty("models");
   const invoke = (key: string) => f.host.call(`/api/v1/extensions/${item.id}/operations/${key}`, "POST", {},
     { "X-Mothership-Generation": item.generation });
-  expect((await invoke(key)).data).toEqual({ mode: "chat", files: false });
-  expect((await invoke("live")).data.mode).toBe("stream");
+  expect((await invoke(key)).data).toEqual({ mode: "both", files: false });
+  expect((await invoke("live")).data.mode).toBe("none");
   expect((await invoke("progress/stream")).text).toContain('"mode":"none"');
   expect((await invoke("files")).data.files).toBe(true);
 
@@ -2146,7 +2146,7 @@ test.skipIf(!url)("同名入口各自声明，Worker 只获得当前操作的能
   f.host.dependencies.objectStore = null;
   expect((await invoke("files")).error.code).toBe("EXTENSION_STORAGE_UNCONFIGURED");
   expect((await invoke("optional")).data).toEqual({ mode: "none", files: false });
-  expect((await invoke(key)).data.mode).toBe("chat");
+  expect((await invoke(key)).data.mode).toBe("both");
   expect((await f.host.call(base)).data.items[0]).not.toHaveProperty("entryStates");
 });
 
@@ -2160,7 +2160,7 @@ test.skipIf(!url)("模型网关关闭不阻止页面、资源和不使用模型�
   const reader = await f.upload(pack({ key: "reader", name: "阅读", version: "1.0.0",
     contributes: { pages: [page],
       resources: [{ key: "report", title: "报表", tool: "report", protocol: 1, description: "查询", fields: {}, inputs: {} }],
-      operations: [{ key: "ask", method: "POST", models: "chat", input: z.strictObject({ run: z.boolean() }), output: z.strictObject({}) }] },
+      operations: [{ key: "ask", method: "POST", models: true as const, input: z.strictObject({ run: z.boolean() }), output: z.strictObject({}) }] },
   }, `export function activate(){return {handlers:{async ask({models,input}){
     if(input.run) await models.chat({modelId:crypto.randomUUID(),messages:[{role:"user",content:"你好"}]});
     return {};
@@ -2221,7 +2221,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const released = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
   function settle(index: number) {
     const stream = streams.get(index)!;
-    stream.enqueue(delta("好"));
+    stream.enqueue(delta(index === 1 ? "好".repeat(8192) : "好"));
     stream.enqueue(encoder.encode('data: {"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":2}}}\n\ndata: [DONE]\n\n'));
     spend.set(String(calls[index].user), (index + 1) * 2);
     stream.close();
@@ -2273,7 +2273,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
         } }), { headers: { "Content-Type": "text/event-stream" } });
       }
       spend.set(String(body.user), (spend.get(String(body.user)) ?? 0) + 2);
-      return Response.json({ choices: [{ message: { content: "已回答" } }], debug: "private" });
+      return Response.json({ choices: [{ message: { content: calls.length === 1 ? "答".repeat(8193) : "已回答" } }], debug: "private" });
     }
     if (pathname === "/spend/logs/v2") {
       usageUsers.push(user);
@@ -2306,13 +2306,13 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const streamModelId = crypto.randomUUID();
   const bytes = pack({ name: "对话", key: "chat-test", version: "1.0.0",
     capabilities: { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } }, contributes: {
-    schedules: [{ key: "daily", storage: "default", title: "每日摘要", models: "chat" as const, cron: "0 2 * * *" }, { key: "first", title: "只读首段", models: "stream" as const, cron: "0 3 * * *" }],
+    schedules: [{ key: "daily", storage: "default", title: "每日摘要", models: true as const, cron: "0 2 * * *" }, { key: "first", title: "只读首段", models: true as const, cron: "0 3 * * *" }],
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }], operations: [
-      { key: "ask", models: "chat" as const, method: "POST", access: "authenticated", input: z.strictObject({ id: z.string(), extra: z.boolean() }), output: z.strictObject({ content: z.string() }) },
-      { key: "live", models: "stream" as const, method: "POST", stream: true, access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) },
+      { key: "ask", models: true as const, method: "POST", access: "authenticated", input: z.strictObject({ id: z.string(), extra: z.boolean() }), output: z.strictObject({ content: z.string() }) },
+      { key: "live", models: true as const, method: "POST", stream: true, access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) },
       { key: "info", method: "GET", access: "authenticated", output: z.strictObject({ exposed: z.boolean() }) },
     ] } }, `export function activate() { return {handlers:{
-      ask: ({models,input}) => models.chat({modelId:input.id,messages:[{role:"user",content:"你好"}],...(input.extra ? {user:"fake"} : {})}),
+      ask: ({models,input}) => models.chat({modelId:input.id,messages:Array.from({length:33}, (_,i)=>({role:"user",content:i ? "你好" : "问".repeat(8193)})),...(input.extra ? {user:"fake"} : {})}),
       async *live({models,input}) {
         yield {content:"开始"};
         yield* models.stream({modelId:input.id,messages:[{role:"user",content:"你好"}]});
@@ -2444,10 +2444,13 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect(grants).toHaveLength(2);
   expect(grants[0]).toMatchObject({ digest: listing.running, details: { modelId: model.id, entries: ["operations.ask", "operations.live", "schedules.daily", "schedules.first"] } });
   expect((await (await events("?action=budget&actor=" + grants[0].actorId)).json()).data.items[0].details).toMatchObject({ budget: 2, paused: false });
-  expect((await (await ask()).json()).data).toEqual({ content: "已回答" });
+  expect((await (await ask()).json()).data).toEqual({ content: "答".repeat(8193) });
   const user = "mothership-extension:" + id;
   expect(keys[0]).toMatchObject({ user_id: user, models: [`mothership-model-${model.id}-r1`], duration: "2m" });
-  expect(calls[0]).toMatchObject({ user, stream: false, messages: [{ role: "user", content: "你好" }] });
+  expect(calls[0]).toMatchObject({ user, stream: false });
+  expect(calls[0].messages).toHaveLength(33);
+  expect((calls[0].messages as {content: string}[])[0].content).toBe("问".repeat(8193));
+  expect(calls[0]).not.toHaveProperty("max_tokens");
   expect(deleted).toBe(1);
   expect((await ask()).status).toBe(503);
   expect((await get("mine")).report.totals.requests).toBe(0);
@@ -2487,8 +2490,9 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   }
   const complete = await begin();
   expect(calls[1]).toMatchObject({ user, stream: true, stream_options: { include_usage: true } });
+  expect(calls[1]).not.toHaveProperty("max_tokens");
   settle(1);
-  expect((await complete.read()).value).toBe('event: chunk\ndata: {"content":"好"}\n\n');
+  expect((await complete.read()).value).toContain("好".repeat(8192));
   expect((await complete.read()).value).toContain("event: done");
   await released[0].promise;
   const cancelled = await begin();
@@ -2700,7 +2704,7 @@ test.skipIf(!url)("清单不兼容的模型扩展在加载失败及停用后均�
   const app = createApp(models.plugin);
   const key = "incompatible-models", digest = "c".repeat(64);
   const { manifest } = unpack(pack({ key, version: "1.0.0", name: "历史",
-    contributes: { operations: [{ key: "ask", models: "chat" as const, method: "POST", output: z.strictObject({}) }] },
+    contributes: { operations: [{ key: "ask", models: true as const, method: "POST", output: z.strictObject({}) }] },
   }, "export function activate(){return {handlers:{ask(){return {}}}}}"));
   const historical = { ...manifest, host: "^2" };
   const [{ id }] = await db.insert(installation).values({ key, desired: digest, revision: 1,
@@ -2755,7 +2759,7 @@ test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销�
   const digest = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
   const v1 = pack({ name: "历史", key: "history-test", version: "1.0.0", contributes: {
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }],
-    operations: [{ key: "ask", models: "chat" as const, method: "POST", access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) }] } },
+    operations: [{ key: "ask", models: true as const, method: "POST", access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) }] } },
     "export function activate(){return {handlers:{ask:()=>({content:'ok'})}}}",
     "export function register(){return {pages:{home:()=>null}}}");
   const v2 = pack({ name: "历史", key: "history-test", version: "2.0.0", contributes: {

@@ -317,7 +317,7 @@ test("停用回执和首次对账都断线时，恢复连接后只清理一次�
 test("派发前账号、权限、成员代次或安装变化，普通和流式操作都不能进入 Worker", async () => {
   const source = `export function activate(){let count=0; return {handlers:{run(){count++;return {}},
     async *watch(){count++;yield {}},count(){return {count}}}}}`;
-  const operation = { method: "POST" as const, models: "chat" as const, access: "organizationAdmin" as const, output: z.strictObject({}) };
+  const operation = { method: "POST" as const, models: true as const, access: "organizationAdmin" as const, output: z.strictObject({}) };
   const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", version: "1.0.0",
     contributes: { operations: [
       { ...operation, key: "run" }, { ...operation, key: "watch", stream: true },

@@ -63,7 +63,7 @@ class Execution {
     } : undefined;
     const chat: Invocation["models"] = models ? {
       chat: input => request("chat", input),
-      stream: models === "stream" ? async function* (input) {
+      stream: async function* (input) {
         const stream = await request<string>("stream", input);
         try {
           while (true) {
@@ -72,7 +72,7 @@ class Execution {
             yield part;
           }
         } finally { if (!signal.aborted) await request("return", stream); }
-      } : undefined,
+      },
     } : undefined;
     const services: Invocation["services"] = Object.create(null);
     for (const [alias, methods] of Object.entries(message.services ?? {})) {

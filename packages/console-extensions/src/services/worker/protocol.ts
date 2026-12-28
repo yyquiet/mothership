@@ -17,7 +17,7 @@ export type Command =
   | { type: "ping"; nonce: number }
   | { type: "shutdown" }
   | { type: "run"; id: string; call: Call; services?: Record<string, string[]>; storage: boolean; transfers?: boolean; resourceStorage: boolean;
-      models: false | "chat" | "stream" }
+      models: boolean }
   | { type: "ack" | "cancel"; id: string }
   | { type: "reply"; id: string; seq: number; value?: unknown; failure?: string };
 

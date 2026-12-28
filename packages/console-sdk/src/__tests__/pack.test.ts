@@ -17,16 +17,16 @@ const ask = defineExtension({ ...base, contributes: { operations: [
   { key: "progress", method: "POST", stream: true, output: z.strictObject({ step: z.number() }) },
 ] } });
 
-test("按入口区分普通、流式模型和文件任务", () => {
+test("模型能力按入口声明一次，独立于输出方式和文件空间", () => {
   const output = z.strictObject({ text: z.string() });
   const spec = defineExtension({
     key: "reports", name: "报表", version: "1.0.0",
     capabilities: { storage: { docs: { permissions: ["read", "write"] } } },
     contributes: {
       operations: [
-        { key: "ask", method: "POST", models: "chat" as const, output },
-        { key: "live", method: "POST", stream: true, models: "stream" as const, output },
-        { key: "search", method: "POST", models: "chat" as const, output },
+        { key: "ask", method: "POST", models: true as const, output },
+        { key: "live", method: "POST", stream: true, models: true as const, output },
+        { key: "search", method: "POST", models: true as const, output },
         { key: "progress", method: "POST", stream: true, output },
         { key: "upload", method: "POST", storage: "docs", transfers: true, output },
       ],
@@ -37,11 +37,11 @@ test("按入口区分普通、流式模型和文件任务", () => {
   expect(m).not.toHaveProperty("features");
   expect(m.capabilities).not.toHaveProperty("models");
   expect(m.capabilities).not.toHaveProperty("scheduler");
-  expect(m.operations[1]?.models).toEqual("stream");
+  expect(m.operations[1]?.models).toBe(true);
   expect(m.operations[3]?.models).toBeUndefined();
   expect(m.schedules?.[0]?.storage).toBe("docs");
   const entries = entryScopes(m);
-  expect(entries["operations.search"]).toEqual(["models.chat"]);
+  expect(entries["operations.search"]).toEqual(["models"]);
   expect(entries["schedules.daily"]).toEqual(["storage.docs"]);
 });
 
@@ -51,8 +51,12 @@ test("旧依赖、无代理的入口和无效别名均无法打包", () => {
   const services = { consumes: { search } };
   const entry = { key: "report", title: "报表" };
   const resource = { ...entry, description: "查询", fields: {}, inputs: {}, protocol: 1, tool: "report" };
-  const valid = { ...op, services: ["search"], models: "chat" as const };
-  for (const extra of [{ dependencies: { required: ["models.chat"] } }, { models: "chat" }, { services: ["search"] }]) {
+  const valid = { ...op, services: ["search"], models: true as const };
+  for (const legacy of ["chat", "stream"]) {
+    // @ts-expect-error 模型不再区分代理模式
+    expect(() => pack({ ...base, contributes: { operations: [{ ...op, models: legacy }] } }, server)).toThrow();
+  }
+  for (const extra of [{ dependencies: { required: ["models.chat"] } }, { models: true as const }, { services: ["search"] }]) {
     for (const item of [{ pages: [{ ...entry, ...extra }] }, { slots: [{ ...entry, at: "header.actions" as const, ...extra }] },
       { resources: [{ ...resource, ...extra }] }]) {
       expect(() => pack({ ...base, services, contributes: { operations: [valid], ...item } }, server, "resources" in item ? undefined : web)).toThrow("manifest.json");
@@ -263,7 +267,7 @@ test("拒绝不可无损表达的校验、转换、未知依赖和密钥默认�
 });
 
 test("流式操作和模型限 POST，文件授权校验到空间", () => {
-  const view = { ...ask.contributes.operations[0], models: "chat" as const, method: "GET" as const };
+  const view = { ...ask.contributes.operations[0], models: true as const, method: "GET" as const };
   expect(() => pack({ ...base, contributes: { operations: [view] } }, server)).toThrow("POST");
   expect(() => pack({ ...manifest, capabilities: { storage } })).toThrow("服务端操作");
   for (const method of ["GET"] as const) {
@@ -329,7 +333,7 @@ test("文件空间不重复声明，可选空间仍须存在", () => {
 });
 
 test("任务可独立申请模型和存储，拒绝缺失声明、秒级计划、重名及越界声明", () => {
-  const task = { key: "daily", title: "日报", models: "chat" as const, cron: "0 8 * * 1-5", storage: "docs" };
+  const task = { key: "daily", title: "日报", models: true as const, cron: "0 8 * * 1-5", storage: "docs" };
   const data = { ...base, capabilities: { storage }, contributes: { schedules: [task] } };
   expect(unpack(pack(data, server)).manifest.schedules).toEqual([task]);
   expect(() => pack(data)).toThrow("入口");

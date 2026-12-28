@@ -6,7 +6,7 @@ import { key, label, version, aliases, definitions, checkDefinitions } from "./d
 import { ContractError, safeField as field } from "./schema";
 
 const slotPoints = ["knowledge.detail.tabs", "header.actions", "account.menu"] as const;
-const models = z.enum(["chat", "stream"]).optional();
+const models = z.literal(true).optional();
 const storage = z.union([key, z.strictObject({ space: key, optional: z.literal(true) })]).optional();
 const permissions = z
   .array(z.string().regex(/^[a-zA-Z]+\.[a-zA-Z]+$/))

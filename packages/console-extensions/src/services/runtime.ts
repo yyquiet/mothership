@@ -379,7 +379,7 @@ export function createRuntime(deps: Dependencies) {
                     return null;
                   } }, task.services ?? []),
                 storage: storageFor(deps.objectStore, repo.files, currentRow, signal, true, manifest, task.storage),
-                models: modelAccess(deps.models, currentRow, signal, manage.retain, task.models),
+                models: modelAccess(task.models ? deps.models : undefined, currentRow, signal, manage.retain),
               };
             }).finally(async () => {
               // 根调用终态已撤销代理，不再接收新请求。等下游实际退出后才归还调度槽。

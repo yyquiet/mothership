@@ -10,7 +10,7 @@ export function entryScopes(m: Manifest): Record<string, string[]> {
   for (const kind of ["pages", "slots", "operations", "resources", "schedules"] as const) {
     for (const item of m[kind] ?? []) {
       const scope: string[] = [];
-      if ("models" in item && item.models) scope.push("models." + item.models);
+      if ("models" in item && item.models) scope.push("models");
       if ("storage" in item && item.storage) scope.push("storage." + storageSpace(item.storage));
       if ("services" in item && item.services) scope.push(...item.services.map(alias => "services." + alias));
       scopes[kind + "." + item.key] = scope;

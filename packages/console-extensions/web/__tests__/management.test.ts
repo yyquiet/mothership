@@ -92,11 +92,11 @@ test("按操作比较 GET 转写入、换空间和流式转普通操作，不把
     services: { consumes: { search: { contract: "docs.search", methods: { find: { output } } } } },
     contributes: {
       operations: [
-        { key: "report", method: after ? "POST" : "GET", models: after ? "chat" : undefined, services: ["search"], storage: "docs", output },
-        { key: "query", method: "POST", ...(!after && { stream: true as const }), models: "chat", services: after ? ["search"] : undefined, storage: after ? "logs" : "docs", output },
+        { key: "report", method: after ? "POST" : "GET", models: after ? true : undefined, services: ["search"], storage: "docs", output },
+        { key: "query", method: "POST", ...(!after && { stream: true as const }), models: true as const, services: after ? ["search"] : undefined, storage: after ? "logs" : "docs", output },
         { key: "read", method: "GET", storage: "docs", services: ["search"], output },
       ],
-      schedules: [{ key: "report", cron: "0 6 * * *", models: "chat", services: ["search"], storage: "docs", title: "日报" }],
+      schedules: [{ key: "report", cron: "0 6 * * *", models: true as const, services: ["search"], storage: "docs", title: "日报" }],
     },
   }, "export function activate(){}")).manifest;
   const old = manifest(false), next = manifest(true);
@@ -105,7 +105,7 @@ test("按操作比较 GET 转写入、换空间和流式转普通操作，不把
     { space: "logs", added: ["read", "write", "delete"], entries: ["operations.query"] },
   ]);
   expect(expandedOperations(old, next)).toEqual([
-    { entry: "operations.report", added: ["models.chat"] }, { entry: "operations.query", added: ["services.search"] },
+    { entry: "operations.report", added: ["models"] }, { entry: "operations.query", added: ["services.search"] },
   ]);
   expect(expandedOperations(next, old)).toEqual([]);
   expect(addedStoragePermissions(next, old).flatMap(row => row.entries)).toEqual(["operations.query"]);

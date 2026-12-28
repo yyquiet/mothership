@@ -73,8 +73,8 @@ export interface Invocation {
   /** 仅声明 models 的 POST 操作和定时任务可用，生命周期与本次操作一致。 */
   models?: {
     chat(input: ChatInput): Promise<{ content: string }>;
-    /** 仅当前入口声明 models: "stream" 时提供。停止交付后，上游已接受的请求仍可能计费。 */
-    stream?(input: ChatInput): AsyncIterable<{ content: string }>;
+    /** 停止交付后，上游已接受的请求仍可能计费。 */
+    stream(input: ChatInput): AsyncIterable<{ content: string }>;
   };
   /** 同一次调用共用当前作用域的配置与密钥快照，保存的新修订对后续调用可见。 */
   config: {

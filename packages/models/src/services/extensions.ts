@@ -86,7 +86,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       signal.throwIfAborted();
     });
     const release = () => client.deleteKey(key).catch(() => console.warn("扩展临时模型凭据清理失败，将自动过期"));
-    const body = { model: route, messages: input.messages, stream, max_tokens: 2048, user: userId, metadata };
+    const body = { model: route, messages: input.messages, stream, user: userId, metadata };
     return { body, key, check, release };
   }
 
@@ -100,7 +100,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
         throw new GatewayError(502, "MODEL_RESPONSE_INVALID");
       }) as { choices?: { message?: { content?: unknown } }[] };
       const content = result?.choices?.[0]?.message?.content;
-      if (typeof content !== "string" || content.length > 8192) throw new GatewayError(502, "MODEL_RESPONSE_INVALID");
+      if (typeof content !== "string") throw new GatewayError(502, "MODEL_RESPONSE_INVALID");
       await check();
       return { content };
     } finally {
@@ -147,7 +147,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
         const stream = settlementResponse(response, delivery, () => settled!.resolve());
         const events = stream.body!.pipeThrough(new TextDecoderStream()).pipeThrough(
           new EventSourceParserStream({ onError: "terminate", maxBufferSize: 4_194_304 }));
-        let length = 0;
+        let first = true;
         for await (const { data, event } of events) {
           delivery.throwIfAborted();
           if (event === "error") throw new GatewayError(502, "MODEL_STREAM_FAILED");
@@ -162,10 +162,10 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
           if (frame?.error || !Array.isArray(frame?.choices)) throw new GatewayError(502, "MODEL_STREAM_FAILED");
           const content = frame.choices[0]?.delta?.content;
           if (content == null || content === "") continue;
-          if (typeof content !== "string" || length + content.length > 8192) throw new GatewayError(502, "MODEL_STREAM_INVALID");
-          if (!length) await check();
+          if (typeof content !== "string") throw new GatewayError(502, "MODEL_STREAM_INVALID");
+          if (first) await check();
           delivery.throwIfAborted();
-          length += content.length;
+          first = false;
           yield { content };
         }
         throw new GatewayError(502, "MODEL_STREAM_INCOMPLETE");

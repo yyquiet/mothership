@@ -26,7 +26,7 @@ async function recordChange(db: DB, id: string, actorId: string, action: string,
   const [row] = await db.select({ digest: artifact.digest, manifest: artifact.manifest }).from(installation)
     .leftJoin(artifact, eq(artifact.digest, digest)).where(eq(installation.id, id));
   const graph = row.manifest && isSupportedManifest(row.manifest) ? entryScopes(row.manifest) : {};
-  const entries = Object.keys(graph).filter(key => graph[key].some(d => d.startsWith("models.")));
+  const entries = Object.keys(graph).filter(key => graph[key].includes("models"));
   await db.insert(extensionEvent).values({ installationId: id, digest: row.digest, actorId, action, details: { ...details, entries } });
 }
 

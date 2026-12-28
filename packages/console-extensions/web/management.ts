@@ -97,7 +97,6 @@ export function expandedOperations(previous: Manifest | undefined, next: Manifes
     const old = before[entry] ?? [];
     const added = scope.filter(key => {
       if (key.startsWith("storage.")) return false; // 由 addedStoragePermissions 按动作比较。
-      if (key === "models.chat" && old.includes("models.stream")) return false;
       if (!old.includes(key)) return true;
       if (!key.startsWith("services.")) return false;
       const alias = key.slice(9);

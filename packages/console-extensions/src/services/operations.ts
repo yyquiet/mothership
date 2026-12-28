@@ -63,13 +63,13 @@ export async function settings(repo: ReturnType<typeof installations>, secret: s
 // 只传递白名单字段，复制校验后的消息，防止处理器在异步等待期间改写请求。
 const chatInput = z.strictObject({
   modelId: z.uuid(),
-  messages: z.array(z.strictObject({ role: z.enum(["system", "user", "assistant"]), content: z.string().min(1).max(8192) })).min(1).max(32),
+  messages: z.array(z.strictObject({ role: z.enum(["system", "user", "assistant"]), content: z.string().min(1) })).min(1),
 });
 
 /** 用户调用与调度任务复用同一输入校验、预算归属、代次和撤销信号；模型生命周期单独计入重启等待。 */
 export function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal,
-  retain: (work: Promise<unknown>) => void, mode: Manifest["operations"][number]["models"]): Invocation["models"] {
-  if (!chat || !mode) return;
+  retain: (work: Promise<unknown>) => void): Invocation["models"] {
+  if (!chat) return;
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
     const parsed = chatInput.safeParse(input);
@@ -83,11 +83,11 @@ export function modelAccess(chat: Dependencies["models"], row: Row, signal: Abor
       try { return await chat.chat(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
     },
-    stream: mode === "stream" ? async function* (input) {
+    stream: async function* (input) {
       const checked = parseChat(input);
       try { yield* chat.stream(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
-    } : undefined,
+    },
   };
 }
 
@@ -173,7 +173,7 @@ export async function invoke(
     rpc: trackStream || !op.services ? undefined : services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, delivery,
       refresh: serviceActor }, op.services),
     storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage, op.transfers ? issue : undefined),
-    models: modelAccess(chat, row, active, retain, op.models),
+    models: modelAccess(chat, row, active, retain),
     secrets: { get: async name => (await config()).get(name) },
     config: {
       read: async () => (await config()).read(),
