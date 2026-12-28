@@ -6,7 +6,7 @@ export type Access = Pick<Invocation, "storage" | "models"> & {
   resourceStorage?: ResourceStorage;
   secrets?: Invocation["secrets"];
   config?: Invocation["config"];
-  rpc?: { methods: Record<string, string[]>; call(alias: string, method: string, input: unknown, timeout?: number): Promise<Record<string, unknown>> };
+  rpc?: { methods: Record<string, string[]>; call(alias: string, method: string, input: unknown, timeout?: unknown): Promise<Record<string, unknown>> };
   authorize(): Promise<void>;
   denied?(code: string): Promise<void>;
 };
@@ -82,8 +82,7 @@ export class Capabilities {
     this.signal.throwIfAborted();
     // 不用反射分派，拒绝夹带身份、模型路由、空间名或任意属性访问。
     const [first, second] = args;
-    if (method === "service" && this.access.rpc && args.length === 4 && typeof first === "string" && typeof second === "string" &&
-        (args[3] === undefined || (typeof args[3] === "number" && Number.isSafeInteger(args[3]) && args[3] > 0 && args[3] <= 3600000)))
+    if (method === "service" && this.access.rpc && args.length === 4 && typeof first === "string" && typeof second === "string")
       return this.access.rpc.call(first, second, args[2], args[3]);
     if (args.length === 0 && method === "config" && config) return config.read();
     if (args.length === 2) {

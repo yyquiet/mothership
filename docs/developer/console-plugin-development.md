@@ -76,7 +76,7 @@ POST 操作和任务可以声明 `models: true`。权限和预算在实际调用
 
 参照 [greeting](../../examples/console-extensions/greeting/extension.ts) 和 [greeting-client](../../examples/console-extensions/greeting-client/extension.ts)。提供方用 `services.provides` 在自身键的命名空间下声明唯一契约，消费方通过 `services.consumes` 复用所需的方法签名。服务不填写版本或替代声明。安装后重启，宿主自动解析匹配的服务。用户服务从 `actor.userId` 获取当前用户。
 
-普通操作先检查代理是否存在，再按 `services.别名.方法(input, { timeoutMs })` 调用。流式操作不提供服务代理。提供方用 `background` 明确允许后台调用的方法，后台只获得消费方声明范围内的交集，使用安装身份。不得依赖用户或组织权限。宿主会拒绝递归、错误输入输出和失效代次，取消和故障处理由调用方负责。
+普通操作先检查代理是否存在，再按 `services.别名.方法(input, { timeoutMs })` 调用。可省略 `timeoutMs`，填写时必须为 1 至 3,600,000 的整数（毫秒）。参数无效时返回 422 `EXTENSION_CONTRACT_INVALID`，不会调用提供方。流式操作不提供服务代理。提供方用 `background` 明确允许后台调用的方法，后台只获得消费方声明范围内的交集，使用安装身份。不得依赖用户或组织权限。宿主会拒绝递归、错误输入输出和失效代次，取消和故障处理由调用方负责。
 
 ## 定时任务
 
