@@ -92,7 +92,7 @@ class Execution {
           read: path => request("read", path), readBytes: path => request("readBytes", path),
           stat: path => request("stat", path), createDownloadTicket: path => request("download", path),
         } : undefined;
-        const value = await api.resources![call.key]({ definition: call.definition, input: call.input, signal,
+        const value = await api.resources![call.key]({ protocol: call.protocol, definition: call.definition, input: call.input, signal,
           ...(storage && { storage }) });
         send({ type: "result", id, value });
       } else if (call.kind === "schedule") {

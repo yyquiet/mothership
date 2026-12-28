@@ -1,6 +1,7 @@
 import type { ExtensionStorage, FileTicket } from "@mothership/console-sdk/server";
 import type { Manifest } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
+import type { GenerationScope } from "./lifecycle/scope";
 import { loadError } from "../errors";
 import type { fileIndex } from "../repositories/files";
 import type { Row } from "../repositories/installations";
@@ -31,8 +32,8 @@ function objectKey(id: string, ref: string | null | undefined) {
 }
 
 async function publish(store: ObjectStore, files: Files, row: Installation, signal: AbortSignal, path: string,
-  objectId: string | null, expectedVersion?: string | null) {
-  const previous = await files.replace(row, path, objectId, signal, expectedVersion);
+  objectId: string | null) {
+  const previous = await files.replace(row, path, objectId, signal);
   // 只在提交得到确认后回收旧对象。提交回执丢失时不能误删可能刚生效的新内容。
   const old = objectKey(row.id, previous);
   if (old) await store.delete(old, signal).catch(() => console.warn("扩展旧文件待回收", row.id));
@@ -41,12 +42,73 @@ async function publish(store: ObjectStore, files: Files, row: Installation, sign
 export const invalidTicket = () => new ExtensionError(403, "文件凭证不可用", "EXTENSION_FILE_TICKET_INVALID");
 const incomplete = () => new ExtensionError(422, "上传长度不匹配", "EXTENSION_FILE_LENGTH_INVALID");
 
+/** 不预读。未消费的 Response 也必须在断连或停用时主动取消底层流。 */
+function downloadBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, finish: () => void) {
+  const reader = body.getReader();
+  let controller: ReadableStreamDefaultController<Uint8Array>;
+  let stopping: Promise<void> | undefined;
+  function stop(reason?: unknown) {
+    signal.removeEventListener("abort", abort);
+    return stopping ??= reader.cancel(reason).catch(() => {}).finally(finish);
+  }
+  function abort() {
+    controller.error(signal.reason);
+    void stop(signal.reason);
+  }
+  return new ReadableStream<Uint8Array>({
+    start(output) {
+      controller = output;
+      signal.addEventListener("abort", abort, { once: true });
+    },
+    async pull() {
+      try {
+        const chunk = await reader.read();
+        if (stopping) return;
+        if (!chunk.done) return controller.enqueue(chunk.value);
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+      if (!stopping) {
+        signal.removeEventListener("abort", abort);
+        finish();
+      }
+    },
+    cancel: stop,
+  }, { highWaterMark: 0 });
+}
+
 /** 只接收宿主票据里的完整索引键。对象存储流核对实际字节数，发布前再次复核当前身份。 */
 export async function transferFile(store: ObjectStore, files: Files, row: Installation, transfer: Transfer,
-  request: Request, authorize: () => Promise<void>) {
+  request: Request, scope: GenerationScope, trackStream: (signal: AbortSignal) => void, authorize: () => Promise<void>) {
   const { size, path } = transfer;
-  const { signal } = request;
+  if (scope.signal.aborted) throw invalidTicket();
+  const signal = AbortSignal.any([request.signal, scope.signal]);
+  const completed = new AbortController();
+  const done = Promise.withResolvers<void>();
+  let retry: (() => Promise<void>) | undefined;
+  const detach = scope.own("storage", async () => {
+    await done.promise;
+    await retry?.();
+  });
+  function finish() {
+    if (!retry) detach();
+    completed.abort();
+    done.resolve();
+  }
+  // 删除使用独立超时，给代次清理留出重试时间，避免占用受控重启计数。
+  async function reclaim(name: string, uncertainId?: string) {
+    const remove = async () => {
+      if (!uncertainId || !await files.referenced(row.id, path, uncertainId)) await store.delete(name, AbortSignal.timeout(2000));
+    };
+    try { await remove(); } catch {
+      retry = remove;
+      console.warn("扩展文件待回收", row.id);
+    }
+  }
+  let streaming = false;
   try {
+    signal.throwIfAborted();
     if (transfer.method === "PUT") {
       const length = request.headers.get("content-length");
       if (!request.body || (length !== null && length !== String(size))) throw incomplete();
@@ -58,36 +120,46 @@ export async function transferFile(store: ObjectStore, files: Files, row: Instal
         await authorize();
         signal.throwIfAborted();
         publishing = true;
-        await publish(store, files, row, signal, path, objectId, transfer.expectedVersion);
+        const previous = await files.replace(row, path, objectId, signal, transfer.expectedVersion);
+        if (previous) await reclaim(blob(row.id, previous));
       } catch (error) {
-        // 版本冲突和停用在写索引前拒绝；其他提交异常可能只是回执丢失，不能误删已生效对象。
-        if (!publishing || (error instanceof ExtensionError &&
-          (error.code === "EXTENSION_FILE_VERSION_CONFLICT" || error.code === "EXTENSION_DISABLED")))
-          await store.delete(name).catch(() => console.warn("扩展上传对象待回收", row.id));
+        const rejected = error instanceof ExtensionError &&
+          (error.code === "EXTENSION_FILE_VERSION_CONFLICT" || error.code === "EXTENSION_DISABLED");
+        await reclaim(name, publishing && !rejected ? objectId : undefined);
         throw error;
       }
       return { size };
     }
+    trackStream(completed.signal);
     // 不走 readCurrent 的覆盖重试，旧凭证绝不能跟随同名文件的指针。
     if (objectKey(row.id, await files.lookup(row.id, path)) !== transfer.object) throw invalidTicket();
-    const { body, metadata } = await store.read(transfer.object, signal);
+    const { body, metadata, released } = await store.read(transfer.object, signal);
     try {
       if (metadata.size !== size) throw invalidTicket();
       await authorize();
+      if (objectKey(row.id, await files.lookup(row.id, path)) !== transfer.object) throw invalidTicket();
       signal.throwIfAborted();
-      return new Response(body, { headers: {
+      // S3 适配器直接报告底层传输释放。其他存储通过消费端的结束或取消收尾。
+      const response = new Response(released ? body : downloadBody(body, signal, finish), { headers: {
         "Content-Type": "application/octet-stream", "Content-Length": String(size), "Content-Disposition": "attachment",
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Accept-Ranges": "none",
       } });
+      if (released) void released.then(finish, finish);
+      streaming = true;
+      return response;
     } catch (error) {
       await body.cancel().catch(() => {});
+      await released;
       throw error;
     }
   } catch (error) {
+    if (scope.signal.aborted) throw invalidTicket();
     if (!(error instanceof ObjectStoreError)) throw error;
     if (error.code === "missing") throw invalidTicket();
     if (error.code === "invalid" && transfer.method === "PUT") throw incomplete();
     throw new ExtensionError(503, "文件传输失败", "EXTENSION_FILE_TRANSFER_FAILED");
+  } finally {
+    if (!streaming) finish();
   }
 }
 

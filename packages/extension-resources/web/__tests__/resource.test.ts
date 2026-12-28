@@ -27,11 +27,11 @@ test("the draft compares with the selected release even when withdrawn, includin
   const entry: Entry = {
     id: "id", name: release.name, key: "monthly", enabled: true, kind: "extensionResource", organizationIds: [], revision: 5,
     currentVersionId: release.id, updatedAt: "2026-02-01", versions: [release, { ...release, id: "v1", number: 1, withdrawnAt: null }],
-    draft: { revision: 4, name: "季报", definition: { ...type, fields: { body: "正文" }, values: { body: "新" } } },
+    draft: { revision: 4, name: "季报", definition: { ...type, inputs: { day: "日期" }, fields: { body: "正文" }, values: { body: "新" } } },
   };
   expect(current(entry)).toBe(release);
   const changes = contentRows(entry).filter(row => row.published !== row.draft);
   expect(changes.map(row => [row.label, row.published, row.draft])).toEqual([
-    ["名称", "月报", "季报"], ["内容", "旧", undefined], ["正文", undefined, "新"],
+    ["名称", "月报", "季报"], ["调用参数", "", "day"], ["内容", "旧", undefined], ["正文", undefined, "新"],
   ]);
 });

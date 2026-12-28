@@ -84,6 +84,8 @@ export type Installation = {
   configRevision: number;
   desired: string | null;
   running: string | null;
+  /** 停用后默认启用的包摘要，优先采用本次安装最后成功启动的版本。 */
+  resumeDigest?: string;
   generation?: string | null;
   canConfigure?: boolean;
   schedules?: Record<string, boolean>;

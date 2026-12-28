@@ -1,4 +1,6 @@
 {
+  "inputKeys": "调用参数",
+  "removedFields": "保存草稿后将移除以下旧字段：{{fields}}。已发布版本保持不变。",
   "incompatibleProtocol": "协议不兼容",
   "draftUnpublished": "草稿尚未发布",
   "draftMatchesTheCurrentRelease": "草稿与当前发布版内容相同。",

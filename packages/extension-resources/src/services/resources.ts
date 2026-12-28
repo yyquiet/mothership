@@ -36,8 +36,8 @@ export function createResourceService(deps: ExtensionResourceDependencies) {
   async function execute(check: () => ReturnType<typeof authorize>, input: unknown, signal: AbortSignal, requestId: string, tool?: string,
     workspace?: { binding: string; versionId: string }) {
     const { row, type, actorId } = await check();
-    const { inputs, values } = row.version.definition;
-    if (tool !== undefined && tool !== type.tool) throw new PublicationError(422, "工具名称无效", "EXTENSION_RESOURCE_TOOL_INVALID");
+    const { inputs, values, protocol, tool: publishedTool } = row.version.definition;
+    if (tool !== undefined && tool !== publishedTool) throw new PublicationError(422, "工具名称无效", "EXTENSION_RESOURCE_TOOL_INVALID");
     const args = formValues(input, inputs, 2048);
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     async function recheck() {
@@ -48,7 +48,7 @@ export function createResourceService(deps: ExtensionResourceDependencies) {
     }
     async function dispatch() {
       deadline.throwIfAborted();
-      const text = await type.run({ definition: { ...values }, input: args, signal: deadline, actorId, requestId, authorize: recheck, workspace });
+      const text = await type.run({ protocol, definition: { ...values }, input: args, signal: deadline, actorId, requestId, authorize: recheck, workspace });
       if (typeof text !== "string" || text.length > 65_536) throw new Error();
       await recheck();
       return { text };

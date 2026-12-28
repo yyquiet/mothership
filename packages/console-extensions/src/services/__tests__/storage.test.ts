@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { createS3ObjectStore } from "@mothership/oss";
-import { storageFor } from "../storage";
+import { Readable } from "node:stream";
+import { storageFor, transferFile } from "../storage";
+import { GenerationScope } from "../lifecycle/scope";
 import { fileTickets } from "../file-tickets";
 
 // 通过真实 S3 适配器的传输边界验证大小、取消和错误分类，不写入运行环境。
-function storageFixture(failHead = false) {
+function storageFixture(failHead = false, source?: Readable | ReadableStream<Uint8Array>) {
   const objects = new Map<string, Uint8Array>();
   const controller = new AbortController();
   const store = createS3ObjectStore({ endpoint: new URL("http://localhost:1"), region: "test", bucket: "test",
@@ -23,7 +25,7 @@ function storageFixture(failHead = false) {
       if (failHead && command.constructor.name === "HeadObjectCommand") throw new Error("unavailable");
       const bytes = objects.get(input.Key);
       if (!bytes) throw { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } };
-      const Body = new ReadableStream({ start(output) { output.enqueue(bytes); output.close(); } });
+      const Body = source ?? new ReadableStream({ start(output) { output.enqueue(bytes); output.close(); } });
       return { ...success, ContentLength: bytes.length, Body };
     },
   });
@@ -32,6 +34,7 @@ function storageFixture(failHead = false) {
   const versions = new Map<string, number>();
   const files: Parameters<typeof storageFor>[1] = {
     async lookup(_, path) { return index.get(path); },
+    async referenced(_, path, objectId) { return index.get(path) === objectId; },
     async version(_, path) { return versions.get(path)?.toString() ?? null; },
     async replace(_, path, objectId) {
       const previous = index.get(path);
@@ -48,8 +51,49 @@ function storageFixture(failHead = false) {
     storageFor(store, files, row, controller.signal, true, {
       capabilities: { storage: { [space]: { permissions } } },
     }, { space })!;
-  return { controller, open, id, index, objects, storage: open("default", ["read", "write", "delete"]) };
+  return { controller, open, store, row, files, id, index, objects, storage: open("default", ["read", "write", "delete"]) };
 }
+
+test.each(["web", "node"])("%s 下载取消在底层完成前不释放重启计数，超时重试不重复取消", async kind => {
+  const wait = Promise.withResolvers<void>();
+  let cancels = 0;
+  const source = kind === "web" ? new ReadableStream<Uint8Array>({ cancel() { cancels++; return wait.promise; } }) :
+    new Readable({ read() {}, destroy(error, callback) { cancels++; void wait.promise.then(() => callback(error)); } });
+  const { store, row, files, index, objects } = storageFixture(false, source);
+  const scope = new GenerationScope();
+  index.set("data", "original");
+  const object = "console-extension-blobs/" + row.id + "/original";
+  objects.set(object, Uint8Array.of(1));
+  const get = (owner: GenerationScope, track: (s: AbortSignal) => void) =>
+    transferFile(store, files, row, { method: "GET", object, size: 1, path: "data" },
+      new Request("https://test.invalid/"), owner, track, async () => {});
+  let active = false;
+  const response = await get(scope, signal => {
+    active = true;
+    signal.addEventListener("abort", () => { active = false; });
+  });
+  expect(response).toBeInstanceOf(Response);
+  try {
+    expect(await scope.retire(20)).toBe("storage");
+    expect(await scope.retire(20)).toBe("storage");
+    const other = storageFixture();
+    other.index.set("data", "original");
+    const second = "console-extension-blobs/" + other.id + "/original";
+    other.objects.set(second, Uint8Array.of(2));
+    const isolated = new GenerationScope();
+    const download = await transferFile(other.store, other.files, other.row, { method: "GET", path: "data", size: 1, object: second },
+      new Request("https://test.invalid/"), isolated, () => {}, async () => {});
+    if (!(download instanceof Response)) throw Error("missing download");
+    expect(await download.bytes()).toEqual(Uint8Array.of(2));
+    expect(await isolated.retire()).toBeUndefined();
+    expect(active).toBe(true);
+    expect(cancels).toBe(1);
+    await expect(get(scope, () => {})).rejects.toMatchObject({ status: 403 });
+  } finally { wait.resolve(); }
+  expect(await scope.retire()).toBeUndefined();
+  expect(active).toBe(false);
+  expect(cancels).toBe(1);
+});
 
 test("对象存储故障不能伪装成文件缺失", async () => {
   const { storage } = storageFixture(true);

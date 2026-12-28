@@ -9,7 +9,7 @@ import { serviceOffers, type ServiceNode } from "../services/service-plan";
 import { declaresModels, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
 import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
-import { changesStorage, validateRetainedResources, validateSelection } from "../services/selection";
+import { changesStorage, validateSelection } from "../services/selection";
 import { ExtensionError, type Dependencies } from "../types";
 
 /** A generation belongs to one successful activation, including restarts of identical code. */
@@ -132,10 +132,12 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     const manifests = selected.map(item => item.manifest).filter(isSupportedManifest);
     validateSelection(candidate, history, manifests);
     serviceOffers([...builtins, ...[...manifests, candidate.manifest].map(m => ({ id: m.key, services: m.services }))]);
-    if (row && (row.uninstalled || history.some(h => h.manifest.resources?.some(r => changesStorage(candidate.manifest, r))))) {
-      if (!deps) throw new ExtensionError(503, "无法检查保留数据", "EXTENSION_RETAINED_DATA_UNAVAILABLE");
-      const protocols = deps.protocols ? await deps.protocols(row.id, tx) : history.flatMap((item) => item.manifest.resources ?? []);
-      validateRetainedResources(candidate.manifest, protocols, row.uninstalled);
+    // 历史包只用于跳过范围未变的检查，真正约束换包的是已存草稿与发布版本。
+    if (row && history.some(h => h.manifest.resources?.some(r => changesStorage(candidate.manifest, r)))) {
+      if (!deps?.protocols) throw new ExtensionError(503, "无法检查保留数据", "EXTENSION_RETAINED_DATA_UNAVAILABLE");
+      const retained = await deps.protocols(row.id, tx);
+      if (retained.some(resource => changesStorage(candidate.manifest, resource)))
+        throw new ExtensionError(409, "Retained resource file scope changed.", "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE");
     }
   }
 
@@ -221,6 +223,16 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         db.select().from(artifact).orderBy(artifact.key, artifact.version, artifact.digest),
         directoryRepository(db).boundResources(),
       ]);
+      const disabled = rows.filter(r => !r.uninstalled && !r.running && !r.desired).map(r => r.id);
+      // 重装是新起点。未启动过才用已确认的选择，避免把升级意图误当成上次运行版本。
+      const resume = disabled.length ? await db.selectDistinctOn([extensionEvent.installationId], {
+        id: extensionEvent.installationId, digest: extensionEvent.digest,
+      }).from(extensionEvent).where(and(
+        inArray(extensionEvent.installationId, disabled),
+        inArray(extensionEvent.action, ["activate", "reinstall", "select"]),
+        isNotNull(extensionEvent.digest),
+      )).orderBy(extensionEvent.installationId, sql`${extensionEvent.action} = 'select'`, desc(extensionEvent.at)) : [];
+      const byId = new Map(resume.map(event => [event.id, event.digest]));
       return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, runtimeCleanup, desired, running, generation, failure }) => ({
         generation,
         id,
@@ -232,6 +244,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         runtimeCleanup: runtimeCleanup ?? undefined,
         desired,
         running,
+        resumeDigest: byId.get(id) ?? undefined,
         failure: publicLoadFailure(failure),
         bindings: policies.filter((p) => p.policy?.sourceId === id).length,
         history: history.filter(a => a.key === key).map(({ manifest, version, digest, available }) =>

@@ -21,20 +21,7 @@ export function validateSelection(candidate: Candidate, history: Candidate[], se
 }
 
 /** 不改变文件范围时无需为普通换包加载所有保留定义。 */
-export function changesStorage(manifest: Manifest, prior: Pick<ResourceProtocol, "key" | "storage">) {
+export function changesStorage(manifest: Manifest, prior: ResourceProtocol) {
   const next = manifest.resources.find(resource => resource.key === prior.key);
   return !!next && !isDeepStrictEqual(next.storage, prior.storage);
-}
-
-/** 升级和回退不能更改同键的文件授权范围；重装还需完整支持保留的资源协议。 */
-export function validateRetainedResources(manifest: Manifest, retained: readonly ResourceProtocol[], reinstall: boolean) {
-  for (const prior of retained) {
-    const next = manifest.resources.find(resource => resource.key === prior.key);
-    if (!reinstall && !next) continue;
-    if (next && isDeepStrictEqual(next.storage, prior.storage)) {
-      if (!reinstall || (next.protocol === prior.protocol && next.tool === prior.tool &&
-        isDeepStrictEqual(next.fields, prior.fields) && isDeepStrictEqual(next.inputs, prior.inputs))) continue;
-    }
-    throw new ExtensionError(409, "Incompatible retained resource protocol.", "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE");
-  }
 }

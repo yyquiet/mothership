@@ -1,4 +1,6 @@
 {
+  "inputKeys": "Input keys",
+  "removedFields": "Saving this draft removes these fields: {{fields}}. Published versions stay unchanged.",
   "incompatibleProtocol": "Incompatible protocol",
   "draftUnpublished": "Draft unpublished",
   "draftMatchesTheCurrentRelease": "Draft matches the current release.",

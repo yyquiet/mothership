@@ -5,7 +5,7 @@ export type Call =
   | { kind: "service"; key: string; method: string; actor: ServiceActor; input: Record<string, unknown>; requestId: string }
   | { kind: "operation"; key: string; requestId: string; actor: Invocation["actor"]; input: Invocation["input"]; stream: boolean }
   | { kind: "schedule"; key: string; task: Pick<ScheduleInvocation, "runId" | "scheduledAt" | "trigger"> }
-  | { kind: "resource"; key: string; definition: Record<string, string>; input: Record<string, string> };
+  | { kind: "resource"; key: string; protocol: number; definition: Record<string, string>; input: Record<string, string> };
 
 export type Boot = {
   installationId: string; source: string;

@@ -13,6 +13,14 @@ export function fileIndex(db: PostgresJsDatabase) {
       const [file] = await db.select({ objectId: extensionFile.objectId }).from(extensionFile).where(target(id, path));
       return file?.objectId;
     },
+    // COMMIT 回执丢失时先等发布事务释放安装行锁，再用新的语句快照核实唯一对象指针。
+    async referenced(id: string, path: string, objectId: string) {
+      return db.transaction(async tx => {
+        await tx.select({ id: installation.id }).from(installation).where(eq(installation.id, id)).for("update");
+        const [file] = await tx.select({ objectId: extensionFile.objectId }).from(extensionFile).where(target(id, path));
+        return file?.objectId === objectId;
+      });
+    },
     async version(id: string, path: string): Promise<string | null> {
       const [file] = await db.select({ version }).from(extensionFile).where(target(id, path));
       return file?.version ?? null;

@@ -94,6 +94,8 @@ export interface ScheduleInvocation<T extends Extension = Extension> extends Pic
   config: Invocation["config"];
 }
 type ResourceHandler = (request: {
+  /** 发布资源时声明的协议号，由扩展决定是否支持。 */
+  readonly protocol: number;
   definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal;
   /** 工作台表单调用没有 MCP 运行身份，因此不提供文件代理。 */
   storage?: ResourceStorage;

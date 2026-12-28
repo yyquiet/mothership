@@ -244,6 +244,31 @@ test('rejects a fulfilled GET with a failure status and closes its response body
   }
 });
 
+test.each(['web', 'node'])('invalid GET waits for %s transport cleanup before returning the failure', async kind => {
+  for (const httpStatusCode of [200, 503]) {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const Body = kind === 'web'
+      ? new ReadableStream({ cancel() { started.resolve(); return release.promise; } })
+      : new Readable({ read() {}, destroy(error, callback) {
+        started.resolve();
+        void release.promise.then(() => callback(error));
+      } });
+    // A successful status without ContentLength also fails before a readable body is handed off.
+    const store = createS3ObjectStore(config, {
+      async send() { return { Body, $metadata: { httpStatusCode } }; },
+    });
+    let settled = false;
+    const result = store.read(key).catch(error => error).finally(() => { settled = true; });
+    await started.promise;
+    try {
+      await Bun.sleep(0);
+      expect(settled).toBe(false);
+    } finally { release.resolve(); }
+    expect(await result).toMatchObject({ code: 'unavailable' });
+  }
+});
+
 test('fails an aborted read and cancels and unlocks its upstream reader', async () => {
   const abort = new AbortController();
   let canceled = false;

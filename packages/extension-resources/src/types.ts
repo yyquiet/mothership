@@ -34,6 +34,8 @@ export type ResourceRegistration = ResourceDeclaration & ResourceNavigation & {
   /** 只由受管 MCP 入口调用。绑定指纹由宿主生成，绝不传给 Worker。 */
   download?(ticket: string, binding: string, request: Request, authorize: () => Promise<void>): Promise<Response>;
   run(args: {
+    /** 发布资源时声明的协议号，由扩展决定是否支持。 */
+    readonly protocol: number;
     definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal;
     /** 仅宿主记录拒绝事件使用，不作为执行授权或 Worker 入参。 */
     actorId: string; requestId: string;

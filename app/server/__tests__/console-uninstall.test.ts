@@ -211,7 +211,7 @@ test.skipIf(!url)(
     const [upgraded] = await plans();
     expect(upgraded.enabled).toBe(true);
     const [resource] = await host.registry();
-    const run = async () => resource.run({ definition: {}, input: {}, signal: new AbortController().signal,
+    const run = async () => resource.run({ protocol: 1, definition: {}, input: {}, signal: new AbortController().signal,
       actorId: "admin", requestId: crypto.randomUUID(),
       async authorize() { expect((await host.registry())[0].generation).toBe(resource.generation); } });
     expect(await run()).toBe("report");
@@ -263,12 +263,13 @@ test.skipIf(!url)(
     expect(await host.registry()).toEqual([]);
     expect((await select(4, live.digest)).status).toBe(409);
     const v3 = { ...manifest, version: "3.0.0" };
+    for (const resources of [[], [{ ...manifest.contributes.resources[0], protocol: 2 }]]) {
+      expect((await upload(pack({ ...v3, contributes: { ...v3.contributes, resources } }, code, web), 4, true)).status).toBe(200);
+    }
     for (const incompatible of [
       pack(manifest, code + "\n", web),
       pack({ ...v3, config: { token: { type: "string", title: "密钥" } } }, code, web),
       pack({ ...v3, config: {} }, code, web),
-      pack({ ...v3, contributes: { ...v3.contributes, resources: [] } }, code, web),
-      pack({ ...v3, contributes: { ...v3.contributes, resources: [{ ...manifest.contributes.resources[0], protocol: 2 }] } }, code, web),
     ]) {
       expect((await upload(incompatible, 4, true)).status).toBe(409);
       expect((await upload(incompatible, 4)).status).toBe(409);
