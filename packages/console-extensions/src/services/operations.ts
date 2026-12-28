@@ -184,7 +184,7 @@ export async function invoke(
     trackStream(signal);
     try {
       const source = channel.stream(call, signal, bind);
-      return streamOperation(async () => source, value => !mismatch(contract.output, value, "output"),
+      return streamOperation(source, value => !mismatch(contract.output, value, "output"),
         signal, lifetime, async () => {
           try {
             await verifyOperation();
