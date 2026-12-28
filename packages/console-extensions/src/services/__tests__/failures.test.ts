@@ -342,7 +342,7 @@ test("派发前账号、权限、成员代次或安装变化，普通和流式�
         : change === "permission" ? { ...actor, member: { ...member, permissions: {} } }
         : change === "generation" ? { ...actor, member: { ...member, generation: "two" } } : original;
       await expect(invoke(host.repo, deps, row, manifest, contracts, worker, original, new Request(origin, { method: "POST" }),
-        key, {}, () => {}, principal, key === "watch" ? () => {} : undefined, signal)).rejects.toMatchObject({ code: change === "installation" ? "EXTENSION_DISABLED" : "PERMISSION_DENIED" });
+        manifest.operations.find(op => op.key === key), {}, () => {}, principal, key === "watch" ? () => {} : undefined, signal)).rejects.toMatchObject({ code: change === "installation" ? "EXTENSION_DISABLED" : "PERMISSION_DENIED" });
 
     }
     for (const key of ["run", "watch"]) for (const step of ["principal", "active"]) {
@@ -355,7 +355,7 @@ test("派发前账号、权限、成员代次或安装变化，普通和流式�
       }
       host.repo.active = async () => { await pause("active"); return true; };
       const request = new Request(origin, { method: "POST", signal: controller.signal });
-      const result = invoke(host.repo, deps, row, manifest, contracts, worker, original, request, key, {}, () => {},
+      const result = invoke(host.repo, deps, row, manifest, contracts, worker, original, request, manifest.operations.find(op => op.key === key), {}, () => {},
         async () => { await pause("principal"); return original; }, key === "watch" ? () => {} : undefined, signal);
 
       await entered.promise;
@@ -364,7 +364,7 @@ test("派发前账号、权限、成员代次或安装变化，普通和流式�
       finally { release.resolve(); }
     }
     host.repo.active = async () => true;
-    expect(await invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin), "count", {}, () => {},
+    expect(await invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin), manifest.operations[2], {}, () => {},
       async () => actor, undefined, signal)).toEqual({ count: 0 });
   } finally {
     await worker.close();
@@ -388,7 +388,7 @@ test("第三方异常不能伪造身份响应，配置能力的宿主错误仍�
     }, "fixture@1", async () => false);
     try {
       await worker.start();
-      return await invoke(host.repo, deps, row, manifest, contracts, worker, actor, request, "read", {}, () => {},
+      return await invoke(host.repo, deps, row, manifest, contracts, worker, actor, request, manifest.operations[0], {}, () => {},
         async () => actor, undefined, new AbortController().signal);
     } finally {
       await worker.close();
@@ -417,12 +417,17 @@ test("流式操作满载在 SSE 前返回限流错误，释放重启计数和未
   const held = new AbortController();
   let writers = 0;
   const call = () => invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin, { method: "POST" }),
-    "read", {}, () => {}, async () => actor, signal => {
+    manifest.operations[0], {}, () => {}, async () => actor, signal => {
       writers++;
       signal.addEventListener("abort", () => writers--, { once: true });
     }, new AbortController().signal);
   try {
     await worker.start();
+    for (const [method, stream] of [["GET", true], ["POST", false]] as const) {
+      await expect(invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin, { method }),
+        manifest.operations[0], {}, () => {}, async () => actor, stream ? () => {} : undefined, held.signal))
+        .rejects.toMatchObject({ status: 404, code: "EXTENSION_OPERATION_NOT_FOUND" });
+    }
     for (let i = 0; i < 32; i++) worker.channel.stream({
       kind: "operation", key: "read", requestId: crypto.randomUUID(), input: {}, actor: { userId: actor.userId }, stream: true,
     }, held.signal, () => ({

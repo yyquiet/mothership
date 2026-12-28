@@ -533,7 +533,7 @@ export function createRuntime(deps: Dependencies) {
         const member = op && organizationEntry(op) ? actor.member : undefined;
         const issue = op?.transfers ? tickets.issuer({ kind: "operation", id, generation: item.generation, key: operation,
           userId: actor.userId, member: member && { id: member.id, organizationId: member.organizationId, generation: member.generation } }) : undefined;
-        return await invoke(repo, deps, row, item.manifest, item.contracts, item.worker, actor, request, operation, input,
+        return await invoke(repo, deps, row, item.manifest, item.contracts, item.worker, actor, request, op, input,
           manage.retain, principal, streaming ? manage.trackStream : undefined, item.scope.signal, router?.scope(id), denied, issue);
       } catch (error) {
         if (error instanceof ExtensionError && error.code !== "EXTENSION_CALL_CANCELLED" &&
