@@ -1340,6 +1340,12 @@ test.skipIf(!url)("重新启用恢复最后成功运行的包，忽略未生效�
   expect((await f.upload(second, (await state()).revision)).status).toBe(200);
   await select(null);
   expect((await state()).resumeDigest).toBe(latest);
+  // 同一轮重装后还未启动，重新确认其他版本应与首次安装时一样采用最后一次选择。
+  expect((await f.upload(bundle("3.0.0"), (await state()).revision)).status).toBe(200);
+  const confirmed = (await state()).desired;
+  expect(confirmed).toBeTruthy();
+  await select(null);
+  expect((await restart()).resumeDigest).toBe(confirmed);
 });
 
 test.skipIf(!url)("混合协议按发布快照调用，回选和重装不要求支持历史业务协议", async () => {

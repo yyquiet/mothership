@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, max, ne, or, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
 import { entryScopes, isSupportedManifest, type Manifest } from "@mothership/console-sdk";
@@ -224,14 +224,19 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         directoryRepository(db).boundResources(),
       ]);
       const disabled = rows.filter(r => !r.uninstalled && !r.running && !r.desired).map(r => r.id);
-      // 重装是新起点。未启动过才用已确认的选择，避免把升级意图误当成上次运行版本。
-      const resume = disabled.length ? await db.selectDistinctOn([extensionEvent.installationId], {
-        id: extensionEvent.installationId, digest: extensionEvent.digest,
-      }).from(extensionEvent).where(and(
-        inArray(extensionEvent.installationId, disabled),
-        inArray(extensionEvent.action, ["activate", "reinstall", "select"]),
-        isNotNull(extensionEvent.digest),
-      )).orderBy(extensionEvent.installationId, sql`${extensionEvent.action} = 'select'`, desc(extensionEvent.at)) : [];
+      // 只比较本轮安装的记录。优先恢复最后一次成功启动的包，尚未启动才用最近确认的包。
+      const e = extensionEvent;
+      const reinstall = db.select({ id: e.installationId, at: max(e.at).as("reinstalled_at") }).from(e)
+        .where(and(inArray(e.installationId, disabled), eq(e.action, "reinstall")))
+        .groupBy(e.installationId).as("reinstall");
+      const resume = disabled.length ? await db.selectDistinctOn([e.installationId], {
+        id: e.installationId, digest: e.digest,
+      }).from(e).leftJoin(reinstall, eq(reinstall.id, e.installationId)).where(and(
+        inArray(e.installationId, disabled),
+        inArray(e.action, ["activate", "reinstall", "select"]),
+        isNotNull(e.digest),
+        or(isNull(reinstall.at), gte(e.at, reinstall.at)),
+      )).orderBy(e.installationId, sql`${e.action} <> 'activate'`, desc(e.at)) : [];
       const byId = new Map(resume.map(event => [event.id, event.digest]));
       return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, runtimeCleanup, desired, running, generation, failure }) => ({
         generation,
