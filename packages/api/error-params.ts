@@ -103,7 +103,17 @@ export function projectErrorParams(code: string, input: unknown): FailureParams 
     const { reason, contract, declared, services, current, method } = source;
     if (typeof reason !== "string" || !parameterReasons[code]!.includes(reason) ||
       !Object.hasOwn(source, "contract") || typeof contract !== "string" || contract.length > serviceParams.contract.maxLength || !serviceParams.contract.pattern.test(contract) ||
-      !Object.hasOwn(source, "declared") || typeof declared !== "string" || declared.length > serviceParams.declared.maxLength) return;
+      (declared !== undefined && (!Object.hasOwn(source, "declared") || typeof declared !== "string" || declared.length > serviceParams.declared.maxLength))) return;
+    // 当前服务没有版本协商。保留带版本参数的历史事件投影。
+    if (declared === undefined) {
+      if (reason === "MISSING") return { reason, contract };
+      if (!Object.hasOwn(source, "services") || typeof services !== "string" || services.length > serviceParams.services.maxLength ||
+        !serviceList.test(services)) return;
+      if (reason === "PROVIDER") return { reason, contract, services };
+      if (["INPUT", "OUTPUT", "METHOD"].includes(reason) && Object.hasOwn(source, "method") &&
+        typeof method === "string" && serviceParams.method.pattern.test(method)) return { reason, contract, services, method };
+      return;
+    }
     // 只规范公开诊断，不改动已签名的清单和实际参与版本匹配的范围。
     const range = declared.trim().replace(/\s+/g, " ");
     if (!serviceParams.declared.pattern.test(range)) return;

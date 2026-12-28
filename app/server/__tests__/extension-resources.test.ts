@@ -149,6 +149,11 @@ test.skipIf(!url)("extension resources pin the exact template per Agent and gate
   expect(await (await f.rpc(v2.id, undefined, { title: "月报" })).json()).toMatchObject({ result: { content: [{ text: "private-v2 · 月报" }] } });
   expect(await (await f.rpc(v1.id, agent.id, { title: "月报" })).json()).toMatchObject({ result: { content: [{ text: "private-v1 · 月报" }] } });
   expect(await (await f.rpc(v1.id, agent.id, { title: 1 })).json()).toHaveProperty("error");
+  f.registered[0] = { ...f.report, protocol: 2, tool: "new_tool", inputs: { day: "日期" },
+    run: async ({ protocol, definition, input }) => [protocol, definition.marker, input.title].join("/") };
+  expect((await (await f.rpc(v1.id, agent.id, { title: "月报" })).json()).result.content[0].text).toBe("1/private-v1/月报");
+  expect(await (await run(v2.id)).json()).toEqual({ text: "1/private-v2/月报" });
+  f.registered[0] = f.report;
   f.choices.set(id, { enabled: false, revision: 1 });
   const reduced = await f.manifest();
   expect(JSON.stringify(reduced.mcp)).not.toContain(v2.id);
@@ -219,6 +224,22 @@ test.skipIf(!url)("the final DSH plugin snapshot includes indirectly selected ex
   expect(await read()).toEqual([]);
 }, 30000);
 
+test.skipIf(!url)("无文件权限的资源不能通过编辑草稿、重新发布来继承整空间授权", async () => {
+  const f = await setup();
+  const { id } = await f.create();
+  const path = root + "/" + id;
+  const version = await f.publish(path);
+  await f.grant(path);
+  const run = () => f.view("/items/" + id + "/run?versionId=" + version.id, { input: { title: "测试" } });
+  expect((await run()).status).toBe(200);
+  f.registered[0] = { ...f.report, storage: { space: "docs", readAll: true } };
+  expect((await run()).status).toBe(404);
+  expect(await f.extensionResources.publishedVersion(version.id)).toBeNull();
+  const { revision } = await f.api(path);
+  await f.api(path + "/draft", { name: "模板", revision, definition: f.definition("private-v1") }, "PUT", 409);
+  expect((await f.api(path)).revision).toBe(revision);
+});
+
 test.skipIf(!url)("ownership, protocol changes, disabled registrations, revocations and late results fail closed", async () => {
   const f = await setup();
   const { id } = await f.create();
@@ -236,8 +257,7 @@ test.skipIf(!url)("ownership, protocol changes, disabled registrations, revocati
   await f.grant(root + "/" + second.id, false);
   expect((await f.rpc(version.id, agent.id)).status).toBe(403);
   await f.grant(root + "/" + second.id);
-  for (const replacement of [{ ...f.report, installationId: crypto.randomUUID() }, { ...f.report, protocol: 2 },
-    { ...f.report, inputs: { replaced: "替换" } }]) {
+  for (const replacement of [{ ...f.report, installationId: crypto.randomUUID() }, { ...f.report, storage: { space: "other", readAll: true as const } }]) {
     f.registered[0] = replacement;
     expect((await run()).status).toBe(404);
     expect((await f.rpc(version.id, agent.id)).status).toBe(403);
@@ -324,6 +344,24 @@ test.skipIf(!url)("type pages bind reads and all mutations to the authorized ins
   expect((await f.api(path)).revision).toBe(revision);
 });
 
+test.skipIf(!url)("标签调整不阻止发布，草稿和复制版本遇到结构变更要求重新编辑", async () => {
+  const f = await setup();
+  const path = root + "/" + (await f.create()).id;
+  f.registered[0] = { ...f.report, fields: { marker: "新标签" }, inputs: { title: "新标题" } };
+  const version = await f.publish(path);
+  const revision = async () => (await f.api(path)).revision;
+  const copy = path + "/versions/" + version.id + "/copy-draft";
+  await f.api(copy, { revision: await revision() });
+  f.registered[0] = { ...f.report, fields: { next: "新版" } };
+  await f.api(copy, { revision: await revision() }, "POST", 409);
+  await f.api(path + "/publish", { revision: await revision() }, "POST", 409);
+  expect((await f.api(path)).draft.definition.values).toEqual({ marker: "private-v1" });
+  await f.api(path + "/draft", { revision: await revision(), name: "新版", definition: f.definition("old") }, "PUT", 422);
+  await f.api(path + "/draft", { revision: await revision(), name: "新版",
+    definition: { ...f.definition(""), values: { next: "new" } } }, "PUT");
+  await f.publish(path);
+});
+
 test.skipIf(!url)("installation impact and exact Agent pins survive deactivation without reading template contents", async () => {
   const f = await setup();
   const { id } = await f.create();
@@ -351,7 +389,7 @@ test.skipIf(!url)("installation impact and exact Agent pins survive deactivation
   expect(await f.extensionResources.impact({ ...f.publisher, permissions: { "extensionResource.read": "all" } }, installationId))
     .toMatchObject({ resources: 1, references: null });
   const protocols = await f.extensionResources.protocols(installationId);
-  expect(protocols.map(row => row.protocol).sort()).toEqual([1, 2]);
+  expect(protocols).toEqual([{ key: "report" }]);
   expect(JSON.stringify(protocols)).not.toMatch(/private|secret/);
   expect(await f.extensionResources.protocols(crypto.randomUUID())).toEqual([]);
 });

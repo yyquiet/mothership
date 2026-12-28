@@ -8,6 +8,7 @@ import type { LocalWorkbench, WorkbenchOperation } from "@mothership/workbenches
 import { ApiError, type RequestApi } from "./api";
 import { localOperation, refreshForLocalRetry, unconfirmed, waitForLocalHandoff } from "./local-handoff";
 import { useDshUpdate } from "./dsh-update";
+import { ManagerDownload } from "./local-workbench-download";
 import { localWorkbenchCommand } from "./local-workbench-command";
 import { LocalWorkbenchSetup, osNames, WorkbenchCommandText, type SetupIntent } from "./local-workbench-setup";
 import { submitHandoff, type WorkbenchHandoff, openWorkbenchTab, WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
@@ -16,7 +17,7 @@ import { catalogKey, newWorkbenchRequestId, postWorkbench, retryable, type Catal
 
 function readableStatus(item: LocalWorkbench): WorkbenchCardStatus {
   if (item.connectionState === "pending") return item.pairing?.status === "expired"
-    ? { tone: "warning", label: translate("console.pairingCodeExpired"), detail: translate("console.refreshTheCommandOnThisCard") }
+    ? { tone: "warning", label: translate("console.pairingCodeExpired"), detail: item.canDownloadManager ? translate("console.managerPairingExpired") : translate("console.refreshTheCommandOnThisCard") }
     : { tone: "warning", label: translate("console.awaitingPairing"), detail: translate("console.waitingForTheLocalLauncher") };
   if (item.connectionState === "offline") return { label: translate("console.deviceOffline"), detail: translate("console.reconnectOnTheOriginalDevice") };
   if (item.dshState === "ready") return { tone: "success", label: translate("console.ready"), detail: translate("console.deviceConnected") };
@@ -48,7 +49,7 @@ const launcherRoots = {
 };
 
 /** Describes the maintenance steps that run on the bound device. */
-function LocalWorkbenchRunGuide({ item, upgrade }: { item: LocalWorkbench; upgrade: boolean }) {
+function LocalWorkbenchRunGuide({ item, upgrade, api }: { item: LocalWorkbench; upgrade: boolean; api: RequestApi }) {
   const t = useT();
   const shell = item.targetOS === "windows" ? "PowerShell" : t("console.terminal");
   const device = { platform: location.origin, workbench: item.id, os: item.targetOS };
@@ -62,26 +63,36 @@ function LocalWorkbenchRunGuide({ item, upgrade }: { item: LocalWorkbench; upgra
   } catch (error) {
     return <Alert type="error" title={<FailureText failure={error as Error}/>}/>;
   }
-  return <div>
-    <Typography.Title level={5}>{upgrade ? t("console.updateLauncher") : t("console.stopAndRestart")}</Typography.Title>
-    <Typography.Paragraph type="secondary">{upgrade ? t("console.updateLauncherSteps") : t("console.forANormalRestartClickYour")}</Typography.Paragraph>
-    <Collapse size="small" defaultActiveKey={upgrade ? ["commands"] : []} items={[
-      { key: "commands", label: t("console.stopAndStartCommands"), children: <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
-        <div>
-          <Typography.Text strong>{t("common.stopWorkspace")}</Typography.Text>
-          <Typography.Paragraph type="secondary">{t("console.onTheOriginalDeviceOpen")} {shell}{t("console.pasteTheStopCommandAndRun")}</Typography.Paragraph>
-          <WorkbenchCommandText command={stop} label={t("console.stopCommand")} copyLabel={t("console.copyStopCommand")}/>
-        </div>
-        <div>
-          <Typography.Text strong>{t("console.restartWithTheNewVersion")}</Typography.Text>
-          <Typography.Paragraph type="secondary">{t("console.afterTheWorkspaceStopsUseThe")} {shell} {t("console.toRunTheStartCommandWhen")}</Typography.Paragraph>
-          <WorkbenchCommandText command={resume} label={t("common.startCommand")} copyLabel={t("console.copyStartCommand")}/>
-        </div>
-      </Space> },
-      ...(autostart ? [{ key: "autostart", label: t("console.startAtSignIn"), children: <>
-        <Typography.Paragraph type="secondary">{t("console.startAtSignInHelp", { shell })}</Typography.Paragraph>
-        <WorkbenchCommandText command={autostart} label={t("console.startAtSignInCommand")}/>
-      </> }] : []),
+  const manager = item.canDownloadManager;
+  const login = autostart && <div>
+    {manager && <Typography.Text strong>{t("console.startAtSignIn")}</Typography.Text>}
+    <Typography.Paragraph type="secondary">{t("console.startAtSignInHelp", { shell })}</Typography.Paragraph>
+    <WorkbenchCommandText command={autostart} label={t("console.startAtSignInCommand")}/>
+  </div>;
+  const commands = <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+    <div>
+      <Typography.Text strong>{t("common.stopWorkspace")}</Typography.Text>
+      <Typography.Paragraph type="secondary">{t("console.onTheOriginalDeviceOpen")} {shell}{t("console.pasteTheStopCommandAndRun")}</Typography.Paragraph>
+      <WorkbenchCommandText command={stop} label={t("console.stopCommand")} copyLabel={t("console.copyStopCommand")}/>
+    </div>
+    <div>
+      <Typography.Text strong>{t("console.restartWithTheNewVersion")}</Typography.Text>
+      <Typography.Paragraph type="secondary">{t("console.afterTheWorkspaceStopsUseThe")} {shell} {t("console.toRunTheStartCommandWhen")}</Typography.Paragraph>
+      <WorkbenchCommandText command={resume} label={t("common.startCommand")} copyLabel={t("console.copyStartCommand")}/>
+    </div>
+    {manager && login}
+  </Space>;
+  return <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+    <div>
+      <Typography.Title level={5}>{upgrade ? t("console.updateLauncher") : manager ? t("console.managerTitle") : t("console.stopAndRestart")}</Typography.Title>
+      <Typography.Text type="secondary">{manager
+        ? upgrade ? t("console.managerUpgrade") : t("console.managerHelp")
+        : upgrade ? t("console.updateLauncherSteps") : t("console.forANormalRestartClickYour")}</Typography.Text>
+    </div>
+    {manager && <ManagerDownload api={api} item={item}/>}
+    <Collapse size="small" defaultActiveKey={!manager && upgrade ? ["commands"] : []} items={[
+      { key: "commands", label: manager ? t("console.managerAdvanced") : t("console.stopAndStartCommands"), children: commands },
+      ...(!manager && login ? [{ key: "autostart", label: t("console.startAtSignIn"), children: login }] : []),
       { key: "uninstall", label: t("console.uninstallLocalDsh"), children: <>
         {autostart && <Typography.Paragraph type="secondary">{t("console.disableBeforeUninstall")}</Typography.Paragraph>}
         <Typography.Paragraph type="secondary">{t("console.runTheStopCommandOnThe")}</Typography.Paragraph>
@@ -94,7 +105,7 @@ function LocalWorkbenchRunGuide({ item, upgrade }: { item: LocalWorkbench; upgra
         <Typography.Paragraph type="secondary">{t("console.toRemoveTheSharedLauncherAnd")}</Typography.Paragraph>
       </> },
     ]}/>
-  </div>;
+  </Space>;
 }
 
 /** Device actions and their in-flight requests are owned by the selected local row. */
@@ -142,6 +153,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
   const canOpen = allowed.has("open") && !update.failed;
   const canOpenLocal = canOpen && allowed.has("openLocal");
   const openDisabled = restarting || update.starting || update.restarting || update.pending;
+  const needsLauncherUpgrade = update.needsLauncherUpgrade || item.localOpenUnavailable === "launcher";
   const localHint = item.localOpenUnavailable && {
     launcher: t("console.upgradeLocalLauncher"),
     runtime: update.hasUpdate ? t("console.upgradeLocalRuntime") : t("console.contactAdminForLocalRuntime"),
@@ -272,17 +284,17 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       {update.canRecover && <Button type="primary" disabled={pending} loading={update.pending}
         onClick={() => { setOperation(undefined); setIssue(undefined); update.recover(); }}>{t("console.checkAndStart")}</Button>}
       {allowed.has("pair") && <Button disabled={pending} onClick={() => onSetup({ kind: "pair", item })}>
-        {item.pairing?.status === "expired" ? t("console.refreshCommand") : t("console.viewConnectionCommand")}</Button>}
+        {item.canDownloadManager ? t("console.continuePairing") : item.pairing?.status === "expired" ? t("console.refreshCommand") : t("console.viewConnectionCommand")}</Button>}
       {allowed.has("resume") && <Button disabled={pending} onClick={() => onSetup({ kind: "resume", item })}>{t("console.restoreOnOriginalDevice")}</Button>}
       {canRestart && <Button disabled={pending || busy} onClick={() => setConfirm("restart")}>{t("console.restartDsh")}</Button>}
       <Button type="link" disabled={pending} aria-label={t("console.manage", { name: item.name })} onClick={() => {
         setIssue(undefined);
         setCancelled(false);
-        setManaging("manage");
+        setManaging(needsLauncherUpgrade ? "upgrade" : "manage");
       }}>{t("console.manageWorkspace")}</Button>
     </>}>
       {update.feedback}
-      {item.launcherUpdateAvailable && !update.needsLauncherUpgrade && item.localOpenUnavailable !== "launcher" &&
+      {item.launcherUpdateAvailable && !needsLauncherUpgrade &&
         <Button type="link" size="small" disabled={pending} onClick={() => {
           setIssue(undefined);
           setCancelled(false);
@@ -302,13 +314,13 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       onClose={() => setManaging(false)} footer={close => <Button disabled={pending} onClick={close}>{t("console.backToWorkspace2")}</Button>}>
       <Space orientation="vertical" size="large" style={{ width: "100%" }}>
         <div>
-          <Typography.Title level={4}>{item.name}</Typography.Title>
+          <Typography.Title level={4} style={{ overflowWrap: "anywhere" }}>{item.name}</Typography.Title>
           <Typography.Text type="secondary">{osNames[item.targetOS]} · {cardStatus.label}</Typography.Text>
         </div>
         <Descriptions size="small" column={1} items={[{ key: "id", label: t("console.workspaceId"),
           children: <Typography.Text style={{ overflowWrap: "anywhere" }}>{item.id}</Typography.Text> }]}/>
         {issue && <Alert type="error" title={issue}/>}
-        {item.bindingGeneration > 0 && <LocalWorkbenchRunGuide key={item.bindingGeneration} item={item} upgrade={managing === "upgrade"}/>}
+        {item.bindingGeneration > 0 && <LocalWorkbenchRunGuide key={item.bindingGeneration} api={api} item={item} upgrade={managing === "upgrade"}/>}
         {allowed.has("rebind") && <div>
           <Typography.Title level={5}>{t("console.changeComputer")}</Typography.Title>
           <Typography.Paragraph type="secondary">{t("console.takeOverThisWorkspaceOnA")}</Typography.Paragraph>
@@ -350,8 +362,14 @@ export function LocalWorkbenchList({ api, base, catalog, intent, setIntent, reco
     await client.cancelQueries({ queryKey: catalogKey(base), exact: true });
     client.setQueryData<Catalog>(catalogKey(base), old => {
       const rows = old ?? [];
-      return rows.some(row => row.id === workbench.id)
-        ? rows.map(row => row.id === workbench.id ? workbench : row) : [...rows, workbench];
+      if (!rows.some(row => row.id === workbench.id)) return [...rows, workbench];
+      return rows.map(row => {
+        if (row.id !== workbench.id || row.source !== "local") return row;
+        // The issuance describes the replacement OS. Keep managing the old device until redemption.
+        if (workbench.pairing && workbench.pairing.targetOS !== workbench.targetOS)
+          return { ...workbench, canDownloadManager: row.canDownloadManager };
+        return workbench;
+      });
     });
     void refresh();
   }

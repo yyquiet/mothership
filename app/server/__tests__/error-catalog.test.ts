@@ -33,11 +33,11 @@ test("all registered control-plane errors, including partial failures, have comp
     const service = ["contract", "declared"];
     const provider = [...service, "services"];
     const version = [...provider, "current"];
-    const method = [...version, "method"];
+    const method = ["contract", "services", "method"];
     checkTemplates(catalog, [...base, ...variants], {
       ...parameterFields,
-      EXTENSION_SERVICE_REQUIRED_AMBIGUOUS: provider, EXTENSION_SERVICE_REQUIRED_PROVIDER: provider,
-      EXTENSION_SERVICE_REQUIRED_MISSING: service, EXTENSION_SERVICE_REQUIRED_REMOVED: service,
+      EXTENSION_SERVICE_REQUIRED_AMBIGUOUS: provider, EXTENSION_SERVICE_REQUIRED_PROVIDER: ["contract", "services"],
+      EXTENSION_SERVICE_REQUIRED_MISSING: ["contract"], EXTENSION_SERVICE_REQUIRED_REMOVED: service,
       EXTENSION_SERVICE_REQUIRED_VERSION: version, EXTENSION_SERVICE_REQUIRED_PERMISSION: version,
       EXTENSION_SERVICE_REQUIRED_METHOD: method, EXTENSION_SERVICE_REQUIRED_INPUT: method, EXTENSION_SERVICE_REQUIRED_OUTPUT: method,
     });

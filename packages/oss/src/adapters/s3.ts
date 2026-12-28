@@ -1,5 +1,6 @@
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { Readable } from 'node:stream';
+import { finished } from 'node:stream/promises';
 
 import { ObjectStoreError, type ObjectHead, type ObjectStore, type S3Config } from '../types';
 
@@ -44,16 +45,20 @@ function classifyFailure(command: S3Command, error: unknown): ObjectStoreError {
   return new ObjectStoreError('unavailable', 'Object store request failed');
 }
 
-function discardBody(body: unknown): void {
-  if (body instanceof Readable) body.destroy();
-  else if (body instanceof ReadableStream) void body.cancel().catch(() => {});
+/** Metadata validation can fail before checkedBody takes ownership of the response. */
+async function discardBody(body: unknown) {
+  if (body instanceof Readable) {
+    const closed = finished(body, { cleanup: true, writable: false });
+    body.destroy();
+    await closed.catch(() => {});
+  } else if (body instanceof ReadableStream) await body.cancel().catch(() => {});
 }
 
-function responseObject(result: unknown): Record<string, unknown> {
+async function responseObject(result: unknown): Promise<Record<string, unknown>> {
   if (isRecord(result)) {
     const status = isRecord(result.$metadata) ? result.$metadata.httpStatusCode : undefined;
     if (typeof status === 'number' && Number.isInteger(status) && status >= 200 && status < 300) return result;
-    discardBody(result.Body);
+    await discardBody(result.Body);
   }
   throw new ObjectStoreError('unavailable', 'Invalid object store response');
 }
@@ -87,7 +92,7 @@ function responseStream(body: unknown): ReadableStream<Uint8Array> {
 
 /** Counts bytes while keeping at most the final chunk pending for end-of-stream validation. */
 function checkedBody(source: ReadableStream<Uint8Array>, size: number, signal: AbortSignal | undefined,
-  mode: 'upload' | 'download') {
+  mode: 'upload' | 'download', upstream?: Readable) {
   const lengthError = () => new ObjectStoreError(
     mode === 'upload' ? 'invalid' : 'unavailable',
     mode === 'upload' ? 'Upload length differs from its declared size' : 'Object length differs from its metadata',
@@ -103,10 +108,15 @@ function checkedBody(source: ReadableStream<Uint8Array>, size: number, signal: A
   let sent = 0;
   let last: Uint8Array | undefined;
 
+  const released = Promise.withResolvers<void>();
   function release(cancel: boolean): void {
     active = false;
     signal?.removeEventListener('abort', abort);
-    if (cancel) void reader.cancel().catch(() => {});
+    // Readable.toWeb may finish cancel() before the Node stream completes destroy().
+    if (cancel) {
+      const closed = upstream && finished(upstream, { cleanup: true, writable: false });
+      released.resolve(Promise.allSettled([reader.cancel(), closed]).then(() => {}));
+    } else released.resolve();
     reader.releaseLock();
   }
 
@@ -167,11 +177,13 @@ function checkedBody(source: ReadableStream<Uint8Array>, size: number, signal: A
 
     cancel() {
       if (active) release(true);
+      return released.promise;
     },
   }, { highWaterMark: 0 });
 
   return {
     stream,
+    released: released.promise,
     get complete() { return complete; },
     get failure() { return failure; },
     stop() {
@@ -261,12 +273,13 @@ export function createS3ObjectStore(config: S3Config, transport?: Transport): Ob
     async read(key, signal) {
       validateKey(key);
       const result = await send(new GetObjectCommand({ Bucket: config.bucket, Key: key }), signal);
-      const body = responseStream(result.Body);
       try {
         const metadata = responseHead(result);
-        return { body: checkedBody(body, metadata.size, signal, 'download').stream, metadata };
+        const body = responseStream(result.Body);
+        const checked = checkedBody(body, metadata.size, signal, 'download', result.Body instanceof Readable ? result.Body : undefined);
+        return { body: checked.stream, metadata, released: checked.released };
       } catch (error) {
-        discardBody(body);
+        await discardBody(result.Body);
         throw error;
       }
     },

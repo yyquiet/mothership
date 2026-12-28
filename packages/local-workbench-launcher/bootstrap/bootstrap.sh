@@ -13,6 +13,7 @@ case "$locale" in [Ee][Nn]|[Ee][Nn][_.@-]*) english=1 ;; *) english=0 ;; esac
 say() { if [ "$english" = 1 ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
 fail() { say "$1" "$2" >&3; printf '\n' >&3; exit 1; }
 files_failed() { fail '无法安装启动器。请检查磁盘空间和目录权限。' 'Cannot install the launcher. Check disk space and directory permissions.'; }
+# BEGIN COMMAND ARGUMENTS
 single_line() { case "$1" in *'
 '*) return 1 ;; esac; }
 uuid() { single_line "$1" && printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'; }
@@ -41,6 +42,7 @@ if [ "$action" = pair ]; then
   [ -d "$project" ] || fail '项目目录不存在。' 'The project directory does not exist.'
   export MOTHERSHIP_BOOTSTRAP_PROJECT="$project"
 fi
+# END COMMAND ARGUMENTS
 case "$(uname -s)" in
   Darwin) os=macos; root="$HOME/Library/Application Support/Mothership/LocalWorkbenches" ;;
   Linux) os=linux; root="${XDG_DATA_HOME:-$HOME/.local/share}/mothership/local-workbenches" ;;
@@ -102,7 +104,8 @@ if [ -z "$run_node" ]; then
 fi
 PATH="$(dirname "$run_node"):$PATH"
 export PATH
-installer="import('data:text/javascript;base64,@INSTALLER_BASE64@')"
+# START COMMAND
+installer="import('data:text/javascript;base64,@INSTALLER_BASE64@').then(m=>m.bootstrap())"
 
 [ -x "$run_node" ] || fail '无法启动 Node.js。' 'Cannot start Node.js.'
 printf '%s\n' "$code" | "$run_node" --input-type=module --eval "$installer" -- "$root" "$npm" "$platform" "$action" "$workbench" "$pairing" 2>&3 3>&-

@@ -4,8 +4,8 @@ import { ContractError, SdkError } from "@mothership/console-sdk";
 
 // Only these host diagnostics can be stored with an activation. No exception objects or configuration values.
 const loadMessages = {
-  EXTENSION_SERVICE_REQUIRED: "Required service unavailable. Check versions, signatures and provider bindings.",
-  EXTENSION_SERVICE_CONFLICT: "Invalid or conflicting service binding.",
+  EXTENSION_SERVICE_REQUIRED: "Required service unavailable. Check the provider and method signatures.",
+  EXTENSION_SERVICE_CONFLICT: "Duplicate or invalid service contract.",
   EXTENSION_SERVICE_RESERVED: "The platform has not opened this contract for replacement.",
   EXTENSION_SERVICE_CYCLE: "Service dependency cycle detected.",
   EXTENSION_SERVICE_UNAVAILABLE: "Service provider unavailable.",
@@ -28,7 +28,7 @@ const loadMessages = {
   EXTENSION_SDK_VERSION_INCOMPATIBLE: "声明的宿主契约版本不兼容。",
   EXTENSION_SDK_SCHEDULE_REQUIRED: "请同时提供 schedules 能力和任务声明。",
   EXTENSION_SDK_MODELS_REQUIRED: "models 需要 POST 操作或定时任务。",
-  EXTENSION_SDK_STORAGE_REQUIRED: "storage 需要服务端操作或定时任务。",
+  EXTENSION_SDK_STORAGE_REQUIRED: "storage 需要服务端操作、定时任务或只读资源。",
   EXTENSION_SDK_STREAM_METHOD: "流式操作仅支持 POST。",
   EXTENSION_SDK_DUPLICATE_KEY: "声明键重复。",
   EXTENSION_SDK_DIRECTORY_REQUIRED: "策略缺少目录来源。",
@@ -62,6 +62,10 @@ export const consoleExtensionErrorCodes = [
   "EXTENSION_GENERATION_CHANGED",
   "EXTENSION_RETAINED_CONFIG_INCOMPATIBLE",
   "EXTENSION_FILE_ACCESS_DENIED",
+  "EXTENSION_FILE_TICKET_INVALID",
+  "EXTENSION_FILE_VERSION_CONFLICT",
+  "EXTENSION_FILE_LENGTH_INVALID",
+  "EXTENSION_FILE_TRANSFER_FAILED",
   "EXTENSION_CONFIG_ACCESS_DENIED",
   "EXTENSION_MODEL_INPUT_INVALID",
   "EXTENSION_MODEL_FAILED",
@@ -132,6 +136,7 @@ export function packageError(error: unknown) {
   if (error instanceof ContractError && error.code === "SDK_MANIFEST_INVALID")
     return new ExtensionError(422, loadMessages.EXTENSION_CONTRACT_INVALID, "EXTENSION_CONTRACT_INVALID", { location: error.location });
   if (error instanceof SdkError) {
+    if (error.code === "SDK_TOOL_INVALID") return loadError(422, "EXTENSION_TOOL_INVALID");
     const code = `EXTENSION_${error.code}` as const;
     if (Object.hasOwn(loadMessages, code)) {
       return loadError(422, code as LoadCode, error.params);

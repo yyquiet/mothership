@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 import { applicationRoot, instancePath, pair, readIdentity, resumeIdentity } from "./instance/identity.mjs";
 import { configureAutostart } from "./instance/autostart.mjs";
 import { loginItem } from "./instance/login-items.mjs";
+import { awaitStop, exclusive, manage } from "./instance/management.mjs";
 import { readRecord } from "./instance/storage.mjs";
 import { localCommand } from "./supervisor/local-control.mjs";
 import { runtimeStartMs } from "./supervisor/startup-budget.mjs";
@@ -31,7 +32,7 @@ async function readCode() {
 
 async function main() {
   const [action, ...args] = process.argv.slice(2);
-  if (!["pair", "resume", "status", "stop", "supervise", "self-check", "toggle-autostart", "login"].includes(action)) throw new LauncherError("ACTION");
+  if (!["manage", "pair", "resume", "status", "stop", "supervise", "self-check", "toggle-autostart", "login"].includes(action)) throw new LauncherError("ACTION");
   if (action === "self-check") {
     try { await import("./supervisor/run.mjs"); }
     catch { throw new LauncherError("SELF_CHECK"); }
@@ -52,10 +53,23 @@ async function main() {
     process.env.PATH = dirname(process.execPath) + delimiter + (process.env.PATH ?? "");
   }
   const root = applicationRoot();
-  const { platform, workbench, pairing, project } = values;
+  const { platform, workbench } = values;
   const path = instancePath(root, platform, workbench);
   const controlPath = join(path, "run", "control.json");
   const setup = { path, root, platform, workbench, program };
+  if (action === "manage") {
+    const result = await manage(setup);
+    console.log(JSON.stringify(result));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  const run = () => execute(action, setup, values, controlPath);
+  return ["status", "supervise"].includes(action) ? run() : exclusive(path, run);
+}
+
+async function execute(action, setup, values, controlPath) {
+  const { root, platform, workbench, path } = setup;
+  const { pairing, project } = values;
   if (action === "toggle-autostart") {
     console.log(text(await configureAutostart({ ...setup, toggle: true }, loginItem)));
     return;
@@ -70,16 +84,6 @@ async function main() {
     runner.unref();
     return;
   }
-  const awaitStop = async () => {
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      const status = await localCommand(controlPath, "status");
-      const lock = await readRecord(join(path, "run", "supervisor.lock")).catch(() => null);
-      if (!status && !lock) return;
-      await sleep(150);
-    }
-    throw new LauncherError("STOPPING");
-  };
   if (action === "status") {
     const status = await localCommand(controlPath, action);
     if (status) console.log(await localStatusText(root, status));
@@ -89,7 +93,7 @@ async function main() {
   }
   if (action === "stop") {
     if (await localCommand(controlPath, action)) {
-      await awaitStop();
+      await awaitStop(path);
       console.log(text("STOPPED"));
     }
     else console.log(text("ALREADY_OFFLINE"));
@@ -134,7 +138,7 @@ async function main() {
       // A prior command can have activated a new key before its supervisor was stopped.
       desired = await readIdentity(path, platform, workbench);
       if (!matches(status)) {
-        if (await localCommand(controlPath, "stop")) await awaitStop();
+        if (await localCommand(controlPath, "stop")) await awaitStop(path);
         continue;
       }
     }

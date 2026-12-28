@@ -1,7 +1,6 @@
 import { maxBytes, unpack } from "@mothership/console-sdk";
 import { permissionCatalog } from "@mothership/authorization";
 import { parseBrand } from "@mothership/ui/brand";
-import { resourceDeclarationSchema } from "@mothership/extension-resources";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import { loadError, packageError } from "../errors";
 import { ExtensionError } from "../types";
@@ -9,7 +8,7 @@ import { organizationEntry } from "./operations";
 
 const path = (digest: string) => "console-extensions/" + digest + ".zip";
 /** Parse without executing the plugin. The SDK validates structure and the host validates service contracts. */
-export function inspect(bytes: Uint8Array) {
+function parseArchive(bytes: Uint8Array) {
   let archive;
   try {
     archive = unpack(bytes);
@@ -18,19 +17,24 @@ export function inspect(bytes: Uint8Array) {
   }
   const { manifest: m } = archive;
   if (m.appearance && !parseBrand(m.appearance)) throw loadError(422, "EXTENSION_BRAND_INVALID");
-  if (m.directory && Object.keys(m.config).length) throw loadError(422, "EXTENSION_DIRECTORY_CONFIG_UNSUPPORTED");
-  for (const { feature, ...declaration } of m.resources)
-    if (!resourceDeclarationSchema.safeParse(declaration).success) throw loadError(422, "EXTENSION_TOOL_INVALID");
-  for (const item of [...m.pages, ...m.slots, ...m.operations, ...Object.values(m.services?.provides ?? {}), ...Object.values(m.services?.consumes ?? {})]) {
+  for (const item of [...m.pages, ...m.slots, ...m.operations, ...Object.values(m.services?.provides ?? {})]) {
     if (item.requires?.some((k) => !permissionCatalog.some((p) => p.key === k && !p.requiresGrant &&
       (p.scopes.length === 1 || (organizationEntry({ access: item.access, requires: [] }) && p.scopes.includes("organization") && !p.scopes.includes("self"))))))
       throw loadError(422, "EXTENSION_PERMISSION_INVALID");
   }
-  return { ...archive, digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
+  return archive;
+}
+
+function digestOf(bytes: Uint8Array) {
+  return new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+}
+
+export function inspect(bytes: Uint8Array) {
+  return { ...parseArchive(bytes), digest: digestOf(bytes) };
 }
 
 /** Reject oversized or replaced objects before any module is evaluated. */
-export async function readArchive(store: ObjectStore | null, digest: string) {
+async function readVerifiedBytes(store: ObjectStore | null, digest: string) {
   if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
   const { body, metadata } = await store.read(path(digest));
   const reader = body.getReader();
@@ -47,23 +51,29 @@ export async function readArchive(store: ObjectStore | null, digest: string) {
   } finally {
     await reader.cancel();
   }
-  if (offset !== metadata.size || new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest)
+  if (offset !== metadata.size || digestOf(bytes) !== digest)
     throw loadError(422, "EXTENSION_ARCHIVE_DIGEST_MISMATCH");
-  return inspect(bytes);
+  return bytes;
+}
+
+/** 启动时按当前规则解析。写后回读只核对已检查过的包是否完整落盘。 */
+export async function readArchive(store: ObjectStore | null, digest: string) {
+  const bytes = await readVerifiedBytes(store, digest);
+  return { ...parseArchive(bytes), digest };
 }
 
 /** A confirmation names the exact bytes previously inspected by the administrator. */
 export async function saveArchive(store: ObjectStore | null, bytes: Uint8Array, digest: string) {
   if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
-  if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest) throw new ExtensionError(422, "确认摘要不匹配", "EXTENSION_CONFIRMATION_MISMATCH");
+  if (digestOf(bytes) !== digest) throw new ExtensionError(422, "确认摘要不匹配", "EXTENSION_CONFIRMATION_MISMATCH");
   await store.put(path(digest), bytes, { size: bytes.length, contentType: "application/zip" });
-  await readArchive(store, digest);
+  await readVerifiedBytes(store, digest);
 }
 
 /** Only a confirmed missing or corrupt ZIP may be replaced. Leave existing archives alone on storage outages. */
 export async function verifyOrRepairArchive(store: ObjectStore | null, bytes: Uint8Array, digest: string) {
   try {
-    await readArchive(store, digest);
+    await readVerifiedBytes(store, digest);
   } catch (error) {
     if (
       (error instanceof ObjectStoreError && error.code === "missing") ||

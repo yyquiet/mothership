@@ -1,13 +1,13 @@
 import { z } from "zod";
-import { satisfies, valid, validRange } from "semver";
+import { valid } from "semver";
 import { ContractError, safeField } from "./schema";
 
 export const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).refine(k => !Object.hasOwn(Object.prototype, k));
 export const label = z.string().trim().min(1).max(120);
 export const version = z.string().max(64).refine(v => valid(v) === v);
-const purpose = z.string().trim().min(1).max(500);
+const description = z.string().trim().min(1).max(500);
 const scope = z.enum(["platform", "organization", "user"]);
-const common = { title: label, scope: scope.default("platform"), apply: z.enum(["immediate", "restart"]).default("immediate"), required: z.boolean().optional() };
+const common = { title: label, scope: scope.default("platform"), required: z.boolean().optional() };
 const options = z.array(label).min(1).max(100).refine(values => new Set(values).size === values.length);
 export const configField = z.discriminatedUnion("type", [
   z.strictObject({ ...common, type: z.literal("secret") }),
@@ -31,77 +31,52 @@ export function accepts(field: ConfigField, value: unknown) {
     case "json": return z.json().safeParse(value).success && JSON.stringify(value).length <= 8192;
   }
 }
-const feature = z.strictObject({ name: label, description: purpose.optional(), requires: z.array(label).max(64).optional(), optional: z.array(label).max(64).optional() });
-const model = z.strictObject({ name: label, purpose, type: z.literal("chat"), stream: z.boolean() });
-const space = z.strictObject({ purpose, permissions: z.array(z.enum(["read", "write", "delete"])).min(1).max(3).refine(v => new Set(v).size === v.length) });
-const service = z.strictObject({ contract: z.string().regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/).max(128), version,
+export const aliases = z.array(key).min(1).max(64).refine(v => new Set(v).size === v.length).optional();
+const space = z.strictObject({ permissions: z.array(z.enum(["read", "write", "delete"])).min(1).max(3).refine(v => new Set(v).size === v.length) });
+const service = z.strictObject({ contract: z.string().regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/).max(128),
   methods: z.array(safeField).min(1).max(64).refine(v => new Set(v).size === v.length) });
 const securedService = service.extend({
   access: z.enum(["platform", "authenticated", "organization", "organizationAdmin"]).optional(),
   requires: z.array(z.string().regex(/^[a-zA-Z]+\.[a-zA-Z]+$/)).max(32).optional(),
   background: z.array(safeField).max(64).optional(),
 });
-const consumer = securedService.extend({ version: z.string().trim().min(1).max(128).refine(v => !!validRange(v)), optional: z.boolean().optional() });
-const provider = securedService.extend({ implements: z.literal(true).optional(), feature: key.optional() });
+const provider = securedService.extend({ services: aliases });
 
 export const definitions = {
   name: label,
-  description: purpose.optional(),
+  description: description.optional(),
   changelog: z.string().max(65536).optional(),
   locales: z.record(z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]+)*$/), z.record(z.string().regex(/^[\w.-]{1,150}$/), z.string().max(4096))).optional(),
   config: z.record(safeField, configField).default({}),
-  features: z.record(key, feature).optional(),
-  capabilities: z.strictObject({ models: z.record(key, model).optional(), storage: z.record(key, space).optional(), scheduler: z.strictObject({ purpose }).optional() }).optional(),
-  services: z.strictObject({ provides: z.record(key, provider).optional(), consumes: z.record(key, consumer).optional() }).optional(),
+  capabilities: z.strictObject({ storage: z.record(key, space).optional() }).optional(),
+  services: z.strictObject({ provides: z.record(key, provider).optional(), consumes: z.record(key, service).optional() }).optional(),
 };
 
-/** 功能只引用本包声明的能力；跨包提供方选择和循环由宿主服务绑定时检查。 */
+/** 跨包契约由宿主匹配，递归由实际调用链拦截。 */
 export function checkDefinitions(m: z.infer<z.ZodObject<typeof definitions>> & { key: string }) {
-  if (m.capabilities?.models && !Object.keys(m.capabilities.models).length)
-    throw new ContractError("capabilities.models", "请至少声明一个模型用途，或移除 models");
   for (const [id, field] of Object.entries(m.config)) {
     if ((field.type === "number" && (field.min ?? -Infinity) > (field.max ?? Infinity)) ||
       ("default" in field && field.default !== undefined && !accepts(field, field.default))) throw new ContractError("config." + id, "配置范围或默认值无效");
   }
   checkServices(m.services, m.key);
-  checkFeatures(m);
 }
 
 /** 内置服务由宿主登记命名空间，方法、主体和授权规则与上传包相同。 */
 export function checkServices(services: z.infer<typeof definitions.services>, owner?: string) {
   const provided = new Set<string>();
   for (const [id, s] of Object.entries(services?.provides ?? {})) {
-    const family = `${s.contract}@${s.version.split(".")[0]}`;
-    if ((owner && !s.contract.startsWith(owner + ".") && !s.implements) || provided.has(family) || Object.hasOwn(services?.consumes ?? {}, id))
-      throw new ContractError("services.provides." + id, "Invalid namespace, alias or duplicate service major version");
+    const family = s.contract;
+    if ((owner && !s.contract.startsWith(owner + ".")) || provided.has(family) || Object.hasOwn(services?.consumes ?? {}, id))
+      throw new ContractError("services.provides." + id, "Invalid namespace, alias or duplicate service");
     if (s.background?.some(method => !s.methods.includes(method)) ||
       (s.background?.length && (s.requires?.length || s.access === "organization" || s.access === "organizationAdmin")))
       throw new ContractError("services.provides." + id, "Background calls cannot assume user or organization permissions");
+    for (const alias of s.services ?? []) if (!Object.hasOwn(services?.consumes ?? {}, alias))
+      throw new ContractError("services.provides." + id + ".services", "未声明消费服务");
     provided.add(family);
   }
   for (const [id, s] of Object.entries(services?.consumes ?? {})) {
-    if (s.background?.some(method => !s.methods.includes(method)) ||
-      (s.background?.length && (s.requires?.length || s.access === "organization" || s.access === "organizationAdmin")))
-      throw new ContractError("services.consumes." + id, "Background calls cannot assume user or organization permissions");
-    if (!s.optional && Object.values(services?.provides ?? {}).some(p => p.contract === s.contract && satisfies(p.version, s.version)))
-      throw new ContractError("services.consumes." + id, "服务不能强依赖自身");
-  }
-}
-
-function checkFeatures(m: z.infer<z.ZodObject<typeof definitions>>) {
-  const deps = new Set<string>();
-  for (const kind of ["models", "storage"] as const) for (const k of Object.keys(m.capabilities?.[kind] ?? {})) deps.add(kind + "." + k);
-  if (m.capabilities?.scheduler) deps.add("scheduler");
-  for (const k of Object.keys(m.services?.consumes ?? {})) deps.add("services." + k);
-  const features = Object.entries(m.features ?? {});
-  if (features.length > 128) throw new ContractError("features", "功能过多");
-  for (const [id, f] of features) {
-    const unique = new Set<string>();
-    for (const kind of ["requires", "optional"] as const) for (const dep of f[kind] ?? []) {
-      const path = `features.${id}.${kind}`;
-      if (unique.has(dep)) throw new ContractError(path, "依赖重复");
-      unique.add(dep);
-      if (!deps.has(dep)) throw new ContractError(path, "Unknown capability; reference a declared capability directly");
-    }
+    if (provided.has(s.contract))
+      throw new ContractError("services.consumes." + id, "服务不能调用自身");
   }
 }

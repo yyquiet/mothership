@@ -39,6 +39,8 @@ export function contentRows(entry: Entry) {
     { key: "name", label: translate("common.name"), published: release?.name, draft: draft?.name },
     { key: "tool", label: translate("extensionResources.readOnlyTools"), published: published && published.tool + translate("extensionResources.protocol") + published.protocol,
       draft: candidate && candidate.tool + translate("extensionResources.protocol") + candidate.protocol },
+    { key: "inputs", label: translate("extensionResources.inputKeys"),
+      published: published && Object.keys(published.inputs).sort().join(", "), draft: candidate && Object.keys(candidate.inputs).sort().join(", ") },
     ...Object.entries(fields).map(([key, label]) => ({
       key: "field." + key, label, published: published?.values[key], draft: candidate?.values[key],
     })),

@@ -12,7 +12,7 @@ import { slotDefinitions } from "../../contracts";
 import type { Row, installations } from "../repositories/installations";
 import { ExtensionError, type ExtensionActor, type Dependencies } from "../types";
 import { streamOperation } from "./stream";
-import { storageFor } from "./storage";
+import { storageFor, type IssueTicket } from "./storage";
 import { configuration, type Owner } from "../configuration";
 
 type Entry = { access?: Manifest["pages"][number]["access"]; requires: string[]; method?: string; at?: Manifest["slots"][number]["at"] };
@@ -24,7 +24,6 @@ export function organizationEntry(item: Entry) {
 
 /** 入口与操作分别判定；未声明范围时默认使用平台权限。 */
 export function permitted(actor: ExtensionActor, item: Entry) {
-  if (item.method === "PUT" && !can(actor, "extension.configure")) return false;
   if (item.at && !slotDefinitions[item.at].permissions.every(action => can(actor, action))) return false;
   if (organizationEntry(item)) {
     const member = actor.member;
@@ -64,14 +63,13 @@ export async function settings(repo: ReturnType<typeof installations>, secret: s
 // 只传递白名单字段，复制校验后的消息，防止处理器在异步等待期间改写请求。
 const chatInput = z.strictObject({
   modelId: z.uuid(),
-  messages: z.array(z.strictObject({ role: z.enum(["system", "user", "assistant"]), content: z.string().min(1).max(8192) })).min(1).max(32),
+  messages: z.array(z.strictObject({ role: z.enum(["system", "user", "assistant"]), content: z.string().min(1) })).min(1),
 });
 
 /** 用户调用与调度任务复用同一输入校验、预算归属、代次和撤销信号；模型生命周期单独计入重启等待。 */
-export function modelAccess(chat: Dependencies["models"], manifest: Manifest, row: Row, signal: AbortSignal,
-  retain: (work: Promise<unknown>) => void, allowed: ReadonlySet<string>): Invocation["models"] {
-  const purposes = Object.entries(manifest.capabilities?.models ?? {}).filter(([key]) => allowed.has("models." + key));
-  if (!chat || !purposes.length) return;
+export function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal,
+  retain: (work: Promise<unknown>) => void): Invocation["models"] {
+  if (!chat) return;
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
     const parsed = chatInput.safeParse(input);
@@ -85,11 +83,11 @@ export function modelAccess(chat: Dependencies["models"], manifest: Manifest, ro
       try { return await chat.chat(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
     },
-    stream: purposes.some(([, model]) => model.stream) ? async function* (input) {
+    stream: async function* (input) {
       const checked = parseChat(input);
       try { yield* chat.stream(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
-    } : undefined,
+    },
   };
 }
 
@@ -103,21 +101,20 @@ export async function invoke(
   worker: ExtensionWorker | undefined,
   actor: ExtensionActor,
   request: Request,
-  key: string,
+  op: Manifest["operations"][number] | undefined,
   data: unknown,
   retain: (work: Promise<unknown>) => void,
   principal: () => Promise<ExtensionActor>,
   trackStream: ((signal: AbortSignal) => void) | undefined,
   installationSignal: AbortSignal,
   services?: ServiceScope,
-  check?: (feature: string | undefined, signal: AbortSignal) => Promise<ReadonlySet<string>>,
   denied?: (code: string) => Promise<void>,
+  issue?: IssueTicket,
 ) {
-  const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
-  if (!op || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
+  if (!op || op.method !== request.method || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
   if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
-  if (!row.desired) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
-  // 匹配方法、流式模式和权限之后才能向调用方披露功能状态。
+  const { key } = op;
+  // 匹配方法、流式模式和权限之后才能向调用方披露入口状态。
   const contract = contracts.operations[key]!;
   const failure = mismatch(contract.input, data, "input");
   if (failure) throw new ExtensionError(422, "操作参数无效", "EXTENSION_CONTRACT_INVALID", { location: failure });
@@ -125,9 +122,7 @@ export async function invoke(
   const scope = member ? "organization" : op.access === "authenticated" ? "user" : "platform";
   if (!worker) throw unavailable();
   const channel = worker.channel;
-  const feature = op.feature && manifest.features?.[op.feature];
-  const model = (key: string) => key.startsWith("models.");
-  const chat = op.method === "POST" && feature && (feature.requires?.some(model) || feature.optional?.some(model)) ? deps.models : undefined;
+  const chat = op.method === "POST" && op.models ? deps.models : undefined;
   const lifetime = new AbortController();
   const signal = AbortSignal.any([request.signal, lifetime.signal, installationSignal, channel.signal,
     AbortSignal.timeout(trackStream ? 300_000 : chat ? 60_000 : 10_000)]);
@@ -144,7 +139,6 @@ export async function invoke(
       return value;
     } finally { signal.removeEventListener("abort", stop); }
   }
-  const capabilities = check ? await withinDeadline(() => check(op.feature, signal)) : new Set<string>();
   const call = {
     kind: "operation" as const, key, requestId: requestIdFor(request), stream: !!trackStream,
     actor: { userId: actor.userId, ...(member && { organizationId: member.organizationId, memberId: member.id, generation: member.generation }) },
@@ -157,7 +151,7 @@ export async function invoke(
     if (!configurable) denyConfiguration();
     return snapshot ??= settings(repo, deps.secret, row, manifest, actor, scope);
   };
-  const delivery: ServiceDelivery | undefined = !trackStream && manifest.services?.consumes ? { checks: [], calls: 0, bytes: 0 } : undefined;
+  const delivery: ServiceDelivery | undefined = !trackStream && op.services ? { checks: [], calls: 0, bytes: 0 } : undefined;
   const verifyOperation = async () => {
     const current = await principal();
     if (signal.aborted) throw cancelled();
@@ -175,28 +169,22 @@ export async function invoke(
     denied,
     async authorize() { await verifyOperation(); },
     // SSE 不开放服务代理。不给 IPC 注册回调，即使伪造方法名也不能跨插件取数。
-    rpc: trackStream ? undefined : services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, delivery,
-      refresh: serviceActor }, capabilities),
-    storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage),
-    models: modelAccess(chat, manifest, row, active, retain, capabilities),
+    rpc: trackStream || !op.services ? undefined : services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, delivery,
+      refresh: serviceActor }, op.services),
+    storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage, op.transfers ? issue : undefined),
+    models: modelAccess(chat, row, active, retain),
     secrets: { get: async name => (await config()).get(name) },
     config: {
       read: async () => (await config()).read(),
-      async update(expected, patch) {
-        if (op.method !== "PUT") throw new ExtensionError(403, "只读操作", "EXTENSION_CONFIG_READ_ONLY");
-        const target = await config();
-        active.throwIfAborted();
-        return target.update(expected, patch, active);
-      },
     },
   });
-  // 依赖检查期间可能撤权，不能只在处理器产生副作用后拦截结果。
-  if (op.feature) await withinDeadline(verifyOperation);
+  // 在具有额外能力的处理器产生副作用前复核当前身份和代次。
+  if (op.services || op.models || op.storage) await withinDeadline(verifyOperation);
   if (trackStream) {
     trackStream(signal);
     try {
       const source = channel.stream(call, signal, bind);
-      return streamOperation(async () => source, value => !mismatch(contract.output, value, "output"),
+      return streamOperation(source, value => !mismatch(contract.output, value, "output"),
         signal, lifetime, async () => {
           try {
             await verifyOperation();

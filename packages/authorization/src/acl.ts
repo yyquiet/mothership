@@ -33,7 +33,7 @@ export function grantedTo(kind: string | SQLWrapper, id: SQLWrapper, organizatio
   const matches = member?.id && member.generation && userId ? sql`exists (
     select 1 from ${source} join ${relation} on ${relation.sourceId} = ${source.id}
     where ${source.id}::text = ${binding.policy}->>'sourceId' and ${availableSnapshot} and ${source.knowledgePolicy}
-      and ${source.digest} = ${binding.policy}->>'digest' and ${source.configRevision} = ${binding.policy}->>'configRevision'
+      and ${source.digest} = ${binding.policy}->>'digest'
       and ${relation.kind} = ${binding.policy}->>'kind' and ${relation.externalId} = ${binding.policy}->>'externalId'
       and ${relation.organizationId} = ${organizationId} and ${relation.userId} = ${userId}
       and ${relation.memberId} = ${member.id} and ${relation.generation} = ${member.generation}
@@ -42,12 +42,6 @@ export function grantedTo(kind: string | SQLWrapper, id: SQLWrapper, organizatio
     select 1 from ${binding} where ${binding.kind} = ${kind} and ${binding.resourceId} = ${id}
     and ${binding.action} = 'use' and ${binding.policy} is not null and not ${matches}
   ))`;
-}
-
-/** 扩展不继承用户、组织或全员的模型授权。仅供模型目录做只读可用性判断。 */
-export function grantedToExtension(id: SQLWrapper, installationId: string) {
-  return sql<boolean>`exists (select 1 from ${grant} where ${grant.kind} = 'model' and ${grant.action} = 'use'
-    and ${grant.resourceId} = ${id} and ${grant.subjectType} = 'extension' and ${grant.subjectId} = ${installationId})`;
 }
 
 /** Reads an administration snapshot without materializing users from organization membership. */

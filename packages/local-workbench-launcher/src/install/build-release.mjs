@@ -110,6 +110,16 @@ function substitute(template, targets, installer) {
     .replace("@INSTALLER_BASE64@", installer);
 }
 
+// Share platform detection, private Node provisioning and account permissions with the copyable commands.
+function manager(template, bootstrap, targets, installer, loader) {
+  const runtime = bootstrap.split("# START COMMAND")[0]
+    .replace(/^#!\/bin\/sh\r?\n/, "")
+    .replace(/# BEGIN COMMAND ARGUMENTS[\s\S]*?# END COMMAND ARGUMENTS/, "");
+  if (runtime === bootstrap || runtime.includes("# BEGIN COMMAND ARGUMENTS")) throw new ReleaseError("LAUNCHER_RELEASE_BUILD_FAILED");
+  return substitute(template.replace("@RUNTIME@", () => runtime.trimEnd()), targets, installer)
+    .replace("@LOADER_BASE64@", loader);
+}
+
 async function build() {
   if (!destination || !releaseId || !/^[a-zA-Z0-9]/.test(releaseId) || !portableName(releaseId))
     throw new ReleaseError("LAUNCHER_RELEASE_ARGUMENTS_INVALID");
@@ -168,9 +178,22 @@ async function build() {
     const psTargets = nodeTargets.filter(({ os }) => os === "windows").map(({ arch, node }) =>
       "    '" + (arch === "x64" ? "AMD64" : "ARM64") + "' { $arch='" + arch + "'; $url='" + node.url + "'; $bytes=" +
       node.bytes + "; $hash='" + node.sha256 + "' }").join("\n");
+    const [cmdTemplate, shellTemplate, loader, menu] = await Promise.all([
+      readFile(join(root, "bootstrap/manage.cmd"), "utf8"),
+      readFile(join(root, "bootstrap/manage.sh"), "utf8"),
+      readFile(join(root, "src/install/menu-loader.mjs"), "base64"),
+      readFile(join(root, "src/install/management-menu.mjs")),
+    ]);
+    const cmd = manager(cmdTemplate, psTemplate, psTargets, installer, loader).replace(/\r?\n/g, "\r\n");
+    const sh = manager(shellTemplate, shTemplate, shTargets, installer, loader);
+    const metadata = content => ({ bytes: Buffer.byteLength(content), sha256: sha256(content) });
+    release.management = { format: 1, cmd: metadata(cmd), sh: metadata(sh), menu: metadata(menu) };
     const manifest = JSON.stringify(release, null, 2) + "\n";
     await Promise.all([
       writeFile(join(current, "release.json"), manifest),
+      writeFile(join(current, "manage.cmd"), cmd),
+      writeFile(join(current, "manage.sh"), sh),
+      writeFile(join(current, "manage.mjs"), menu),
       writeFile(join(artifacts, "release.json"), manifest),
       writeFile(join(current, "bootstrap.sh"), substitute(shTemplate, shTargets, installer)),
       writeFile(join(current, "bootstrap.ps1"), "\ufeff" + substitute(psTemplate, psTargets, installer)),

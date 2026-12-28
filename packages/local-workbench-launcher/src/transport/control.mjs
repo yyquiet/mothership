@@ -31,7 +31,10 @@ export async function runControl(options) {
       // Allow a challenge to expire, but don't leave an unattended process retrying a stale key.
       invalidProofs = error instanceof PlatformError && error.status === 401 && error.code === "INVALID_PROOF" ? invalidProofs + 1 : 0;
       if (!signal.aborted) failed?.(error);
-      if (options.login && invalidProofs >= 3) return;
+      if (options.login && invalidProofs >= 3) {
+        changed({ revoked: true, connected: false }, error);
+        return;
+      }
     }
     changed({ connected: false });
     if (signal.aborted) break;

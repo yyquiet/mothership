@@ -1,48 +1,27 @@
 import type { FailureParams } from "@mothership/api/contracts";
-import type { ConfigScope, Contracts, FeatureDependency, FeatureState, FeatureStatus, Manifest } from "@mothership/console-sdk";
+import type { ConfigScope, Contracts, Manifest } from "@mothership/console-sdk";
 
-export type ModelIssue = "modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable" | "spendUnconfirmed" | "modelStateUnconfirmed";
-export type FeatureIssue = ModelIssue | "serviceMissing" | "serviceDown" | "backgroundDenied" | "schedulerOff" | "storageDown";
-export type FeatureReport = {
-  status: FeatureStatus;
-  dependencies: (FeatureDependency & { issues: FeatureIssue[]; disabledTasks?: string[]; affectedTasks?: string[] })[];
-};
 export type EventDetails = {
-  features?: string[]; entry?: string; code?: string; trace?: string; reasons?: FeatureIssue[];
+  entries?: string[]; features?: string[]; entry?: string; code?: string; trace?: string; reasons?: ("modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable" |
+    "spendUnconfirmed" | "modelStateUnconfirmed" | "serviceMissing" | "serviceDown" | "backgroundDenied" | "schedulerOff" | "storageDown")[];
   modelId?: string; previous?: number; budget?: number; paused?: boolean; methods?: string[]; provider?: string | null;
 };
 export type AuditEntry = { id: string; action: string; actorId: string | null; at: string; digest: string | null; details: EventDetails | null };
 
 export type LoadFailureRecord = { code: string; params?: FailureParams };
 
-type ServiceFloor = { access: string; requires: string[]; background: string[] };
-
-/** 键为调用方安装 ID / 别名 / 契约。无记录才允许首次自动选择；null 表示管理员关闭可选依赖。 */
-export type BindingPolicy = Record<string, {
-  provider: string | null;
-  permissionFloor?: ServiceFloor;
-  backgroundGrant?: { version: string; methods: string[] };
-}>;
 export type ServiceLink = {
-  id: string; consumer: string; key: string; alias: string; contract: string; version: string; methods: string[];
-  optional: boolean; provider?: string | null; background: string[]; issue?: "ambiguous" | "missing" | "incompatible";
-  active?: { id: string; key: string; version: string; background: string[] };
-  /** 仅运行中的调用方声明；version 是调用方包版本，不能据此修改目标版本的选择或授权。 */
-  runtimeOnly?: { version: string };
-  status?: "pending" | "failed" | "degraded";
-  diagnostic?: LoadFailureRecord;
-  previousFailure?: LoadFailureRecord;
-  choices: { id: string; key: string; version: string; background: string[] }[];
+  consumer: string; alias: string; contract: string;
+  provider?: string; diagnostic?: LoadFailureRecord;
 };
-export type ServiceBindings = {
-  revision: number; links: ServiceLink[]; pending: boolean;
-};
+export type ServiceStatus = { alias: string; contract: string; provider?: string; diagnostic?: LoadFailureRecord };
 
 export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID",
   "EXTENSION_WORKER_UNAVAILABLE", "EXTENSION_CALL_CANCELLED", "EXTENSION_CALL_FAILED"] as const;
-/** 仅识别模型用途声明。新增授权还需由服务端校验当前宿主契约。 */
+/** 仅识别具有实际模型调用能力的入口。新增授权还需由服务端校验当前宿主契约。 */
 export function declaresModels(manifest: Manifest | null | undefined) {
-  return manifest?.format === 2 && !!manifest.entry.server && Object.keys(manifest.capabilities?.models ?? {}).length > 0;
+  return manifest?.format === 2 && !!manifest.entry?.server && (
+    manifest.operations.some(op => op.method === "POST" && op.models) || !!manifest.schedules?.some(task => task.models));
 }
 
 /** 按当前安装版本解析，不向全局翻译表注册扩展词条。 */
@@ -62,9 +41,9 @@ export const slotDefinitions: Record<Manifest["slots"][number]["at"], { title: s
 };
 
 /** Account-filtered navigation and operations. Bound pages use only the resource URL. */
-export type CatalogItem = Pick<Manifest, "slots" | "operations" | "key" | "groups" | "directory"> & {
+export type CatalogItem = Pick<Manifest, "slots" | "key" | "groups" | "directory"> & {
+  operations: Omit<Manifest["operations"][number], "models" | "services">[];
   pages: (Manifest["pages"][number] & { resourceType?: string })[];
-  features?: Record<string, FeatureState>;
   locales?: Manifest["locales"];
   configScopes?: ConfigScope[];
   /** 仅存在已授权组织贡献时返回，加载模块和调用组织操作都要重新校验。 */
@@ -105,17 +84,20 @@ export type Installation = {
   configRevision: number;
   desired: string | null;
   running: string | null;
+  /** 停用后默认启用的包摘要，优先采用本次安装最后成功启动的版本。 */
+  resumeDigest?: string;
   generation?: string | null;
   canConfigure?: boolean;
-  features?: Record<string, FeatureReport>;
+  schedules?: Record<string, boolean>;
   uninstalled: boolean;
   cleanupPending: boolean;
   runtimeCleanup?: RuntimeCleanup;
   failure: LoadFailureRecord | null;
-  pendingProvider?: string;
+  services?: ServiceStatus[];
   /** 仅包含生效版本的进程状态，纯前端或未激活的安装不返回。 */
   worker?: "running" | "recovering" | "tripped";
-  history: (Candidate & { available: boolean })[];
+  history: ((Candidate & { available: boolean }) |
+    { digest: string; version: string; available: false; manifest?: undefined; hasResources: boolean })[];
   bindings: number;
   impact?: ExtensionImpact;
 };
@@ -123,13 +105,9 @@ export type Installation = {
 export type Builtin = { key: string; configured: boolean; conditional: boolean };
 /** Management-only inventory. The snapshot identifies the exact intent being confirmed. */
 export type Summary = {
-  serviceChanges?: boolean;
-  serviceRevision?: number;
-  serviceFailures?: string[];
   items: Installation[];
   storage: boolean;
   safe: boolean;
-  contractVersion: string;
   builtins: Builtin[];
   hasDirectory: boolean;
   restart: { mode: "automatic" | "manual" | "denied"; bootId: string; snapshot: string; pending: boolean };

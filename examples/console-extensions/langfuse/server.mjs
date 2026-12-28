@@ -5,9 +5,5 @@ export function activate() {
       const { values, configured, revision } = await config.read();
       return { project: values.project ?? "", configured: configured.includes("secretKey"), revision };
     },
-    async settings({ input, config }) {
-      const { project, secretKey, revision } = input;
-      return { revision: await config.update(revision, secretKey ? { project, secretKey } : { project }) };
-    },
   } };
 }

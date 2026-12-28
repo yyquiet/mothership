@@ -17,7 +17,7 @@ export type Extension = Omit<Source, ContributionKeys | "format" | "entry" | "op
 };
 
 /** 保留操作键和流式标记的字面量，供服务端处理器和页面调用共同推导。 */
-export function defineExtension<const T extends Extension>(extension: T): T {
+export function defineExtension<const T extends Extension>(extension: T & Record<Exclude<keyof T, keyof Extension>, never>): T {
   return extension;
 }
 export type OperationOf<T extends Extension> = "operations" extends keyof T["contributes"]
@@ -25,11 +25,17 @@ export type OperationOf<T extends Extension> = "operations" extends keyof T["con
 export type InputOf<T extends Method> = T extends { input: z.ZodObject } ? z.infer<T["input"]> : Record<string, never>;
 export type OutputOf<T extends Method> = z.infer<T["output"]>;
 
-type Signature = { input: WireSchema; output: WireSchema };
+type Signature = ReturnType<typeof objectSignature>;
 export type Contracts = { operations: Record<string, Signature>; services: Record<string, Record<string, Signature>> };
 
-function signature(method: Method, path: string): Signature {
-  return { input: toWire(method.input ?? z.strictObject({}), path + ".input"), output: toWire(method.output, path + ".output") };
+function objectSignature(input: WireSchema, output: WireSchema, path: string) {
+  if (!("type" in input) || input.type !== "object" || !("type" in output) || output.type !== "object")
+    throw new ContractError(path, "输入和输出必须是对象");
+  return { input, output };
+}
+
+function signature({ input = z.strictObject({}), output }: Method, path: string): Signature {
+  return objectSignature(toWire(input, path + ".input"), toWire(output, path + ".output"), path);
 }
 
 /** 内置模块不经过 ZIP 清单解析，登记时同样拒绝冲突的别名和不合法的后台授权。 */
@@ -57,6 +63,8 @@ function extractServices(services: Extension["services"]) {
 
 /** 构建机提取契约；交付清单仅保留稳定引用，不携带源文件路径或函数。 */
 export function compileDeclaration(source: Extension, server?: string, web?: string) {
+  if (Object.hasOwn(source, "format"))
+    throw new ContractError("format", "归档格式由 SDK 生成，请重新构建", "SDK_ARCHIVE_FORMAT");
   const { entry, contributes, services, ...metadata } = source;
   if (!contributes || typeof contributes !== "object") throw new ContractError("contributes", "缺少扩展声明");
   if ((entry?.server && !server) || (entry?.web && !web))
@@ -89,19 +97,13 @@ export function parseContracts(manifest: Manifest, input: unknown): Contracts {
     if (!Object.hasOwn(record, key)) throw new ContractError(path, "缺少接口");
     const input = parseSchema(record[key]!.input, path + ".input");
     const output = parseSchema(record[key]!.output, path + ".output");
-    if (!("type" in input) || input.type !== "object" || !("type" in output) || output.type !== "object")
-      throw new ContractError(path, "输入和输出必须是对象");
-    return { input, output };
+    return objectSignature(input, output, path);
   }
   const declarations = Object.entries({ ...manifest.services?.provides, ...manifest.services?.consumes });
   if (Object.keys(operations).length !== manifest.operations.length || Object.keys(services).length !== declarations.length)
     throw new ContractError("contracts.json", "声明与接口数量不符");
   return {
-    operations: Object.fromEntries(manifest.operations.map(op => {
-      const pair = resolve(operations, op.key, op.contract);
-      if (op.method === "GET" && Object.keys(pair.input.properties).length) throw new ContractError(op.contract, "GET 不接受输入", "SDK_GET_INPUT");
-      return [op.key, pair];
-    })),
+    operations: Object.fromEntries(manifest.operations.map(op => [op.key, resolve(operations, op.key, op.contract)])),
     services: Object.fromEntries(declarations.map(([id, provider]) => {
       const methods = services[id];
       if (!methods || Object.keys(methods).length !== provider.methods.length) throw new ContractError("services." + id, "服务方法不匹配");

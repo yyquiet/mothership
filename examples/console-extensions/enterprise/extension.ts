@@ -1,7 +1,7 @@
 import { defineExtension } from "@mothership/console-sdk";
 
 export default defineExtension({
-  key: "acme-enterprise", name: "企业目录与报表", version: "1.0.0", host: "^2", author: "Mothership examples",
+  key: "acme-enterprise", name: "企业目录与报表", version: "1.0.2", author: "Mothership examples",
   entry: { server: "server.mjs" },
   contributes: {
     directory: true,

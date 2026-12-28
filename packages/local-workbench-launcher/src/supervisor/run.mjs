@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { acquireLock, readRecord, writePrivate } from "../instance/storage.mjs";
+import { rememberLauncher } from "../instance/management.mjs";
 import { deviceDiagnostic } from "../diagnostics.mjs";
 import { platformClient } from "../transport/platform.mjs";
 import { runControl } from "../transport/control.mjs";
@@ -24,7 +25,7 @@ export async function supervise(path, identity, root, login = false) {
   if (!release) return;
   const cancellation = new AbortController();
   const signal = cancellation.signal;
-  let status = { connected: false, dshState: "starting", revoked: false, stopping: false,
+  let status = { pid: process.pid, connected: false, dshState: "starting", revoked: false, stopping: false,
     bindingGeneration: identity.bindingGeneration, instanceId: identity.instanceId };
   const shutdown = () => {
     status = { ...status, stopping: true, connected: false };
@@ -36,6 +37,18 @@ export async function supervise(path, identity, root, login = false) {
   let control;
   let renewal;
   let startup;
+  let published;
+  const publish = () => {
+    if (status.connected && status.dshState === "ready" && !published) {
+      const program = fileURLToPath(new URL("../cli.mjs", import.meta.url));
+      // Do not let the foreground command return a new release before its atomic
+      // record is visible to subsequent sign-in and management operations.
+      status.recordingLauncher = true;
+      published = rememberLauncher({ root, path, program }, identity)
+        .catch(() => { published = undefined; })
+        .finally(() => { delete status.recordingLauncher; });
+    }
+  };
   try {
     await unlink(credentialFile).catch(() => {});
     process.on("SIGTERM", shutdown);
@@ -53,6 +66,7 @@ export async function supervise(path, identity, root, login = false) {
       shutdown();
     };
     const metadata = await readRecord(launcherPackage);
+    status.launcherVersion = metadata.version;
     let notifyControl;
     let requestDirect;
     dsh = await createSupervisorRuntime({ path, identity, entry: dshEntry, signal, credentialFile,
@@ -60,6 +74,7 @@ export async function supervise(path, identity, root, login = false) {
       onStartupFailure(reason, file) { status.startupFailure = reason; status.startupLog = file; },
       changed: () => {
         if (dsh) status = { ...status, dshState: dsh.state() };
+        publish();
         direct?.changed();
         notifyControl?.();
       },
@@ -126,9 +141,11 @@ export async function supervise(path, identity, root, login = false) {
           renewal.connected();
         }
         status = { ...status, ...change, connected: !signal.aborted && !!change.connected };
+        publish();
         if (change.revoked) revoked(error);
       },
     }).then(() => { if (!signal.aborted) shutdown(); });
+    status.initialized = true;
     await new Promise(resolve => {
       if (signal.aborted) resolve();
       else signal.addEventListener("abort", resolve, { once: true });
@@ -137,7 +154,7 @@ export async function supervise(path, identity, root, login = false) {
     shutdown();
     try {
       await Promise.all([direct?.close(), dsh?.stop()]);
-      await Promise.allSettled([control, renewal?.done, startup]);
+      await Promise.allSettled([control, renewal?.done, startup, published]);
     } finally {
       await unlink(credentialFile).catch(() => {});
       await closeLocal?.();

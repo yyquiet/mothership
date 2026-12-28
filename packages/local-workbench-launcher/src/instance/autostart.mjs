@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { isatty } from "node:tty";
 import { LauncherError } from "../diagnostics.mjs";
@@ -7,7 +7,7 @@ import { readIdentity, withPairLock } from "./identity.mjs";
 import { acquireLock, readRecord, writePrivate } from "./storage.mjs";
 
 // stdin belongs to the bootstrap script / pairing code. Read only from a real console.
-function askAtTerminal() {
+async function askAtTerminal() {
   const output = process.stderr.isTTY ? process.stderr : process.stdout;
   if (!output.isTTY) return;
   let fd;
@@ -16,17 +16,25 @@ function askAtTerminal() {
   catch { return; }
   try {
     if (!isatty(fd)) return;
-    const buffer = Buffer.alloc(256);
-    for (;;) {
-      writeSync(output.fd, text("AUTOSTART_ASK"));
-      const n = readSync(fd, buffer, 0, buffer.length, null);
-      if (!n) return;
-      const input = buffer.toString("utf8", 0, n);
-      if (!input.endsWith("\n") || input.trim().length > 3) return;
-      if (/^(?:y|yes)?$/i.test(input.trim())) return true;
-      if (/^no?$/i.test(input.trim())) return false;
-    }
+    return await promptAutostart(output, buffer => readSync(fd, buffer, 0, buffer.length, null));
   } finally { closeSync(fd); }
+}
+
+/** Use Node's Unicode TTY stream and flush before the synchronous console read.
+ * Writing raw UTF-8 bytes to the descriptor corrupts Chinese on Windows CP936. */
+export async function promptAutostart(output, read, lang) {
+  const buffer = Buffer.alloc(256);
+  for (;;) {
+    await new Promise((resolve, reject) => {
+      output.write(text("AUTOSTART_ASK", lang), error => error ? reject(error) : resolve());
+    });
+    const n = read(buffer);
+    if (!n) return;
+    const input = buffer.toString("utf8", 0, n);
+    if (!input.endsWith("\n") || input.trim().length > 3) return;
+    if (/^(?:y|yes)?$/i.test(input.trim())) return true;
+    if (/^no?$/i.test(input.trim())) return false;
+  }
 }
 
 async function readSetting(item, key) {

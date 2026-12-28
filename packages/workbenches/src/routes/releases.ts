@@ -1,19 +1,25 @@
 import { Elysia } from "elysia";
 import { readReleases, rootPath } from "../services/releases";
 
+function revalidate(request: Request, body: string | Blob, etag: string, contentType: string) {
+  const headers = { "Content-Type": contentType, ETag: etag, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" };
+  const matches = request.headers.get("If-None-Match")?.split(",").some(value => {
+    const tag = value.trim();
+    return tag === "*" || tag === etag || tag === "W/" + etag;
+  });
+  return matches ? new Response(null, { status: 304, headers }) : new Response(body, { headers });
+}
+
 /** Mounts only the published manifest and its named local artifacts, with no generic file server. */
 export async function releaseRoutes(configPath: string, platformOrigin: string) {
-  const { scripts, manifestText, etag, published, launcher, runtime } = await readReleases(configPath, platformOrigin);
+  const { scripts, managerScripts, manifestText, etag, published, launcher, runtime } = await readReleases(configPath, platformOrigin);
   const type = "Content-Type";
   const cache = "Cache-Control";
   const path = rootPath + "/v1";
   const plugin = new Elysia({ name: "mothership.local-workbench.releases" })
     .get(path + "/bootstrap.sh", () => new Response(scripts.sh, { headers: { [type]: "text/plain; charset=utf-8", [cache]: "no-cache" } }))
     .get(path + "/bootstrap.ps1", () => new Response(scripts.ps1, { headers: { [type]: "text/plain; charset=utf-8", [cache]: "no-cache" } }))
-    .get(path + "/release.json", ({ request }) => {
-      const headers = { [type]: "application/json", ETag: etag, [cache]: "no-cache" };
-      return request.headers.get("If-None-Match") === etag ? new Response(null, { status: 304, headers }) : new Response(manifestText, { headers });
-    })
+    .get(path + "/release.json", ({ request }) => revalidate(request, manifestText, etag, "application/json"))
     .get(rootPath + "/releases/:releaseId/:file", ({ request }) => {
       const entry = published.get(new URL(request.url).pathname);
       if (!entry) return new Response(null, { status: 404 });
@@ -28,5 +34,8 @@ export async function releaseRoutes(configPath: string, platformOrigin: string) 
       if (!match || start >= size || start > end) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
       return new Response(entry.file.slice(start, end + 1), { status: 206, headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}` } });
     });
+  for (const script of managerScripts) {
+    plugin.get(path + "/" + script.name, ({ request }) => revalidate(request, script.body, script.etag, "text/plain; charset=utf-8"));
+  }
   return { plugin, launcher, runtime };
 }

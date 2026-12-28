@@ -33,6 +33,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
   }
   const { manage } = runtime;
   const path = "/api/v1/extensions/:id/operations/:operation";
+  const file = "/api/v1/extensions/:id/files/:ticket";
   const configPath = "/api/v1/extensions/:id/configurations/:scope";
   async function configuration(request: Request, id: string, scope: string) {
     const user = await principal(request);
@@ -61,7 +62,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     })
     .get("/api/console-extensions/:id/events", async ({ request, params, query }) => {
       const user = await actor(request, true);
-      const filter = z.strictObject({ feature: z.string().max(64).optional(), actor: z.string().max(256).optional(),
+      const filter = z.strictObject({ entry: z.string().max(75).optional(), actor: z.string().max(256).optional(),
         action: z.string().max(64).optional(), page: z.coerce.number().int().min(1).max(100000).default(1) }).safeParse(query);
       if (!z.uuid().safeParse(params.id).success || !filter.success)
         throw new ExtensionError(422, "Invalid audit filter.", "EXTENSION_AUDIT_FILTER_INVALID");
@@ -71,14 +72,6 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
         if (!can(user, "model.read")) delete details.modelId;
       }
       return result;
-    })
-    .get("/api/console-extensions/service-bindings", async ({ request }) => {
-      await actor(request, true);
-      return runtime.serviceBindings();
-    })
-    .put("/api/console-extensions/service-bindings", async ({ request, body }) => {
-      const user = await actor(request, true);
-      return manage.write(() => runtime.configureBinding(body, user.userId));
     })
     .post("/api/console-extensions/restart", async ({ request, body }) => manage.restart(await actor(request, true), body))
     .post("/api/console-extensions/:id/worker-retries", async ({ request, params, body }) => {
@@ -171,14 +164,14 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     .get("/api/v1/extensions/:id/assets/:digest", async ({ request, params }) =>
       runtime.asset(await principal(request), params.id, params.digest),
     )
+    .get(file, ({ request, params }) => runtime.transfer(() => principal(request), request, params.id, params.ticket))
+    .put(file, ({ request, params }) => manage.write(() => runtime.transfer(() => principal(request), request, params.id, params.ticket)),
+      { parse: "none" })
     .get(path, async ({ request, params }) => runtime.call(() => principal(request), request, params.id, params.operation, {}))
     .post(path, async ({ request, params, body }) =>
       manage.write(async () => runtime.call(() => principal(request), request, params.id, params.operation, body)),
     )
     .post(`${path}/stream`, async ({ request, params, body }) =>
       runtime.call(() => principal(request), request, params.id, params.operation, body, true),
-    )
-    .put(path, async ({ request, params, body }) =>
-      manage.write(async () => runtime.call(() => principal(request), request, params.id, params.operation, body)),
     );
 }

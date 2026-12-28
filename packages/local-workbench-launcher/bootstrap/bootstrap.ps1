@@ -25,6 +25,7 @@ trap {
   }
   throw $failure
 }
+# BEGIN COMMAND ARGUMENTS
 $idPattern = '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z'
 if ($args.Count -or $Action -cnotin @("pair", "resume", "stop", "status", "toggle-autostart")) { throw $failure }
 if ($Platform -cnotmatch '^https?://[a-z0-9.-]+(:[0-9]{1,5})?\z') { $failure = Message "平台地址无效。" "Invalid platform origin."; throw $failure }
@@ -41,6 +42,7 @@ if ($Action -eq "pair") {
   if (!(Test-Path -LiteralPath $project -PathType Container)) { throw $failure }
 }
 
+# END COMMAND ARGUMENTS
 $failure = Message "无法设置工作台目录。请检查本机权限。" "Cannot prepare the workspace directory. Check local permissions."
 $root = Join-Path $env:LOCALAPPDATA "Mothership\LocalWorkbenches"
 if ($env:MOTHERSHIP_LOCAL_WORKBENCH_ROOT) {
@@ -130,6 +132,7 @@ if ($null -eq $runtimePath) {
     }
   }
 }
+# START COMMAND
 $failure = Message "无法运行启动器。请重新执行控制台命令。" "Cannot start the launcher. Retry the console command."
 $previousPath = $env:PATH
 $previousMessages = $env:LC_MESSAGES
@@ -139,7 +142,7 @@ try {
   $env:PATH = (Split-Path $runtimePath) + ";" + $env:PATH
   if ($Action -eq "pair") { $env:MOTHERSHIP_BOOTSTRAP_PROJECT = $project }
   # Node's native argument parser on Windows PowerShell 5.1 is sensitive to script whitespace and quotes.
-  $evaluate = "import('data:text/javascript;base64,@INSTALLER_BASE64@')"
+  $evaluate = "import('data:text/javascript;base64,@INSTALLER_BASE64@').then(m=>m.bootstrap())"
   $Code | & $runtimePath --input-type=module --eval $evaluate -- $root $npmPath $Platform $Action $Workbench $Pairing
   if ($LASTEXITCODE -ne 0) {
     # An interactive ScriptBlock must never exit the user's PowerShell process.

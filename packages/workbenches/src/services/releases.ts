@@ -8,6 +8,8 @@ export const rootPath = "/downloads/local-workbench";
 const fileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const asset = z.object({ url: z.string(), sha256: digest, bytes: z.number().int().positive() });
+const script = z.strictObject({ bytes: z.int().positive().max(512 * 1024), sha256: digest });
+const management = z.strictObject({ format: z.literal(1), cmd: script, sh: script, menu: script });
 const runtime = z.strictObject({
   format: z.literal(1), bootstrapApi: z.literal(1), dshVersion: z.string().regex(/^[0-9][a-zA-Z0-9.+-]{0,63}$/),
   sha256: digest, bytes: z.int().positive().max(32 * 1024 * 1024), baseSha256: digest, keyId: digest,
@@ -17,7 +19,7 @@ const runtime = z.strictObject({
 /** Signed by the release builder. The launcher's pinned public key authenticates the complete descriptor. */
 export type LocalRuntimeRelease = z.infer<typeof runtime>;
 const release = z.object({
-  runtime: runtime.optional(), autostart: z.boolean().optional(),
+  runtime: runtime.optional(), autostart: z.boolean().optional(), management: management.optional(),
   format: z.literal(1), releaseId: z.string().regex(fileName), launcherVersion: z.string(), dshVersion: z.string(),
   nodeVersion: z.string(), pnpmVersion: z.string(), npmRegistry: z.string().url(),
   targets: z.array(z.object({ os: targetOS, arch: z.enum(["arm64", "x64"]), launcher: asset, node: asset, lockfile: asset })).min(1),
@@ -27,6 +29,7 @@ export interface LauncherRelease {
   version: string;
   systems: TargetOS[];
   autostart: boolean;
+  management?: true;
 }
 
 /** Only compare known launcher versions. Runtime-only builds also rotate releaseId. */
@@ -60,6 +63,19 @@ export async function readReleases(configPath: string, platformOrigin: string) {
   const { text: manifestText, info } = await readManifest("v1/release.json");
   const etag = '"' + new Bun.CryptoHasher("sha256").update(manifestText).digest("hex") + '"';
   const scripts = { sh: await file("v1/bootstrap.sh"), ps1: await file("v1/bootstrap.ps1") };
+  // The v1 paths are mutable. Keep the verified bytes with this manifest across disk promotions.
+  const managerScripts = [];
+  if (info.management) {
+    for (const [name, key] of [["manage.cmd", "cmd"], ["manage.sh", "sh"], ["manage.mjs", "menu"]] as const) {
+      const { bytes, sha256 } = info.management[key];
+      const source = await file("v1/" + name);
+      if (source.size !== bytes) throw Error("Local workbench management script size mismatch");
+      const content = await source.bytes();
+      if (content.length !== bytes || new Bun.CryptoHasher("sha256").update(content).digest("hex") !== sha256)
+        throw Error("Local workbench management script digest mismatch");
+      managerScripts.push({ name, body: new Blob([content]), etag: '"' + sha256 + '"' });
+    }
+  }
   const published = new Map<string, { file: Bun.BunFile; etag: string }>();
   async function addAssets(info: z.infer<typeof release>) {
     if (info.runtime) {
@@ -99,6 +115,6 @@ export async function readReleases(configPath: string, platformOrigin: string) {
     await addAssets(previous.info);
   }
   const launcher: LauncherRelease = { version: info.launcherVersion, systems: info.targets.map(target => target.os),
-    autostart: info.autostart === true };
-  return { manifestText, etag, scripts, published, launcher, runtime: info.runtime };
+    autostart: info.autostart === true, ...(info.management && { management: true }) };
+  return { manifestText, etag, scripts, managerScripts, published, launcher, runtime: info.runtime };
 }

@@ -137,7 +137,7 @@ test("业务异常和请求超时不重启进程，错误不透传私密内容",
   } finally { await instance.close(); }
 });
 
-const config = { revision: 1, values: {}, pending: [], configured: [] };
+const config = { revision: 1, values: {}, configured: [] };
 const access = (): Access => ({
   authorize: async () => {},
   config: { read: async () => config }, secrets: { get: async () => undefined },
@@ -208,15 +208,39 @@ test("安装间并发额度独立，满载时拒绝新调用，完成后归还�
   } finally { gate.resolve(); await Promise.all([one.close(), two.close()]); }
 });
 
-test("仅声明普通聊天时 Worker 不暴露流式方法，直接请求也被宿主拒绝", async () => {
-  const instance = worker(`export function activate(){return {handlers:{run:({models}) => typeof models.stream}}}`);
-  const bind = () => ({ ...access(), models: { async chat() { return { content: "普通回答" }; } } });
+test("资源整空间代理只允许单路径读请求，拒绝伪造空间、写入、删除和上传", async () => {
+  const caps = new Capabilities({ authorize: async () => {}, resourceStorage: {
+    list: async () => ["file"], read: async path => path, readBytes: async () => null, stat: async () => ({ size: 4 }),
+    createDownloadTicket: async path => ({ url: "/" + path, size: 4, expiresAt: 1000 }),
+  } }, signal());
+  for (const method of ["read", "readBytes", "list", "stat", "download"]) {
+    await expect(caps.handle(method, [])).rejects.toMatchObject({ status: 403 });
+    await expect(caps.handle(method, ["other", "file"])).rejects.toMatchObject({ status: 403 });
+  }
+  await expect(caps.handle("write", ["file", "data"])).rejects.toMatchObject({ status: 403 });
+  await expect(caps.handle("upload", ["file", 4])).rejects.toMatchObject({ status: 403 });
+  for (const method of ["delete", "exists"]) await expect(caps.handle(method, ["file"])).rejects.toMatchObject({ status: 403 });
+  const unbound = new Capabilities({ authorize: async () => {} }, signal());
+  await expect(unbound.handle("download", ["file"])).rejects.toMatchObject({ status: 403 });
+});
+
+test("一个模型代理同时支持普通和流式方法，未声明时两者都不可用", async () => {
+  const instance = worker(`export function activate(){return {handlers:{async run({models}) {
+    if (!models) return "none";
+    let text = (await models.chat({})).content;
+    for await (const part of models.stream({})) text += part.content;
+    return text;
+  }}}}`);
+  const bind = () => ({ ...access(), models: {
+    async chat() { return { content: "普通" }; },
+    async *stream() { yield { content: "流式" }; },
+  } });
   try {
     await instance.start();
-    expect(await instance.channel.request(call("probe"), signal(), bind)).toBe("undefined");
-    const caps = new Capabilities(bind(), signal());
-    await expect(caps.handle("stream", [{}])).rejects.toMatchObject({ status: 403 });
-    expect(await caps.handle("chat", [{}])).toEqual({ content: "普通回答" });
+    expect(await instance.channel.request(call("probe"), signal(), bind)).toBe("普通流式");
+    expect(await instance.channel.request(call("probe"), signal(), access)).toBe("none");
+    const caps = new Capabilities(access(), signal());
+    for (const method of ["chat", "stream"]) await expect(caps.handle(method, [{}])).rejects.toMatchObject({ status: 403 });
   } finally { await instance.close(); }
 });
 
@@ -318,7 +342,7 @@ test("流按需推进，调用完成后旧代理失效，重新读取时执行�
   let allowed = true;
   const bind = (): Access => ({
     authorize: async () => { if (!allowed) throw Error("denied"); },
-    config: { read: async () => ({ revision: 1, values: {}, pending: [], configured: [] }) },
+    config: { read: async () => ({ revision: 1, values: {}, configured: [] }) },
     secrets: { get: async () => undefined },
   });
   try {

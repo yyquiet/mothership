@@ -20,17 +20,8 @@ export function validateSelection(candidate: Candidate, history: Candidate[], se
   }
 }
 
-/** Match retained data without loading or executing either the old or the new package. */
-export function validateReinstall(manifest: Manifest, retained: readonly ResourceProtocol[]) {
-  for (const prior of retained) {
-    const next = manifest.resources.find((resource) => resource.key === prior.key);
-    if (
-      !next ||
-      next.protocol !== prior.protocol ||
-      next.tool !== prior.tool ||
-      !isDeepStrictEqual(next.fields, prior.fields) ||
-      !isDeepStrictEqual(next.inputs, prior.inputs)
-    )
-      throw new ExtensionError(409, "保留资源的类型或工具协议不兼容：" + prior.key, "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE");
-  }
+/** 不改变文件范围时无需为普通换包加载所有保留定义。 */
+export function changesStorage(manifest: Manifest, prior: ResourceProtocol) {
+  const next = manifest.resources.find(resource => resource.key === prior.key);
+  return !!next && !isDeepStrictEqual(next.storage, prior.storage);
 }

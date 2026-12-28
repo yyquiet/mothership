@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { releaseRoutes } from "../releases";
@@ -80,6 +80,101 @@ test("only a bounded runtime pinned to the current release is recommended and se
       await descriptor(patch);
       await expect(releaseRoutes(dir, origin)).rejects.toThrow();
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+const managerScripts = {
+  "manage.cmd": "@echo off\r\necho 管理\r\n",
+  "manage.sh": "#!/bin/sh\necho 连接\n",
+  "manage.mjs": "export const menu = '工作台';\n",
+};
+function descriptor(content: string) {
+  return { bytes: Buffer.byteLength(content), sha256: new Bun.CryptoHasher("sha256").update(content).digest("hex") };
+}
+const management = { format: 1, cmd: descriptor(managerScripts["manage.cmd"]), sh: descriptor(managerScripts["manage.sh"]),
+  menu: descriptor(managerScripts["manage.mjs"]) };
+
+async function prepareManager(dir: string) {
+  const { manifest } = await build(dir, "current", "launcher");
+  const v1 = join(dir, "v1");
+  await mkdir(v1);
+  await Promise.all(Object.entries({ ...managerScripts, "bootstrap.sh": "sh", "bootstrap.ps1": "ps", "manage.private": "private" })
+    .map(([name, content]) => writeFile(join(v1, name), content)));
+  return (info?: object) => writeFile(join(v1, "release.json"), JSON.stringify({ ...manifest, management: info }));
+}
+
+test("only a current management declaration publishes the three verified scripts and their ETags", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mothership-manager-test-"));
+  try {
+    const publish = await prepareManager(dir);
+    const previous = await build(dir, "old", "old launcher");
+    await writeFile(join(dir, "releases/old/release.json"), JSON.stringify({ ...previous.manifest,
+      management: { ...management, menu: descriptor("old menu") } }));
+    const get = (name: string, etag?: string) => new Request(origin + base + "/v1/" + name,
+      { headers: etag ? { "If-None-Match": etag } : {} });
+    await publish();
+    const legacy = await releaseRoutes(dir, origin);
+    expect(legacy.launcher.management).toBeUndefined();
+    for (const name of Object.keys(managerScripts)) expect((await legacy.plugin.handle(get(name))).status).toBe(404);
+    const oldETag = (await legacy.plugin.handle(get("release.json"))).headers.get("etag")!;
+
+    await publish(management);
+    const { plugin, launcher } = await releaseRoutes(dir, origin);
+    const manifest = await plugin.handle(get("release.json", oldETag));
+    expect(manifest.status).toBe(200);
+    expect(await manifest.json()).toMatchObject({ management });
+    expect((await plugin.handle(get("release.json", manifest.headers.get("etag")!))).status).toBe(304);
+    expect((await plugin.handle(get("manage.private"))).status).toBe(404);
+    for (const [name, content] of Object.entries(managerScripts)) {
+      // A promotion on disk must not mix the new bytes with an already published manifest.
+      await writeFile(join(dir, "v1", name), "replacement");
+      const result = await plugin.handle(get(name, '"old"'));
+      expect(result.status).toBe(200);
+      expect(await result.text()).toBe(content);
+      expect(result.headers.get("cache-control")).toBe("no-cache");
+      expect(result.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+      expect(result.headers.get("x-content-type-options")).toBe("nosniff");
+      const etag = '"' + descriptor(content).sha256 + '"';
+      expect(result.headers.get("etag")).toBe(etag);
+      const cached = await plugin.handle(get(name, etag));
+      expect(cached.status).toBe(304);
+      expect(cached.headers.get("etag")).toBe(etag);
+      expect(await cached.text()).toBe("");
+      expect((await plugin.handle(get(name, '"old", W/' + etag))).status).toBe(304);
+    }
+    expect(launcher.management).toBe(true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("management rejects incomplete descriptors, arbitrary paths, oversized or mismatched bytes and symlinks", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mothership-manager-test-"));
+  try {
+    const publish = await prepareManager(dir);
+    for (const patch of [{ format: 2 }, { cmd: undefined }, { sh: { ...management.sh, url: "manage.private" } },
+      { menu: { ...management.menu, bytes: management.menu.bytes - 1 } }, { cmd: { ...management.cmd, sha256: "a".repeat(64) } },
+      { sh: { ...management.sh, sha256: management.sh.sha256.toUpperCase() } }]) {
+      await publish({ ...management, ...patch });
+      await expect(releaseRoutes(dir, origin)).rejects.toThrow();
+    }
+    const menu = join(dir, "v1/manage.mjs");
+    const limit = "x".repeat(512 * 1024);
+    await writeFile(menu, limit);
+    await publish({ ...management, menu: descriptor(limit) });
+    expect((await releaseRoutes(dir, origin)).launcher.management).toBe(true);
+    const oversized = limit + "x";
+    await writeFile(menu, oversized);
+    await publish({ ...management, menu: descriptor(oversized) });
+    await expect(releaseRoutes(dir, origin)).rejects.toThrow();
+    await publish(management);
+    await rm(menu);
+    await expect(releaseRoutes(dir, origin)).rejects.toThrow();
+    await writeFile(join(dir, "private"), managerScripts["manage.mjs"]);
+    await symlink("../private", menu);
+    await expect(releaseRoutes(dir, origin)).rejects.toThrow();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

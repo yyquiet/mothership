@@ -28,8 +28,6 @@ export interface Dependencies {
   /** undefined 表示调度中心关闭或该任务未注册。 */
   scheduleEnabled?(id: string, key: string): boolean | undefined;
   models?: {
-    /** 默认只查本地授权和预算配置。仅展示时传入预览期限，额外读取消费额。 */
-    issues(id: string, preview?: AbortSignal): Promise<import("../contracts").ModelIssue[]>;
     chat(
       installationId: string,
       generation: string,
@@ -52,7 +50,7 @@ export interface Dependencies {
   protocols?: (
     installationId: string,
     connection?: PostgresJsDatabase,
-  ) => Promise<ReadonlyArray<Pick<Manifest["resources"][number], "key" | "protocol" | "fields" | "inputs" | "tool">>>;
+  ) => Promise<ReadonlyArray<Pick<Manifest["resources"][number], "key" | "storage">>>;
 }
 /** 请求内的成员身份只由 identity 按会话账号和目标组织解析。 */
 export type ExtensionActor = Actor & { member?: ExtensionMember };

@@ -9,12 +9,9 @@ import { activationFailure, publicLoadFailure, type LoadFailure } from "../../er
 import type { Row } from "../../repositories/installations";
 import type { Dependencies } from "../../types";
 import { createRuntime } from "../runtime";
-import { management } from "../management";
-import { emptyPolicy } from "../service-plan";
-import { inspect } from "../archive";
+import { inspect, readArchive, saveArchive, verifyOrRepairArchive } from "../archive";
+import { crc32 } from "node:zlib";
 import { invoke } from "../operations";
-
-const noServices = async () => ({ policy: emptyPolicy(), revision: 0, nodes: [] });
 
 const origin = "http://localhost";
 const actor = { userId: "admin", email: "test@example.test", platformAdmin: false, permissions: { "extension.manage": "all" } } as const;
@@ -42,16 +39,23 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     const invalid = await upload(origin, new File(["private-input"], "private-name.zip"));
     expect(invalid).toMatchObject({ status: 422, code: "EXTENSION_PACKAGE_INVALID" });
     expect(JSON.stringify(invalid)).not.toContain("private");
-    // SDK ZIPs store uncompressed entries. Exercise manifest checks before the canonical byte comparison.
+    // 改写 SDK 的首个无压缩条目，保持两处 CRC 一致，单独测试清单拒绝原因。
     for (const [original, replacement, code, expectedParams] of [
+      ['"description":"demo"', '"description":"    "', "EXTENSION_TOOL_INVALID", undefined],
       ['"format":2', '"format":1', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
-      ['"^2"', '"^3"', "EXTENSION_SDK_VERSION_INCOMPATIBLE", { declared: "^3", current: "2.0.0" }],
+      ['"name":"Sample"', '"host":"secret"', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
       ['"fixture"', '"INVALID"', "EXTENSION_CONTRACT_INVALID", { location: "manifest.json" }],
     ] as const) {
-      const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", host: "^2", version: "1.0.0", contributes: { directory: true } }));
+      const resource = { key: "report", title: "Report", description: "demo", tool: "query", protocol: 1, fields: {}, inputs: {} };
+      const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", version: "1.0.0",
+        contributes: { resources: [resource] } }, "export function activate(){}"));
       const offset = bytes.indexOf(original);
       expect(offset).toBeGreaterThan(0);
       bytes.write(replacement, offset);
+      const start = 30 + bytes.readUInt16LE(26);
+      const crc = crc32(bytes.subarray(start, start + bytes.readUInt32LE(18)));
+      bytes.writeUInt32LE(crc, 14);
+      bytes.writeUInt32LE(crc, bytes.readUInt32LE(bytes.length - 6) + 16);
       const result = await upload(origin, new File([bytes], "fixture.zip"));
       expect(result).toMatchObject({ status: 422, code });
       const failure = activationFailure(inspectError(bytes), "EXTENSION_ARCHIVE_READ_FAILED");
@@ -89,11 +93,24 @@ function archives(objects: Map<string, Uint8Array>) {
   } as Dependencies["objectStore"];
 }
 
+test("预检、确认和存储回读绑定原始 ZIP 摘要，包括时间戳", async () => {
+  const bytes = pack({ name: "Sample", key: "fixture", version: "1.0.0", contributes: { directory: true } });
+  const changed = Buffer.from(bytes);
+  changed.writeUInt16LE(1, 10);
+  changed.writeUInt16LE(1, changed.readUInt32LE(changed.length - 6) + 12);
+  const first = inspect(bytes), second = inspect(changed);
+  expect(first.manifest).toEqual(second.manifest);
+  expect(second.digest).not.toBe(first.digest);
+  const store = archives(new Map([["console-extensions/" + first.digest + ".zip", changed]]));
+  await expect(saveArchive(store, changed, first.digest)).rejects.toMatchObject({ code: "EXTENSION_CONFIRMATION_MISMATCH" });
+  await expect(readArchive(store, first.digest)).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
+});
+
 test("启动按宿主阶段归类，加载失败不会发布代次，正常包仍可激活", async () => {
   const objects = new Map<string, Uint8Array>();
   const rows: Row[] = [];
   function add(key: string, options: Record<string, unknown> = {}, server?: string) {
-    const bytes = pack({ key, name: key, host: "^2", version: "1.0.0", contributes: { directory: true, ...options } }, server);
+    const bytes = pack({ key, name: key, version: "1.0.0", contributes: { directory: true, ...options } }, server);
     const { digest } = inspect(bytes);
     objects.set("console-extensions/" + digest + ".zip", bytes);
     const row: Row = { key, id: key, desired: digest, generation: null, running: null, failure: null,
@@ -116,7 +133,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     const runtime = createRuntime({ ...deps, safe, objectStore: archives(objects) });
     // Stop at the publication boundary. No database or object storage writes.
     runtime.repo.all = (() => Promise.resolve(rows)) as unknown as typeof runtime.repo.all;
-    runtime.repo.bindings.snapshot = noServices;
+
     let failures: ReadonlyMap<string, LoadFailure> = new Map();
     let active: string[] = [];
     runtime.repo.publish = async (_, published, errors) => {
@@ -145,35 +162,13 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
   } });
 });
 
-test("管理摘要和重启确认使用待生效提供方所在的修订", async () => {
-  const host = createRuntime(deps);
-  host.repo.list = async () => [{ id: "client", key: "client", failure: { code: "EXTENSION_SERVICE_REQUIRED" }, history: [],
-    revision: 1, configRevision: 0, desired: "client", running: null, bindings: 0, cleanupPending: false, uninstalled: false }];
-  host.repo.bindings.state = async () => ({ id: "state", policy: emptyPolicy(), revision: 1 });
-  let revision = 2;
-  const manage = management(deps, host.repo, () => undefined, () => undefined, () => ({ revision: 0, failures: [],
-    pendingProviders: async () => ({ revision, providers: new Map([["client", revision === 2 ? "alpha" : "beta"]]) }),
-  }));
-  try {
-    const first = await manage.summary(actor);
-    expect(first.serviceRevision).toBe(2);
-    expect(first.items[0].pendingProvider).toBe("alpha");
-    revision++;
-    const second = await manage.summary(actor);
-    expect(second.serviceRevision).toBe(3);
-    expect(second.items[0].pendingProvider).toBe("beta");
-    expect(second.restart.snapshot).not.toBe(first.restart.snapshot);
-  } finally { await host.close(); }
-});
-
 function missingProvider() {
-  const service = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
-  const bytes = pack({ key: "reader", version: "1.0.0", host: "^2", name: "阅读", services: { consumes: { docs: service } },
-    features: { read: { name: "read", requires: ["services.docs"] } },
-    contributes: { operations: [{ key: "read", feature: "read", method: "GET", ...service.methods.read }] },
+  const service = { contract: "docs.read", methods: { read: { output: z.strictObject({}) } } };
+  const bytes = pack({ key: "reader", version: "1.0.0", name: "阅读", services: { consumes: { docs: service } },
+    contributes: { operations: [{ key: "read", services: ["docs"], method: "GET", ...service.methods.read }] },
   }, `export function activate(){return {handlers:{read:()=>({})}}}`);
   const client = inspect(bytes);
-  const docs = inspect(pack({ key: "docs", version: "1.0.0", host: "^2", name: "文档", services: { provides: { docs: service } },
+  const docs = inspect(pack({ key: "docs", version: "1.0.0", name: "文档", services: { provides: { docs: service } },
     contributes: {} }, `export function activate(){return {services:{docs:{read:()=>({})}}}}`));
   const nodes = [client, docs].map(({ manifest, contracts }) => ({ id: crypto.randomUUID(), key: manifest.key,
     services: manifest.services, signatures: contracts.services }));
@@ -183,33 +178,32 @@ function missingProvider() {
   const objects = new Map([[`console-extensions/${client.digest}.zip`, bytes]]);
   const host = createRuntime({ ...deps, objectStore: archives(objects) });
   host.repo.all = (() => Promise.resolve(rows)) as unknown as typeof host.repo.all;
-  host.repo.bindings.snapshot = async () => ({ ...await noServices(), nodes });
+
   return { host, nodes, rows, objects };
 }
 
-test.serial("必选提供方缺失归档时不启动调用方，也不向未提交的清理记录写回执", async () => {
+test.serial("提供方缺失归档时仍启动调用方，也不向未提交的清理记录写回执", async () => {
   const { host, rows } = missingProvider();
   const launch = spyOn(ExtensionWorker.prototype, "start");
   const record = spyOn(host.repo, "recordCleanup");
   host.repo.publish = async (_, active, failures) => {
-    expect(active).toEqual([]);
-    expect(failures.get(rows[0].id)?.params?.reason).toBe("PROVIDER");
+    expect(active.map(item => item.id)).toEqual([rows[0].id]);
+    expect(failures.has(rows[0].id)).toBe(false);
     expect(failures.get(rows[1].id)?.code).toBe("EXTENSION_ARCHIVE_MISSING");
   };
   try {
     await host.start();
-    expect(launch).not.toHaveBeenCalled();
+    expect(launch).toHaveBeenCalledTimes(1);
     expect(record).not.toHaveBeenCalled();
   } finally { record.mockRestore(); launch.mockRestore(); await host.close(); }
 });
 
 test.serial("已握手且可发布的实例在发布失败时释放未完成，再次关闭只重试未完成的写入", async () => {
   const { host, rows } = missingProvider();
-  // 将必选服务换成同一签名的内置实现，确保调用方进入发布集合，而非提前被依赖检查撤销。
-  const snapshot = await host.repo.bindings.snapshot();
-  const [reader, docs] = snapshot.nodes;
+
+  const [reader] = rows;
   rows.pop();
-  host.repo.bindings.snapshot = async () => ({ ...snapshot, nodes: [reader, { ...docs, id: "builtin:docs" }] });
+
   const error = Error("publication aborted");
   host.repo.publish = async (_, active) => {
     expect(active.map(item => item.id)).toEqual([reader.id]);
@@ -229,13 +223,11 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
   const { host, rows, objects } = missingProvider();
   const row = rows[0];
   rows.pop();
-  const snapshot = await host.repo.bindings.snapshot();
-  host.repo.bindings.snapshot = async () => ({ ...snapshot, nodes: [snapshot.nodes[0], { ...snapshot.nodes[1], id: "builtin:docs" }] });
+
   function store(version: string, body: string) {
-    const bytes = pack({ key: row.key, version, host: "^2", name: "阅读",
-      features: { read: { name: "read", requires: ["services.docs"] } },
-      contributes: { operations: [{ key: "read", feature: "read", method: "GET", output: z.strictObject({}) }] },
-      services: { consumes: { docs: { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } } } },
+    const bytes = pack({ key: row.key, version, name: "阅读",
+      contributes: { operations: [{ key: "read", services: ["docs"], method: "GET", output: z.strictObject({}) }] },
+      services: { consumes: { docs: { contract: "docs.read", methods: { read: { output: z.strictObject({}) } } } } },
     }, `export function activate(){return {handlers:{read(){${body}}}}}`);
     const { digest } = inspect(bytes);
     objects.set(`console-extensions/${digest}.zip`, bytes);
@@ -272,12 +264,12 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
   } finally { launch.mockRestore(); await host.close(); }
 });
 
-test.serial("目标无法握手时不启动上游，不发布虚假绑定", async () => {
+test.serial("提供方无法握手时仍独立发布上游", async () => {
   const { host, rows, objects } = missingProvider();
   const [reader, store] = rows;
-  const docs = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
+  const docs = { contract: "docs.read", methods: { read: { output: z.strictObject({}) } } };
   const install = (version: string) => {
-    const bytes = pack({ key: store.key, version, name: "文档", host: "^2", contributes: {},
+    const bytes = pack({ key: store.key, version, name: "文档", contributes: {},
       services: { provides: { docs } } }, `export function activate(){throw Error('unavailable')}`);
     const { digest } = inspect(bytes);
     objects.set(`console-extensions/${digest}.zip`, bytes);
@@ -285,27 +277,26 @@ test.serial("目标无法握手时不启动上游，不发布虚假绑定", asyn
   };
   store.desired = install("2.0.0");
   store.running = install("1.0.0");
-  host.repo.publish = async (_, active, failures, blocked, binding) => {
-    expect(active).toEqual([]);
+  host.repo.publish = async (_, active, failures, blocked) => {
+    expect(active.map(item => item.id)).toEqual([reader.id]);
     expect(failures.get(store.id)?.code).toBe("EXTENSION_ACTIVATION_FAILED");
-    expect(failures.get(reader.id)?.code).toBe("EXTENSION_SERVICE_REQUIRED");
+    expect(failures.has(reader.id)).toBe(false);
     expect(blocked.size).toBe(0);
-    expect(binding?.policy).toEqual({});
   };
   const start = spyOn(ExtensionWorker.prototype, "start");
   try {
     await host.start();
-    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(2);
   } finally { start.mockRestore(); await host.close(); }
 });
 
 test("停用回执和首次对账都断线时，恢复连接后只清理一次，不重放停用", async () => {
-  const bytes = pack({ key: "offline", name: "离线", host: "^2", version: "1.0.0", contributes: { directory: true } });
+  const bytes = pack({ key: "offline", name: "离线", version: "1.0.0", contributes: { directory: true } });
   const row = { id: crypto.randomUUID(), key: "offline", desired: inspect(bytes).digest, revision: 1,
     configRevision: 0, sealed: null, runtimeCleanup: null } as Row;
   const host = createRuntime({ ...deps, objectStore: archives(new Map([[`console-extensions/${row.desired}.zip`, bytes]])) });
   host.repo.all = (() => Promise.resolve([row])) as unknown as typeof host.repo.all;
-  host.repo.bindings.snapshot = noServices;
+
   host.repo.publish = async (_, active) => { expect(active.map(item => item.id)).toEqual([row.id]); };
   let attempts = 0, reads = 0;
   const cleaned = Promise.withResolvers<void>();
@@ -326,12 +317,12 @@ test("停用回执和首次对账都断线时，恢复连接后只清理一次�
   } finally { await host.close(); }
 });
 
-test("功能准入期间账号、权限、成员代次或安装变化，普通和流式操作都不能进入 Worker", async () => {
+test("派发前账号、权限、成员代次或安装变化，普通和流式操作都不能进入 Worker", async () => {
   const source = `export function activate(){let count=0; return {handlers:{run(){count++;return {}},
     async *watch(){count++;yield {}},count(){return {count}}}}}`;
-  const operation = { method: "POST" as const, feature: "write", access: "organizationAdmin" as const, output: z.strictObject({}) };
-  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0",
-    features: { write: { name: "写入" } }, contributes: { operations: [
+  const operation = { method: "POST" as const, models: true as const, access: "organizationAdmin" as const, output: z.strictObject({}) };
+  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", version: "1.0.0",
+    contributes: { operations: [
       { ...operation, key: "run" }, { ...operation, key: "watch", stream: true },
       { key: "count", method: "GET", access: "authenticated", output: z.strictObject({ count: z.number() }) },
     ] } }, source));
@@ -345,18 +336,16 @@ test("功能准入期间账号、权限、成员代次或安装变化，普通�
   try {
     await worker.start();
     for (const key of ["run", "watch"]) for (const change of ["account", "permission", "generation", "installation"]) {
-      let admitted = false;
-      host.repo.active = async () => !admitted || change !== "installation";
-      const principal = async () => !admitted ? original : change === "account" ? { ...original, userId: "other" }
+
+      host.repo.active = async () => change !== "installation";
+      const principal = async () => change === "account" ? { ...original, userId: "other" }
         : change === "permission" ? { ...actor, member: { ...member, permissions: {} } }
         : change === "generation" ? { ...actor, member: { ...member, generation: "two" } } : original;
       await expect(invoke(host.repo, deps, row, manifest, contracts, worker, original, new Request(origin, { method: "POST" }),
-        key, {}, () => {}, principal, key === "watch" ? () => {} : undefined, signal, undefined, async () => {
-          admitted = true;
-          return new Set<string>();
-        })).rejects.toMatchObject({ code: change === "installation" ? "EXTENSION_DISABLED" : "PERMISSION_DENIED" });
+        manifest.operations.find(op => op.key === key), {}, () => {}, principal, key === "watch" ? () => {} : undefined, signal)).rejects.toMatchObject({ code: change === "installation" ? "EXTENSION_DISABLED" : "PERMISSION_DENIED" });
+
     }
-    for (const key of ["run", "watch"]) for (const step of ["feature", "principal", "active"]) {
+    for (const key of ["run", "watch"]) for (const step of ["principal", "active"]) {
       const controller = new AbortController();
       const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
       async function pause(at: string) {
@@ -366,16 +355,16 @@ test("功能准入期间账号、权限、成员代次或安装变化，普通�
       }
       host.repo.active = async () => { await pause("active"); return true; };
       const request = new Request(origin, { method: "POST", signal: controller.signal });
-      const result = invoke(host.repo, deps, row, manifest, contracts, worker, original, request, key, {}, () => {},
-        async () => { await pause("principal"); return original; }, key === "watch" ? () => {} : undefined, signal,
-        undefined, async () => { await pause("feature"); return new Set<string>(); });
+      const result = invoke(host.repo, deps, row, manifest, contracts, worker, original, request, manifest.operations.find(op => op.key === key), {}, () => {},
+        async () => { await pause("principal"); return original; }, key === "watch" ? () => {} : undefined, signal);
+
       await entered.promise;
       controller.abort();
       try { await expect(result).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" }); }
       finally { release.resolve(); }
     }
     host.repo.active = async () => true;
-    expect(await invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin), "count", {}, () => {},
+    expect(await invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin), manifest.operations[2], {}, () => {},
       async () => actor, undefined, signal)).toEqual({ count: 0 });
   } finally {
     await worker.close();
@@ -384,7 +373,7 @@ test("功能准入期间账号、权限、成员代次或安装变化，普通�
 });
 
 test("第三方异常不能伪造身份响应，配置能力的宿主错误仍返回原状态和原因", async () => {
-  const bytes = pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0", contributes: {
+  const bytes = pack({ name: "Test", key: "extension", version: "1.0.0", contributes: {
     operations: [{ key: "read", method: "GET", access: "authenticated", output: z.strictObject({}) }],
   } }, "export function activate(){}");
   const { manifest, contracts } = inspect(bytes);
@@ -399,7 +388,7 @@ test("第三方异常不能伪造身份响应，配置能力的宿主错误仍�
     }, "fixture@1", async () => false);
     try {
       await worker.start();
-      return await invoke(host.repo, deps, row, manifest, contracts, worker, actor, request, "read", {}, () => {},
+      return await invoke(host.repo, deps, row, manifest, contracts, worker, actor, request, manifest.operations[0], {}, () => {},
         async () => actor, undefined, new AbortController().signal);
     } finally {
       await worker.close();
@@ -417,7 +406,7 @@ test("第三方异常不能伪造身份响应，配置能力的宿主错误仍�
 
 test("流式操作满载在 SSE 前返回限流错误，释放重启计数和未发送的调用槽", async () => {
   const source = "export function activate(){return {handlers:{async *read(){yield {}}}}}";
-  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0", contributes: {
+  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", version: "1.0.0", contributes: {
     operations: [{ key: "read", method: "POST", stream: true, access: "authenticated", output: z.strictObject({}) }],
   } }, source));
   const host = createRuntime(deps);
@@ -428,16 +417,21 @@ test("流式操作满载在 SSE 前返回限流错误，释放重启计数和未
   const held = new AbortController();
   let writers = 0;
   const call = () => invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin, { method: "POST" }),
-    "read", {}, () => {}, async () => actor, signal => {
+    manifest.operations[0], {}, () => {}, async () => actor, signal => {
       writers++;
       signal.addEventListener("abort", () => writers--, { once: true });
     }, new AbortController().signal);
   try {
     await worker.start();
+    for (const [method, stream] of [["GET", true], ["POST", false]] as const) {
+      await expect(invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin, { method }),
+        manifest.operations[0], {}, () => {}, async () => actor, stream ? () => {} : undefined, held.signal))
+        .rejects.toMatchObject({ status: 404, code: "EXTENSION_OPERATION_NOT_FOUND" });
+    }
     for (let i = 0; i < 32; i++) worker.channel.stream({
       kind: "operation", key: "read", requestId: crypto.randomUUID(), input: {}, actor: { userId: actor.userId }, stream: true,
     }, held.signal, () => ({
-      authorize: async () => {}, config: { read: async () => ({ revision: 0, values: {}, pending: [], configured: [] }) },
+      authorize: async () => {}, config: { read: async () => ({ revision: 0, values: {}, configured: [] }) },
       secrets: { get: async () => undefined },
     }));
     await expect(call()).rejects.toMatchObject({ status: 429, code: "EXTENSION_CALL_LIMIT" });
@@ -451,4 +445,38 @@ test("流式操作满载在 SSE 前返回限流错误，释放重启计数和未
     await worker.close();
     await host.close();
   }
+});
+
+test("回读核对写入结果，既有对象只在缺失或损坏时修复，存储故障不覆盖", async () => {
+  const bytes = pack({ name: "Sample", key: "fixture", version: "1.0.0", contributes: { directory: true } });
+  const { digest } = inspect(bytes);
+  let writes = 0;
+  let state: "missing" | "unavailable" | "corrupt" | "ok" = "missing";
+  const store = {
+    async read() {
+      if (state === "missing" || state === "unavailable") throw new ObjectStoreError(state, "private");
+      const data = state === "ok" ? bytes : bytes.slice(1);
+      return { body: new Response(Buffer.from(data)).body!, metadata: { size: bytes.length, contentType: "application/zip" } };
+    },
+    async put() { writes++; state = "ok"; },
+  } as unknown as Dependencies["objectStore"];
+  const verify = () => verifyOrRepairArchive(store, bytes, digest);
+  await verify();
+  await verify();
+  expect(writes).toBe(1);
+  state = "corrupt";
+  await verify();
+  expect(writes).toBe(2);
+  state = "unavailable";
+  await expect(verify()).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_VERIFICATION_FAILED" });
+  expect(writes).toBe(2);
+  state = "corrupt";
+  const bad = { ...store!, put: async () => ({ size: bytes.length, contentType: "application/zip" }) };
+  await expect(saveArchive(bad, bytes, digest)).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
+  await expect(verifyOrRepairArchive(bad, bytes, digest)).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_REPAIR_FAILED" });
+});
+
+test("已移除的 PUT 配置诊断仍可在历史加载记录中展示", () => {
+  const code = "EXTENSION_SDK_PUT_ACCESS";
+  expect(publicLoadFailure({ code })).toEqual({ code });
 });

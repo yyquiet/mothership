@@ -24,6 +24,10 @@ export const messages = {
   HANDOFF_FAILED: ["无法连接本地工作台，请返回 Mothership 重试。", "Could not connect to the local workspace. Try again from Mothership."],
   STREAM_UNAVAILABLE: ["暂时无法确认工作台权限，请在平台连接恢复后重试。", "Workspace access could not be verified. Retry when the platform connection is restored."],
 
+  MANAGEMENT_BUSY: ["此工作台的另一项操作正在进行，请稍后重试。", "Another operation is in progress for this workspace. Try again later."],
+  MANAGEMENT_CHANGED: ["本机启动器已变更，请重新打开管理脚本。", "The local launcher has changed. Reopen the management script."],
+  MANAGEMENT_UNKNOWN: ["无法确认本机进程状态。请稍后查看运行状态。", "Could not verify the local process. Check the status again shortly."],
+  MANAGEMENT_WAITING: ["本地进程已启动，等待连接平台。", "Local process started, waiting to connect to the platform."],
   ACTION: ["不支持的启动器操作。请使用控制台提供的命令。", "Unsupported launcher action. Use the command from the console."],
   ARGUMENTS: ["启动器参数无效。请重新复制完整命令。", "Invalid launcher arguments. Copy the complete command again."],
   ROOT: ["本机工作台数据目录必须使用绝对路径。", "Use an absolute path for the local workspace data directory."],

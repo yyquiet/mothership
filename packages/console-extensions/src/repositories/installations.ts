@@ -1,21 +1,21 @@
-import { and, desc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, max, ne, or, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
-import { isSupportedManifest } from "@mothership/console-sdk";
+import { entryScopes, isSupportedManifest, type Manifest } from "@mothership/console-sdk";
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
 import { fileIndex } from "./files";
-import { selectionLock, serviceBindings } from "./service-bindings";
-import type { ServiceNode } from "../services/service-plan";
-import { declaresModels, type BindingPolicy, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
+import { serviceOffers, type ServiceNode } from "../services/service-plan";
+import { declaresModels, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
 import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
-import { validateReinstall, validateSelection } from "../services/selection";
+import { changesStorage, validateSelection } from "../services/selection";
 import { ExtensionError, type Dependencies } from "../types";
 
 /** A generation belongs to one successful activation, including restarts of identical code. */
 export type Row = typeof installation.$inferSelect;
 type DB = PostgresJsDatabase;
+const selectionLock = sql`select pg_advisory_xact_lock(78269134)`;
 const changed = () => new ExtensionError(409, "扩展状态已变化，请刷新后重试", "EXTENSION_STATE_CHANGED");
 const pending = () => new ExtensionError(409, "扩展包清理未完成，请重试清理后再安装", "EXTENSION_CLEANUP_PENDING");
 const cleaning = () => new ExtensionError(409, "Runtime cleanup is incomplete. Retry after cleanup.", "EXTENSION_RUNTIME_CLEANUP_PENDING");
@@ -30,18 +30,15 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     .orderBy(installation.id);
   const rows = await (ids ? query.for("share", { of: installation }) : query);
   const canGrant = ({ available, manifest }: typeof rows[number]) =>
-    available && !!manifest && declaresModels(manifest) && isSupportedManifest(manifest);
+    available && !!manifest && isSupportedManifest(manifest) && declaresModels(manifest);
   type Option = { id: string; key: string; installationRevision: number; installed: boolean; active: boolean;
-    generation: string | null; everModels: boolean };
+    generation: string | null };
   const options = new Map<string, Option>();
   const states = new Map<string, { desired: string | null; running: string | null; uninstalled: boolean }>();
   for (const row of rows) {
     const option = options.get(row.id) ?? { id: row.id, key: row.key, installationRevision: row.installationRevision,
-      installed: false, active: false, generation: row.generation, everModels: false };
+      installed: false, active: false, generation: row.generation };
     states.set(row.id, { desired: row.desired, running: row.running, uninstalled: row.uninstalled });
-    // 不兼容的历史包仍需显示名称和修订，以便保留或撤销已有授权。
-    const history: { format: number; requires?: string[] } | null = row.manifest;
-    if (declaresModels(row.manifest) || (history?.format === 1 && history.requires?.includes("models"))) option.everModels = true;
     if (!row.uninstalled && row.digest && (row.desired === row.digest || row.running === row.digest) && canGrant(row)) {
       option.installed = true;
       if (row.desired && row.running === row.digest && row.generation) option.active = true;
@@ -69,15 +66,15 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     }
     for (const option of disabled) {
       const digest = latest.get(option.id);
-      option.installed = rows.some(row => row.id === option.id && (digest === undefined || row.digest === digest) && canGrant(row));
+      option.installed = rows.some(row => row.id === option.id && row.digest === digest && canGrant(row));
     }
   }
-  return [...options.values()].filter((option) => option.everModels).map(({ everModels: _, ...option }) => option);
+  // 只有模型模块持有真实授权。让它筛选已授权的历史安装，避免从失效清单猜测权限。
+  return [...options.values()];
 }
 
 /** Serialize intent changes with activation without holding locks while importing code. */
 export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "objectStore" | "safe" | "protocols" | "models">, builtins: ServiceNode[] = []) {
-  const bindings = serviceBindings(db, builtins);
   const all = () => db.select().from(installation).orderBy(installation.key);
   const store = deps?.objectStore ?? null;
   async function scoped(tx: DB, id: string, owner: Owner) {
@@ -117,7 +114,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     if (deps && row) {
       // 历史字段不能通过换作用域变成其他账号或组织的公开配置。
       for (const entry of history) {
-        if (entry.manifest.format !== 2) continue;
+        if (!entry.manifest.config) continue;
         for (const [name, field] of Object.entries(entry.manifest.config)) {
           const next = candidate.manifest.config[name];
           if (next && (field.scope !== next.scope || field.type !== next.type))
@@ -132,15 +129,15 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       .innerJoin(artifact, eq(artifact.digest, installation.desired))
       .where(ne(installation.key, candidate.manifest.key))
       .orderBy(installation.key);
-    validateSelection(
-      candidate,
-      history,
-      selected.map((item) => item.manifest),
-    );
-    if (row?.uninstalled) {
-      if (!deps) throw new ExtensionError(503, "无法检查保留数据", "EXTENSION_RETAINED_DATA_UNAVAILABLE");
-      const protocols = deps.protocols ? await deps.protocols(row.id, tx) : history.flatMap((item) => item.manifest.resources);
-      validateReinstall(candidate.manifest, protocols);
+    const manifests = selected.map(item => item.manifest).filter(isSupportedManifest);
+    validateSelection(candidate, history, manifests);
+    serviceOffers([...builtins, ...[...manifests, candidate.manifest].map(m => ({ id: m.key, services: m.services }))]);
+    // 历史包只用于跳过范围未变的检查，真正约束换包的是已存草稿与发布版本。
+    if (row && history.some(h => h.manifest.resources?.some(r => changesStorage(candidate.manifest, r)))) {
+      if (!deps?.protocols) throw new ExtensionError(503, "无法检查保留数据", "EXTENSION_RETAINED_DATA_UNAVAILABLE");
+      const retained = await deps.protocols(row.id, tx);
+      if (retained.some(resource => changesStorage(candidate.manifest, resource)))
+        throw new ExtensionError(409, "Retained resource file scope changed.", "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE");
     }
   }
 
@@ -168,7 +165,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
   return {
     all,
     files: fileIndex(db),
-    bindings,
     async latestReinstall(id: string) {
       // 重装和下一次升级可能在同一次重启前确认，不能用当前运行包推断重装时的任务范围。
       const [event] = await db.select({ id: extensionEvent.id, manifest: artifact.manifest }).from(extensionEvent)
@@ -206,6 +202,16 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         await audit(tx, id, "worker-retry", row.running, actorId);
       });
     },
+    // 与换包确认共用安装行锁，避免确认后、重启前旧代次再写入冲突的草稿。
+    async canSaveDraft(tx: DB, id: string, generation: string, resource: Manifest["resources"][number]) {
+      const [current] = await tx.select({ generation: installation.generation, desired: installation.desired, running: installation.running })
+        .from(installation).where(eq(installation.id, id)).for("update");
+      if (!current?.desired || current.generation !== generation) return false;
+      if (current.desired === current.running) return true;
+      const [target] = await tx.select({ manifest: artifact.manifest }).from(artifact).where(eq(artifact.digest, current.desired));
+      if (!target) return false;
+      return !changesStorage(target.manifest, resource);
+    },
     async active(id: string, generation: string) {
       const [row] = await db.select({ id: installation.id }).from(installation).where(and(
         eq(installation.id, id), eq(installation.generation, generation), sql`${installation.desired} is not null`));
@@ -217,6 +223,21 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         db.select().from(artifact).orderBy(artifact.key, artifact.version, artifact.digest),
         directoryRepository(db).boundResources(),
       ]);
+      const disabled = rows.filter(r => !r.uninstalled && !r.running && !r.desired).map(r => r.id);
+      // 只比较本轮安装的记录。优先恢复最后一次成功启动的包，尚未启动才用最近确认的包。
+      const e = extensionEvent;
+      const reinstall = db.select({ id: e.installationId, at: max(e.at).as("reinstalled_at") }).from(e)
+        .where(and(inArray(e.installationId, disabled), eq(e.action, "reinstall")))
+        .groupBy(e.installationId).as("reinstall");
+      const resume = disabled.length ? await db.selectDistinctOn([e.installationId], {
+        id: e.installationId, digest: e.digest,
+      }).from(e).leftJoin(reinstall, eq(reinstall.id, e.installationId)).where(and(
+        inArray(e.installationId, disabled),
+        inArray(e.action, ["activate", "reinstall", "select"]),
+        isNotNull(e.digest),
+        or(isNull(reinstall.at), gte(e.at, reinstall.at)),
+      )).orderBy(e.installationId, sql`${e.action} <> 'activate'`, desc(e.at)) : [];
+      const byId = new Map(resume.map(event => [event.id, event.digest]));
       return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, runtimeCleanup, desired, running, generation, failure }) => ({
         generation,
         id,
@@ -228,11 +249,12 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         runtimeCleanup: runtimeCleanup ?? undefined,
         desired,
         running,
+        resumeDigest: byId.get(id) ?? undefined,
         failure: publicLoadFailure(failure),
         bindings: policies.filter((p) => p.policy?.sourceId === id).length,
-        history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({
-          manifest, digest, available: available && isSupportedManifest(manifest),
-        })),
+        history: history.filter(a => a.key === key).map(({ manifest, version, digest, available }) =>
+          isSupportedManifest(manifest) ? { manifest, digest, available }
+            : { version, digest, available: false as const, hasResources: !!manifest.resources?.length }),
       }));
     },
     async preview(candidate: Candidate) {
@@ -240,8 +262,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       const [row] = await db.select().from(installation).where(eq(installation.key, key));
       const history = await db.select().from(artifact).where(eq(artifact.key, key));
       await check(db, row, candidate, history);
-      await bindings.selection(db, { id: row?.id ?? crypto.randomUUID(), key,
-        services: candidate.manifest.services, signatures: candidate.contracts?.services ?? {} }, true);
       return { revision: row?.revision ?? 0, configRevision: row?.configRevision ?? 0 };
     },
     async select(
@@ -271,13 +291,11 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           if (row.runtimeCleanup && (digest || row.desired)) throw cleaning();
           if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任", "EXTENSION_UNINSTALLED");
           if (configRevision !== undefined && row.configRevision !== configRevision) throw changed();
-          if (row.desired === digest) {
-            if (candidate && row.revision === revision) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
-            return { id: row.id, revision: row.revision, retained: undefined };
-          }
-          if (row.revision !== revision) throw changed();
-          let features: string[] = [];
-          let retained: Map<string, string[]> | undefined;
+          const unchanged = row.desired === digest;
+          const current = { id: row.id, revision: row.revision };
+          if (unchanged && !digest) return current;
+          if (!unchanged && row.revision !== revision) throw changed();
+          let entries: string[] = [];
           if (digest) {
             const history = await tx.select().from(artifact).where(eq(artifact.key, key));
             const existing = history.find((item) => item.digest === digest);
@@ -285,20 +303,22 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             if (!target) throw changed();
             // 历史选择直接使用数据库清单，不经过上传时的 ZIP 预检。
             if (!candidate && !isSupportedManifest(target.manifest))
-              throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
+              throw loadError(422, "EXTENSION_SDK_ARCHIVE_FORMAT");
+            if (unchanged) {
+              if (candidate && row.revision === revision) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
+              return current;
+            }
             await check(tx, row, target, history);
-            features = Object.keys(target.manifest.features ?? {});
-            const serviceSignatures = candidate?.contracts?.services ?? existing?.serviceSignatures ?? {};
-            retained = await bindings.selection(tx, { id: row.id, key, services: target.manifest.services, signatures: serviceSignatures });
+            entries = Object.keys(entryScopes(target.manifest));
             if (candidate && existing?.available) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
             else if (candidate) {
               if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
               const { manifest } = candidate;
               if (existing) await tx.update(artifact).set({ available: true }).where(eq(artifact.id, existing.id));
-              else await tx.insert(artifact).values({ key, version: manifest.version, digest, manifest, serviceSignatures });
+              else await tx.insert(artifact).values({ key, version: manifest.version, digest, manifest });
               upload = digest;
             }
-          } else retained = await bindings.selection(tx, row.id);
+          }
           await tx
             .update(installation)
             .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false,
@@ -307,10 +327,14 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             })
             .where(eq(installation.id, row.id));
           if (digest) {
-            await tx.insert(extensionEvent).values({ installationId: row.id, digest, actorId, action: row.uninstalled ? "reinstall" : "select", details: { features } });
-          } else await audit(tx, row.id, "disable", null, actorId);
+            await tx.insert(extensionEvent).values({ installationId: row.id, digest, actorId, action: row.uninstalled ? "reinstall" : "select", details: { entries } });
+          } else {
+            // 目录授权直接查询数据库，必须与运行代次一起撤销，不能等到下次启动。
+            await directoryRepository(tx).deactivate(row.id);
+            await audit(tx, row.id, "disable", null, actorId);
+          }
           if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
-          return { id: row.id, revision: revision + 1, retained };
+          return { id: row.id, revision: revision + 1 };
         });
       } catch (error) {
         if (!upload) throw error;
@@ -333,7 +357,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         if (row.runtimeCleanup) throw cleaning();
         if (row.uninstalled) return row.revision;
         if (row.desired || row.running || row.generation) throw new ExtensionError(409, "请先停用扩展并重启，确认停用后再卸载", "EXTENSION_UNINSTALL_ACTIVE");
-        await bindings.selection(tx, id);
         await deps?.models?.uninstall(tx, id, actorId);
         const removed = await tx
           .update(artifact)
@@ -381,10 +404,10 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       if (!event) throw new ExtensionError(409, "该重启请求已受理，请重新检查状态", "EXTENSION_RESTART_ACCEPTED");
     },
     async publish(rows: Row[], active: DirectoryActivation[], failures: ReadonlyMap<string, LoadFailure>, blocked: ReadonlySet<string>,
-      plan?: { revision: number; policy: BindingPolicy; assertReady(): void }) {
+      plan?: { assertReady(): void }) {
       await db.transaction(async (tx) => {
         await tx.execute(selectionLock);
-        if (plan) await bindings.publish(tx, plan.revision, plan.policy);
+        if ((await tx.select({ id: installation.id }).from(installation)).length !== rows.length) throw changed();
         for (const row of rows) {
           const item = active.find((a) => a.id === row.id);
           const failure = row.desired ? failures.get(row.id) : undefined;

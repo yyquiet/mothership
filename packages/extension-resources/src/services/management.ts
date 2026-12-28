@@ -10,8 +10,8 @@ type Connection = ExtensionResourceDependencies["db"];
 type Entry = SystemResourceEntry<ResourceDraft, ResourceDefinition, Date>;
 type Selection = { type: string; generation?: string; installationId?: string };
 
-function snapshot({ packageKey, key, installationId, generation, title, protocol, tool, description, inputs, fields }: ResourceRegistration) {
-  return { type: packageKey + "." + key, key, installationId, generation, title, protocol, tool, description, inputs, fields };
+function snapshot({ packageKey, key, installationId, generation, title, protocol, tool, description, inputs, fields, storage }: ResourceRegistration) {
+  return { type: packageKey + "." + key, key, installationId, generation, title, protocol, tool, description, inputs, fields, ...(storage && { storage }) };
 }
 
 /** Keep presentation metadata out of immutable releases and never expose the server handler. */
@@ -20,11 +20,17 @@ export function typeOf(registration: ResourceRegistration): ResourceType {
   return { ...snapshot(registration), group, icon, order, pageKey, groups };
 }
 
-/** An installation can upgrade its implementation only while the immutable tool contract still matches. */
+/** Published tools keep their own business contract. Only the binding and file scope belong to the host. */
 export function resolve(types: readonly ResourceRegistration[], definition: ResourceDefinition) {
   return types.find(type => type.installationId === definition.installationId && type.packageKey + "." + type.key === definition.type &&
-    type.protocol === definition.protocol && type.tool === definition.tool &&
-    isDeepStrictEqual(type.fields, definition.fields) && isDeepStrictEqual(type.inputs, definition.inputs));
+    type.key === definition.key && isDeepStrictEqual(type.storage, definition.storage));
+}
+
+function editable(types: readonly ResourceRegistration[], definition: ResourceDefinition) {
+  const type = resolve(types, definition);
+  const sameKeys = (a: object, b: object) => isDeepStrictEqual(Object.keys(a).sort(), Object.keys(b).sort());
+  return type && type.protocol === definition.protocol && type.tool === definition.tool &&
+    sameKeys(type.fields, definition.fields) && sameKeys(type.inputs, definition.inputs) ? type : undefined;
 }
 
 /** Both template fields and runtime arguments must exactly match the trusted declaration. */
@@ -74,17 +80,20 @@ export function managementStore({ registry, db, identity }: ExtensionResourceDep
         throw new PublicationError(409, "资源类型和所属扩展不可更改", "EXTENSION_RESOURCE_OWNER_FIXED");
       const type = matching(await registrations(actor, connection), input);
       if (!type) throw new PublicationError(422, "资源类型不可用", "EXTENSION_RESOURCE_TYPE_MISSING");
-      if (input.generation !== type.generation) throw new PublicationError(409, "扩展已更新，请刷新后重试", "EXTENSION_RESOURCE_STALE");
+      if (input.generation !== type.generation || (type.canSaveDraft && !await type.canSaveDraft(connection)))
+        throw new PublicationError(409, "扩展已更新，请刷新后重试", "EXTENSION_RESOURCE_STALE");
+      if (binding && !isDeepStrictEqual("storage" in binding ? binding.storage : undefined, type.storage))
+        throw new PublicationError(409, "Resource storage cannot change.", "EXTENSION_RESOURCE_INCOMPATIBLE");
       return { ...snapshot(type), values: formValues(input.values, type.fields, 8192) };
     },
     async preparePublish(input, { actor, connection }) {
       // The shared draft schema accepts the form only. prepareDraft added the trusted snapshot at save time.
       const frozen = input as ResourceDefinition;
-      if (!resolve(await registrations(actor, connection), frozen)) throw new PublicationError(409, "扩展不可用或协议已改变，请重新编辑草稿", "EXTENSION_RESOURCE_EDIT_REQUIRED");
+      if (!editable(await registrations(actor, connection), frozen)) throw new PublicationError(409, "扩展不可用或协议已改变，请重新编辑草稿", "EXTENSION_RESOURCE_EDIT_REQUIRED");
       return frozen;
     },
     async copyVersionToDraft({ actor, connection }, source) {
-      const type = resolve(await registrations(actor, connection), source.definition);
+      const type = editable(await registrations(actor, connection), source.definition);
       if (!type) throw new PublicationError(409, "该版本的扩展不可用或不兼容", "EXTENSION_RESOURCE_INCOMPATIBLE");
       return { ...source.definition, generation: type.generation };
     },
@@ -135,13 +144,13 @@ export function managementStore({ registry, db, identity }: ExtensionResourceDep
 export function installationReaders({ db, identity, dependencyReferences }: ExtensionResourceDependencies) {
   const retained = createSystemPublications<ResourceDefinition>({ db, identity, kind: "extensionResource" });
   return {
-    /** Reinstallation must also support withdrawn versions and unpublished drafts. */
+    /** Storage checks include withdrawn versions and unpublished drafts. */
     async protocols(installationId: string, connection?: Connection): Promise<ResourceProtocol[]> {
       const result: ResourceProtocol[] = [];
       for (const item of await retained.storedDefinitions(connection)) {
         if (item.installationId !== installationId) continue;
-        const { key, protocol, tool, fields, inputs } = item;
-        const contract = { key, protocol, tool, fields, inputs };
+        const { key, storage } = item;
+        const contract = { key, ...(storage && { storage }) };
         if (!result.some(row => isDeepStrictEqual(row, contract))) result.push(contract);
       }
       return result;

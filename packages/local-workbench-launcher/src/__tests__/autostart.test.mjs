@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { configureAutostart } from "../instance/autostart.mjs";
+import { configureAutostart, promptAutostart } from "../instance/autostart.mjs";
 import { acquireLock, writePrivate } from "../instance/storage.mjs";
 import { instancePath } from "../instance/identity.mjs";
 
@@ -28,6 +28,23 @@ async function fixture(t) {
   const options = { root, path, platform, workbench, program: join(root, "cli.mjs"), instanceId: identity.instanceId };
   return { item, options, run: (overrides = {}) => configureAutostart({ ...options, ...overrides }, () => item) };
 }
+
+test("write the localized prompt through the terminal stream before blocking on input", async () => {
+  const prompts = [];
+  const output = { write(value, done) {
+    assert.equal(typeof value, "string");
+    queueMicrotask(() => { prompts.push(value); done(); });
+  } };
+  const answers = ["?\r\n", "n\r\n"];
+  const choice = await promptAutostart(output, buffer => {
+    assert.equal(prompts.length, 3 - answers.length);
+    return buffer.write(answers.shift());
+  }, "zh");
+  assert.equal(choice, false);
+  assert.deepEqual(prompts, Array(2).fill("是否在登录电脑时启动此工作台？[Y/n] "));
+  assert.equal(await promptAutostart(output, buffer => buffer.write("\r\n"), "en"), true);
+  assert.match(prompts.at(-1), /Start this workspace/);
+});
 
 test("one command inverts system state once and respects external disable on resume", async t => {
   const { run, item } = await fixture(t);

@@ -1,5 +1,4 @@
 import { can } from "@mothership/authorization";
-import { contractVersion } from "@mothership/console-sdk";
 import type { Actor } from "@mothership/identity";
 import { z } from "zod";
 import type { RuntimeCleanup, Summary } from "../../contracts";
@@ -12,8 +11,7 @@ const unknownImpact = { resources: null, versions: null, references: null, grant
 
 /** One gate per host. Other deployment topologies never receive a process-exit callback. */
 export function management(deps: Dependencies, repo: ReturnType<typeof installations>,
-  health: (id: string) => Summary["items"][number]["worker"], cleanup: (id: string) => RuntimeCleanup | undefined,
-  activeBindings: () => { revision: number; failures: string[]; pendingProviders(): Promise<{ revision: number; providers: Map<string, string> }> }) {
+  health: (id: string) => Summary["items"][number]["worker"], cleanup: (id: string) => RuntimeCleanup | undefined) {
   const bootId = crypto.randomUUID();
   let pending = false,
     writers = 0;
@@ -21,7 +19,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
   async function checkImpact(actor: Actor, id: string) {
     if (!deps.impact) return;
     const row = (await repo.list()).find((entry) => entry.id === id);
-    if (!row?.history.some((h) => h.manifest.resources.length)) return;
+    if (!row?.history.some((h) => h.manifest ? h.manifest.resources.length : h.hasResources)) return;
     const result = await deps.impact(actor, id).catch(() => unknownImpact);
     if (result.resources === null || result.references === null)
       throw new ExtensionError(409, "无法核实关联资源和 Agent 引用，暂不能执行此操作", "EXTENSION_IMPACT_UNAVAILABLE");
@@ -33,7 +31,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
       if (item.running) item.worker = health(item.id);
       if (item.runtimeCleanup) item.runtimeCleanup = cleanup(item.id) ?? item.runtimeCleanup;
       item.canConfigure = !!item.generation && !!item.desired && can(actor, "extension.read") && can(actor, "extension.configure");
-      if (deps.impact && item.history.some((h) => h.manifest.resources.length)) {
+      if (deps.impact && item.history.some((h) => h.manifest ? h.manifest.resources.length : h.hasResources)) {
         const impact = await deps.impact(actor, item.id).catch(() => unknownImpact);
         item.impact = impact.resources === null || impact.references === null
           ? { ...impact, failure: { code: "EXTENSION_IMPACT_INCOMPLETE", message: "无法核实完整影响，请检查权限和服务状态" } }
@@ -55,24 +53,13 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
         impact?.references,
       ],
     );
-    const active = activeBindings();
-    // 诊断目标和重启快照共用一次读取，不能将并发保存后的提供方配上旧修订。
-    const pendingBindings = items.some(i => i.failure?.code === "EXTENSION_SERVICE_REQUIRED") ? await active.pendingProviders() : undefined;
-    const revision = pendingBindings?.revision ?? (await repo.bindings.state()).revision;
-    if (pendingBindings && revision !== active.revision) {
-      for (const item of items) if (item.failure?.code === "EXTENSION_SERVICE_REQUIRED") item.pendingProvider = pendingBindings.providers.get(item.id);
-    }
-    const snapshot = new Bun.CryptoHasher("sha256").update(JSON.stringify([revision, state])).digest("hex");
+    const snapshot = new Bun.CryptoHasher("sha256").update(JSON.stringify(state)).digest("hex");
     return {
       items,
-      contractVersion,
-      serviceChanges: revision !== active.revision,
-      serviceRevision: revision,
-      serviceFailures: active.failures,
       storage: !!deps.objectStore,
       safe: !!deps.safe,
       builtins: deps.builtins?.() ?? [],
-      hasDirectory: items.some((item) => item.history.some((h) => h.digest === item.running && h.manifest.directory)),
+      hasDirectory: items.some((item) => item.history.some((h) => h.digest === item.running && h.manifest?.directory)),
       restart: {
         bootId,
         snapshot,

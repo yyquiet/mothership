@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { accepts, type ConfigField, type ConfigScope, type Manifest } from "@mothership/console-sdk";
 import { ExtensionError, loadError } from "./errors";
 
-type Value = { kind: ConfigField["type"]; value: unknown; pending?: { generation: string; previous?: unknown } };
+type Value = { kind: ConfigField["type"]; value: unknown };
 export type Owner = { scope: Exclude<ConfigScope, "platform">; id: string };
 type Stored = { revision: number; sealed: string | null };
 type ConfigInstallation = { id: string; generation: string | null; configRevision: number; sealed: string | null };
@@ -40,45 +40,42 @@ export function configuration(secret: string, row: ConfigInstallation, manifest:
     if (field && (field.scope !== scope || field.type !== storedValue.kind || !valid(field, storedValue.value)))
       throw loadError(409, "EXTENSION_CONFIG_TYPE_CHANGED");
   }
-  // 保存时冻结这一代实际可见的值。重复保存也不能使待重启值提前生效。
-  function effective(name: string, field: ConfigField, saved: boolean) {
+  function effective(name: string, field: ConfigField) {
     const v = values[name];
-    if (!saved && v?.pending && v.pending.generation === row.generation) return v.pending.previous;
     return v ? v.value : "default" in field ? field.default : undefined;
   }
-  function project(saved: boolean) {
+  function project() {
     const visible: Record<string, unknown> = {};
-    const configured: string[] = [], pending: string[] = [];
+    const configured: string[] = [];
     for (const [name, field] of Object.entries(fields)) {
-      const value = effective(name, field, saved);
+      const value = effective(name, field);
       if (value !== undefined && value !== "") configured.push(name);
-      // 处理器对读取结果的修改不得污染下一次保存、待重启值或清单默认值。
+      // 处理器对读取结果的修改不得污染下一次保存或清单默认值。
       if (value !== undefined && field.type !== "secret")
         visible[name] = value !== null && typeof value === "object" ? structuredClone(value) : value;
-      if (values[name]?.pending?.generation === row.generation) pending.push(name);
     }
-    return { revision, values: visible, configured, pending };
+    return { revision, values: visible, configured };
   }
   return {
     validateRetained() {
       if (Object.keys(values).some(name => !Object.hasOwn(fields, name))) throw new ExtensionError(409, "保留配置与新版本不兼容，请提供包含原配置字段的版本", "EXTENSION_RETAINED_CONFIG_INCOMPATIBLE");
     },
-    read: () => project(false),
-    form: () => ({ fields, ...project(true) }),
+    read: project,
+    form: () => ({ fields, ...project() }),
     get(name: string) {
       const field = fields[name];
-      if (field?.type === "secret") return effective(name, field, false) as string | undefined;
+      if (field?.type === "secret") return effective(name, field) as string | undefined;
     },
     seal(patch: Record<string, unknown>) {
       if (!patch || typeof patch !== "object" || Array.isArray(patch))
         throw new ExtensionError(422, "配置格式无效", "EXTENSION_CONFIG_INVALID", { location: "config" });
-      const next = { ...values };
+      // 重写时仅保留当前值，避免历史快照中的旧密钥继续留在密文。
+      const next = Object.fromEntries(Object.entries(values).map(([k, { kind, value }]) => [k, { kind, value }]));
       for (const [name, value] of Object.entries(patch)) {
         if (!Object.hasOwn(fields, name)) throw new ExtensionError(422, "未知配置字段", "EXTENSION_CONFIG_INVALID", { location: "config" });
         const field = fields[name]!;
         if (!valid(field, value)) throw new ExtensionError(422, "配置字段无效", "EXTENSION_CONFIG_INVALID", { location: "config." + name });
-        const pending = field.apply === "restart" && row.generation ? { generation: row.generation, previous: effective(name, field, false) } : undefined;
-        next[name] = { kind: field.type, value, pending };
+        next[name] = { kind: field.type, value };
       }
       for (const [name, field] of Object.entries(fields)) {
         const value = next[name] ? next[name].value : "default" in field ? field.default : undefined;

@@ -1,9 +1,10 @@
 import { currentLanguage, errorMessage, translate, useIssue, useT } from "@mothership/ui/i18n";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
-import { Alert, Button, Form, Input, Modal, Radio, Space, Typography } from "antd";
+import { Alert, Button, Collapse, Form, Input, Modal, Radio, Space, Typography } from "antd";
 import { WorkDrawer } from "@mothership/ui";
 import type { LocalWorkbench, PairingIssuance, TargetOS } from "@mothership/workbenches/contracts";
 import { ApiError, type RequestApi } from "./api";
+import { ManagerDownload } from "./local-workbench-download";
 import { localWorkbenchCommand } from "./local-workbench-command";
 import { newWorkbenchRequestId, postWorkbench } from "./local-workbench-api";
 
@@ -60,6 +61,7 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
   const [confirm, setConfirm] = useState(false);
   const [pending, setPending] = useState(false);
   const [issuance, setIssuance] = useState<PairingIssuance>();
+  const [autoDownload, setAutoDownload] = useState(false);
   const [now, setNow] = useState(Date.now);
   const access = useRef(new AbortController());
   const submitting = useRef(false);
@@ -76,20 +78,26 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
   const workbench = latest ?? issuance?.workbench ?? original;
   const resume = intent.kind === "resume";
   const paired = !!issuance && !!latest && latest.bindingGeneration > issuance.pairing.expectedGeneration;
-  const expired = issuance && (issuance.pairing.status === "expired" || Date.parse(issuance.pairing.expiresAt) <= now);
-  const superseded = !!issuance && !!latest && latest.pairing?.id !== issuance.pairing.id && !paired;
+  const expired = issuance && (issuance.pairing.status === "expired" || latest?.pairing?.status === "expired" ||
+    Date.parse(issuance.pairing.expiresAt) <= now);
+  const superseded = issuance && !paired && (latest?.pairing?.id !== issuance.pairing.id || latest.pairing.status === "superseded");
   const title = resume ? t("console.restoreOnOriginalDevice") : intent.kind === "rebind" ? t("console.rebindLocalWorkspace") : t("console.connectLocalDsh");
   const fresh = !issuance && intent.kind === "create";
   const trimmedName = name.trim();
   const nameLength = [...trimmedName].length;
   const nameValid = nameLength >= 1 && nameLength <= 60 && !/\p{Cc}/u.test(trimmedName);
-  const code = !expired && !superseded && !paired ? issuance?.code : undefined;
+  const targetOS = issuance?.pairing.targetOS ?? os;
+  // A rebind may target a different OS. The issuance carries that target’s capabilities.
+  const manager = issuance ? issuance.workbench.canDownloadManager : latest?.canDownloadManager;
+  const regenerate = manager && (!!issuance || (intent.kind === "pair" && targetOS === latest?.targetOS));
   const expectedGeneration = issuance?.pairing.expectedGeneration ?? original?.bindingGeneration ?? 0;
   const generationChanged = !!latest && latest.bindingGeneration !== expectedGeneration;
+  const accessible = fresh || latest?.allowedActions.includes(resume ? "resume" : expectedGeneration > 0 ? "rebind" : "pair");
+  const code = accessible && !expired && !superseded && !generationChanged && issuance?.pairing.status === "issued" ? issuance.code : undefined;
   let command: string | undefined;
   let commandError: string | undefined;
   try {
-    if (resume && workbench) {
+    if (resume && accessible && !generationChanged && workbench) {
       command = localWorkbenchCommand({ platform: location.origin, workbench: workbench.id, os: workbench.targetOS, action: "resume" });
     } else if (code && issuance) {
       command = localWorkbenchCommand({ platform: location.origin, workbench: issuance.workbench.id,
@@ -98,12 +106,11 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
   } catch (error) { commandError = errorMessage(error as Error); }
 
   async function issueCode() {
-    if (submitting.current || generationChanged || (fresh && !nameValid)) return;
+    if (!accessible || submitting.current || generationChanged || (fresh && !nameValid)) return;
     const signal = access.current.signal;
     submitting.current = true;
     setPending(true);
     setIssue(undefined);
-    const targetOS = issuance?.pairing.targetOS ?? os;
     const path = fresh ? base + "/local" : base + "/" + workbench!.id + "/pairings";
     const body = fresh ? { name: trimmedName, targetOS } : expectedGeneration === 0
       ? { purpose: "initial", expectedGeneration, targetOS }
@@ -116,7 +123,12 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
       attempt.current = undefined;
       if (!signal.aborted) {
         await onSave(result.workbench);
-        if (!signal.aborted) { setIssuance(result); setNow(Date.now()); setConfirm(false); }
+        if (!signal.aborted) {
+          setAutoDownload(!!regenerate);
+          setIssuance(result);
+          setNow(Date.now());
+          setConfirm(false);
+        }
       }
     } catch (error) {
       if (error instanceof ApiError && error.status < 500) attempt.current = undefined;
@@ -128,47 +140,59 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
   }
 
   function submit() {
-    if (generationChanged || (fresh && !nameValid)) return;
+    if (!accessible || generationChanged || (fresh && !nameValid)) return;
     if (expectedGeneration > 0 && !issuance) setConfirm(true);
     else void issueCode();
   }
 
   const commandView = !!issuance || resume;
-  const finish = paired || resume || !!command;
+  const finish = paired || resume || !!command || !accessible;
+  const submitText = regenerate ? t("console.regenerateManager")
+    : commandView ? t("console.refreshCommand")
+    : fresh || manager || expectedGeneration > 0 ? t("console.continue") : t("console.generateCommand");
+  const expires = issuance && new Date(issuance.pairing.expiresAt).toLocaleString(currentLanguage());
+  const instructions = command && <>
+    <Typography.Paragraph>
+      {t("console.pairDevice", {
+        computer: resume ? t("console.original") : t("console.target"),
+        terminal: targetOS === "windows" ? "PowerShell" : t("console.terminal"),
+      })}
+    </Typography.Paragraph>
+    <WorkbenchCommandText key={issuance?.pairing.id ?? "resume"} command={command}/>
+  </>;
   return <>
     <WorkDrawer open title={title} submitting={pending} navigationConfirming={confirm}
       dirty={!commandView && (name !== "" || os !== (original?.targetOS ?? detectedOS()))} onClose={onClose}
       footer={finish ? close => <Button onClick={close}>{t("console.backToWorkspace2")}</Button> : undefined}
-      submitText={commandView ? t("console.refreshCommand") : expectedGeneration > 0 ? t("console.continue") : t("console.generateCommand")}
-      submitButtonProps={{ disabled: generationChanged || (fresh && !nameValid) }}
+      submitText={submitText}
+      submitButtonProps={{ autoInsertSpace: false, disabled: !accessible || generationChanged || (fresh && !nameValid) }}
       onSubmit={submit}>
       <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
         {issue && <Alert type="error" title={issue}/>}
         {commandError && <Alert type="error" title={commandError}/>}
-        {commandView ? <>
-          <Typography.Title level={4}>{workbench?.name}</Typography.Title>
+        {(!accessible || (resume && generationChanged)) && !paired ? <Alert type="warning" title={t("console.workspaceStatusChangedCloseAndCheck")}/> : commandView ? <>
+          <Typography.Title level={4} style={{ overflowWrap: "anywhere" }}>{workbench?.name} · {osNames[targetOS]}</Typography.Title>
           {paired ? <Alert type="success" title={t("console.devicePaired")} description={t("console.returnToTheWorkspaceToCheck")}/> :
-            superseded ? <Alert type="warning" title={t("console.pairingCodeReplacedRefreshTheCommand")}/> :
-            expired ? <Alert type="warning" title={t("console.pairingCodeExpiredRefreshTheCommand")}/> :
-            !resume && !issuance?.code ? <Alert type="info" title={t("console.pairingCodeAlreadyIssuedRefreshFor")}/> : null}
-          {command && <>
-            <Typography.Paragraph>
-              {t("console.pairDevice", {
-                computer: resume ? t("console.original") : t("console.target"),
-                terminal: (resume ? workbench?.targetOS : issuance?.pairing.targetOS) === "windows" ? "PowerShell" : t("console.terminal"),
-              })}
-            </Typography.Paragraph>
-            <WorkbenchCommandText key={issuance?.pairing.id ?? "resume"} command={command}/>
-            {resume ? <Typography.Text type="secondary">{t("console.ifTheLocalIdentityFileWas")}</Typography.Text> :
-              <Typography.Text type="secondary">{t("console.pairingExpiry", { expires: new Date(issuance!.pairing.expiresAt).toLocaleString(currentLanguage()) })}</Typography.Text>}
-          </>}
+            superseded ? <Alert type="warning" title={manager ? t("console.managerPairingReplaced") : t("console.pairingCodeReplacedRefreshTheCommand")}/> :
+            expired ? <Alert type="warning" title={manager ? t("console.managerPairingExpired") : t("console.pairingCodeExpiredRefreshTheCommand")}/> :
+            !resume && !code ? <Alert type="info" title={manager ? t("console.regenerateManagerHelp") : t("console.pairingCodeAlreadyIssuedRefreshFor")}/> : null}
+          {command && workbench && (manager ? <>
+            <Typography.Text>{resume ? t("console.managerResume") : t("console.managerPairing", { expires })}</Typography.Text>
+            <ManagerDownload key={issuance?.pairing.id ?? "resume"} api={api} item={workbench} issuance={issuance} autoDownload={autoDownload}/>
+            {resume && <Typography.Text type="secondary">{t("console.ifTheLocalIdentityFileWas")}</Typography.Text>}
+            <Collapse size="small" items={[{ key: "commands", label: t("console.managerAdvanced"), children: instructions }]}/>
+          </> : <>
+            {instructions}
+            <Typography.Text type="secondary">{resume ? t("console.ifTheLocalIdentityFileWas") : t("console.pairingExpiry", { expires })}</Typography.Text>
+          </>)}
         </> : <>
-          {original && <Typography.Text strong>{original.name}</Typography.Text>}
+          {original && <Typography.Text strong style={{ overflowWrap: "anywhere" }}>{original.name}</Typography.Text>}
           {generationChanged ? <Alert type="warning" title={t("console.bindingChangedCloseThisPanelAnd")}/> :
             <Typography.Text type="secondary">{expectedGeneration > 0 ? t("console.selectTheNewComputersOperatingSystem") :
-              t("console.runTheCommandOnTheComputer")}
+              fresh || manager ? t("console.chooseLocalSystem") : t("console.runTheCommandOnTheComputer")}
             </Typography.Text>}
-          {intent.kind === "pair" && original?.pairing?.status === "issued" && <Alert type="info" title={t("console.generatingANewCommandInvalidatesThe")}/>}
+          {intent.kind === "pair" && original?.pairing?.status === "issued" && <Alert type="info"
+            title={manager ? t("console.regenerateManagerHelp") : t("console.generatingANewCommandInvalidatesThe")}/>}
           <Form layout="vertical" disabled={pending} onFinish={submit}>
             {fresh && <Form.Item label={t("console.workspaceName")} htmlFor="local-workbench-name"
               validateStatus={name && !nameValid ? "error" : undefined}

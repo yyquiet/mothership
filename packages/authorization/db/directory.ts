@@ -10,14 +10,12 @@ export const directorySource = pgTable("directory_sources", {
   name: text().notNull(),
   digest: text().notNull(),
   generation: text().notNull(),
-  configRevision: text("config_revision").notNull(),
   active: boolean().notNull(),
   knowledgePolicy: boolean("knowledge_policy").notNull(),
   frozen: boolean().notNull().default(false),
   revision: integer().notNull().default(0),
   snapshotHash: text("snapshot_hash"),
   snapshotDigest: text("snapshot_digest"),
-  snapshotConfig: text("snapshot_config"),
   subjects: jsonb().$type<DirectorySubject[]>().notNull().default([]),
   syncedAt: timestamp("synced_at", { withTimezone: true }),
   expiresAt: timestamp("expires_at", { withTimezone: true }),
@@ -39,7 +37,7 @@ export const directoryRelation = pgTable("directory_relations", {
 ]);
 
 /** A null policy is a deliberate unbind. Unavailable sources must never cascade away a binding. */
-export type DirectoryPolicy = Pick<DirectorySubject, "kind" | "externalId"> & { sourceId: string; digest: string; configRevision: string };
+export type DirectoryPolicy = Pick<DirectorySubject, "kind" | "externalId"> & { sourceId: string; digest: string };
 export const resourcePolicy = pgTable("resource_policies", {
   id: uuid().primaryKey().defaultRandom(),
   resourceId: uuid("resource_id").notNull(),

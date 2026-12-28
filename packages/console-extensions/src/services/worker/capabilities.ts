@@ -1,11 +1,12 @@
-import type { ChatInput, Invocation } from "@mothership/console-sdk/server";
+import type { ChatInput, Invocation, ResourceStorage } from "@mothership/console-sdk/server";
 import { ExtensionError } from "../../types";
 
 /** 只存在宿主内存中，整个授权范围由请求创建者决定。每个调用独享流句柄和撤销信号。 */
 export type Access = Pick<Invocation, "storage" | "models"> & {
+  resourceStorage?: ResourceStorage;
   secrets?: Invocation["secrets"];
-  config?: Pick<Invocation["config"], "read"> & Partial<Pick<Invocation["config"], "update">>;
-  rpc?: { methods: Record<string, string[]>; call(alias: string, method: string, input: unknown, timeout?: number): Promise<Record<string, unknown>> };
+  config?: Invocation["config"];
+  rpc?: { methods: Record<string, string[]>; call(alias: string, method: string, input: unknown, timeout?: unknown): Promise<Record<string, unknown>> };
   authorize(): Promise<void>;
   denied?(code: string): Promise<void>;
 };
@@ -81,21 +82,19 @@ export class Capabilities {
     this.signal.throwIfAborted();
     // 不用反射分派，拒绝夹带身份、模型路由、空间名或任意属性访问。
     const [first, second] = args;
-    if (method === "service" && this.access.rpc && args.length === 4 && typeof first === "string" && typeof second === "string" &&
-        (args[3] === undefined || (typeof args[3] === "number" && Number.isSafeInteger(args[3]) && args[3] > 0 && args[3] <= 3600000)))
+    if (method === "service" && this.access.rpc && args.length === 4 && typeof first === "string" && typeof second === "string")
       return this.access.rpc.call(first, second, args[2], args[3]);
     if (args.length === 0 && method === "config" && config) return config.read();
     if (args.length === 2) {
-      if (method === "update" && config?.update && typeof first === "number" && Number.isSafeInteger(first) && first >= 0 &&
-        second && typeof second === "object" && Object.getPrototypeOf(second) === Object.prototype)
-        return config.update(first, second as Record<string, unknown>);
+      if (method === "upload" && storage?.createUploadTicket && typeof first === "string" && typeof second === "number")
+        return storage.createUploadTicket(first, second);
       if (method === "write" && storage && typeof first === "string" && (typeof second === "string" || second instanceof Uint8Array))
         return storage.write(first, second);
     }
     if (args.length !== 1) throw denied();
     // 模型参数在 modelAccess 中按严格契约重新解析；网关仅接收解析结果。
     if (models && method === "chat") return models.chat(first as ChatInput);
-    if (models?.stream && method === "stream") {
+    if (models && method === "stream") {
       if (this.streams.size >= 4) throw new ExtensionError(429, "并行模型流过多", "EXTENSION_MODEL_STREAM_LIMIT");
       const id = crypto.randomUUID();
       this.streams.set(id, { iterator: models.stream(first as ChatInput)[Symbol.asyncIterator](), reading: false, first: true });
@@ -104,13 +103,16 @@ export class Capabilities {
     }
     if (typeof first !== "string") throw denied();
     if (method === "secret" && secrets) return secrets.get(first);
-    if (!storage) throw denied();
+    if (method === "delete" && storage) return storage.delete(first);
+    // 只合并安全的读操作；即使 Worker 伪造 IPC 消息，也不能用资源代理申请上传、写入或删除。
+    const readable = this.access.resourceStorage ?? storage;
+    if (!readable) throw denied();
+    if (method === "download" && readable.createDownloadTicket) return readable.createDownloadTicket(first);
     switch (method) {
-      case "read": return storage.read(first);
-      case "readBytes": return storage.readBytes(first);
-      case "list": return storage.list(first);
-      case "exists": return storage.exists(first);
-      case "delete": return storage.delete(first);
+      case "stat": return readable.stat(first);
+      case "read": return readable.read(first);
+      case "readBytes": return readable.readBytes(first);
+      case "list": return readable.list(first);
       default: throw denied();
     }
   }

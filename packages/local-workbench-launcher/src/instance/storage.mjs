@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { link, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 
 /** Makes an instance-owned directory with no access for other POSIX users. */
@@ -11,6 +11,10 @@ export function makePrivate(path) {
 
 /** Publishes a private record only after its complete contents are written and synced. */
 export async function writePrivate(path, value) {
+  await publishPrivate(path, value, rename);
+}
+
+async function publishPrivate(path, value, publish) {
   await makePrivate(dirname(path));
   const temporary = path + "." + randomUUID() + ".tmp";
   try {
@@ -19,7 +23,7 @@ export async function writePrivate(path, value) {
       await file.writeFile(JSON.stringify(value));
       await file.sync();
     } finally { await file.close(); }
-    await rename(temporary, path);
+    await publish(temporary, path);
   } finally { await unlink(temporary).catch(() => {}); }
 }
 
@@ -48,10 +52,11 @@ async function startedAt(pid) {
 
 /** Acquires a per-instance lock without reclaiming a PID whose identity is ambiguous. */
 export async function acquireLock(path) {
-  await makePrivate(dirname(path));
-  let file;
+  const started = await startedAt(process.pid);
+  const owner = { owner: randomUUID(), pid: process.pid, bootEpoch: Date.now(), started };
   for (;;) {
-    try { file = await open(path, "wx", 0o600); break; }
+    // A killed writer must never expose an empty lock. link atomically fails if another owner won.
+    try { await publishPrivate(path, owner, link); break; }
     catch (error) {
       if (error.code !== "EEXIST") throw error;
       const prior = await readRecord(path).catch(() => null);
@@ -77,7 +82,5 @@ export async function acquireLock(path) {
       }
     }
   }
-  try { await file.writeFile(JSON.stringify({ owner: randomUUID(), pid: process.pid, bootEpoch: Date.now(), started: await startedAt(process.pid) })); }
-  finally { await file.close(); }
   return async () => { await unlink(path); };
 }

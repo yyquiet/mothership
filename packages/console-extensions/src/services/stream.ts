@@ -4,7 +4,7 @@ const maxBytes = 4 * 1024 * 1024;
 
 /** 每次只向处理器取一个结果；心跳不延长空闲期限，异常信息不得穿透可信边界。 */
 export function streamOperation(
-  work: () => Promise<unknown>, valid: (value: unknown) => boolean, signal: AbortSignal,
+  source: AsyncIterable<unknown>, valid: (value: unknown) => boolean, signal: AbortSignal,
   lifetime: AbortController, allowed: () => Promise<boolean>, idleMs = 60_000,
 ) {
   let iterator: AsyncIterator<unknown> | undefined;
@@ -52,20 +52,13 @@ export function streamOperation(
     },
     async pull(controller) {
       try {
-        if (!iterator) {
-          const source = await work() as AsyncIterable<unknown>;
-          iterator = source[Symbol.asyncIterator]();
-          if (closed) { void dispose(); return; }
-        }
+        iterator ??= source[Symbol.asyncIterator]();
         const result = await iterator.next();
         if (closed) return;
         if (result.done) { finish("done"); return; }
-        // 只序列化快照，不保留原对象的 getter 或 toJSON。
-        const value = result.value;
-        if (!value || typeof value !== "object" || Array.isArray(value)) return abort();
-        const snapshot = structuredClone(value);
-        if (!valid(snapshot)) return abort();
-        const chunk = encoder.encode(`event: chunk\ndata: ${JSON.stringify(snapshot)}\n\n`);
+        // Worker IPC 已复制每个块。对同一份快照同步执行输出契约检查和编码。
+        if (!valid(result.value)) return abort();
+        const chunk = encoder.encode(`event: chunk\ndata: ${JSON.stringify(result.value)}\n\n`);
         bytes += chunk.byteLength;
         if (bytes > maxBytes) return abort();
         touch();

@@ -57,7 +57,7 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
   async function lockMember(tx: PostgresJsDatabase, session: MemberSession) {
     if (!await identity.lockWorkbenchMemberSession(tx, session.anchor, { ...session.owner, userId: session.actor.userId }, "workbench.manage")) throw denied();
   }
-  async function view(row: Enrollment, connection = db): Promise<LocalWorkbench> {
+  async function view(row: Enrollment, connection = db, managerOS = row.boundOS ?? row.targetOS): Promise<LocalWorkbench> {
     const pending = row.bindingGeneration === 0;
     const challenger = await repository(connection).newestPairing(row.id);
     const current = connections.current(row.id);
@@ -72,6 +72,7 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
       id: row.id, name: row.name, source: "local", targetOS: row.boundOS ?? row.targetOS, bindingGeneration: row.bindingGeneration,
       connectionState: pending ? "pending" : device ? "online" : "offline", dshState: state,
       lastSeenAt: row.lastSeenAt?.toISOString() ?? null, pairing: challenger ? pairingView(challenger) : null,
+      ...(launcherRelease?.management && launcherRelease.systems.includes(managerOS) && { canDownloadManager: true }),
       ...(!pending && launcherFeatures(launcherRelease, row.boundOS ?? row.targetOS, device?.launcherVersion)),
       ...(localOpenUnavailable && { localOpenUnavailable }),
       allowedActions: ["remove", pending ? "pair" : "rebind", ...(!pending && !device ? ["resume" as const] : []),
@@ -80,6 +81,10 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
         ...(state === "ready" ? ["open" as const] : state === "failed" ? ["restart" as const] : [])],
     };
   }
+  async function issuance(tx: PostgresJsDatabase, row: Enrollment, pairing: PairingRow, code: string | null): Promise<PairingIssuance> {
+    // A replacement may target a different OS while the current device remains bound.
+    return { workbench: await view(row, tx, pairing.targetOS), pairing: pairingView(pairing), code };
+  }
   async function issue(tx: PostgresJsDatabase, row: Enrollment, request: IssueRequest, issueKey: string | null) {
     const code = randomBytes(32).toString("base64url");
     const issuedAt = new Date();
@@ -87,7 +92,7 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
       workbenchId: row.id, issueKey, purpose: request.purpose, targetOS: request.targetOS,
       expectedGeneration: request.expectedGeneration, codeHash: codeDigest(code), issuedAt, expiresAt: new Date(issuedAt.getTime() + 900_000),
     });
-    return { workbench: await view(row, tx), pairing: pairingView(pairing), code };
+    return issuance(tx, row, pairing, code);
   }
   async function getOwned(tx: PostgresJsDatabase, owner: Owner, id: string, lock = false, revoked = false) {
     const row = await repository(tx).find(id, owner, lock);
@@ -182,7 +187,7 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
         if (original.revokedAt) throw new WorkbenchError(410, "RESOURCE_REVOKED");
         const pairing = await locked.pairForIssue(original.id, null);
         if (!pairing) throw Error("Missing creation pairing");
-        return { item: { workbench: await view(original, tx), pairing: pairingView(pairing), code: null }, created: false };
+        return { item: await issuance(tx, original, pairing, null), created: false };
       });
     },
     async reissue(session: MemberSession, id: string, key: string, request: IssueRequest): Promise<{ item: PairingIssuance; created: boolean }> {
@@ -194,7 +199,7 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
         if (previous) {
           if (previous.purpose !== request.purpose || previous.expectedGeneration !== request.expectedGeneration || previous.targetOS !== request.targetOS)
             throw new WorkbenchError(409, "IDEMPOTENCY_CONFLICT");
-          return { item: { workbench: await view(row, tx), pairing: pairingView(previous), code: null }, created: false };
+          return { item: await issuance(tx, row, previous, null), created: false };
         }
         if (row.bindingGeneration !== request.expectedGeneration) throw generationChanged();
         if ((request.purpose === "initial") !== (row.bindingGeneration === 0)) throw new WorkbenchError(409, "PAIRING_STATE");
