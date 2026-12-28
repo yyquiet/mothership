@@ -98,7 +98,7 @@
   "noLinkedEnterpriseResourcesOrDirectory": "No linked enterprise resources or directory policies.",
   "extensionDetails": "Extension details · ",
   "uninstalledDataRetained": "Uninstalled · Data retained",
-  "uploadATrustedPackageAndVerify": "Upload a trusted package and verify configuration and protocol compatibility to restore access.",
+  "uploadATrustedPackageAndVerify": "Upload a trusted package and check retained settings and file access for each resource key. Test existing resources after reinstalling.",
   "loadDiagnostics": "Load diagnostics",
   "linkedResourcesAndImpact": "Linked resources and impact",
   "scheduledTasks": "Scheduled tasks ·",

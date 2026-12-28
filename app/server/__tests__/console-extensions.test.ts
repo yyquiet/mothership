@@ -1174,6 +1174,60 @@ async function resourceDownloads(f: Awaited<ReturnType<typeof packageHost>>) {
   return { ...enterprise, bindings, resources, app, api, publish, change };
 }
 
+test.skipIf(!url)("混合协议按发布快照调用，回选和重装不要求支持历史业务协议", async () => {
+  await using f = await packageHost();
+  const { resources, publish, app, request } = await resourceDownloads(f);
+  async function restart() {
+    await f.host.close();
+    f.host = await f.boot(false, undefined, resources.protocols);
+    return (await f.host.registry())[0];
+  }
+  const bundle = (protocol: number, field: string, arg: string, tool: string) =>
+    pack({ key: "mixed", name: "模板", version: protocol + ".0.0", contributes: { resources: [
+      { key: "report", title: "报表", tool, description: "生成", protocol, fields: { [field]: field }, inputs: { [arg]: arg } },
+    ] } }, `export function activate(){return {resources:{report({protocol,definition,input}){
+      if (${protocol} === 1 && protocol !== 1) throw new Error("unknown protocol");
+      return [protocol,definition.old ?? definition.current,input.month ?? input.day].join("/")
+    }}}}`);
+  const one = bundle(1, "old", "month", "monthly"), two = bundle(2, "current", "day", "daily");
+  const { id } = (await f.upload(one)).data;
+  const create = async (values: Record<string, string>) => publish("/api/extension-resources", {
+    type: "mixed.report", generation: (await restart()).generation, installationId: id, values,
+  });
+  const first = await create({ old: "original" });
+  const digest = (await f.host.call(base)).data.items[0].running;
+  expect((await f.upload(two, 1)).status).toBe(200);
+  const second = await create({ current: "latest" });
+  async function rpc(version: string, name?: string, args?: object) {
+    const response = await request(app, `/api/v1/runtime/extension-resources/${version}`, {
+      bearer: "A", headers: { Accept: "application/json, text/event-stream" },
+      body: { jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list", params: name ? { name, arguments: args } : {} },
+    });
+    return response.json();
+  }
+  const old = () => rpc(first.id, "monthly", { month: "jan" });
+  const latest = () => rpc(second.id, "daily", { day: "tue" });
+  expect((await rpc(first.id)).result.tools[0]).toMatchObject({ name: "monthly", inputSchema: { required: ["month"] } });
+  expect((await old()).result.content[0].text).toBe("1/original/jan");
+  expect(await rpc(first.id, "daily", { month: "jan" })).toHaveProperty("error");
+  expect(await rpc(first.id, "monthly", { month: "jan", protocol: 2 })).toHaveProperty("error");
+  expect((await latest()).result.content[0].text).toBe("2/latest/tue");
+  const select = (digest: string | null, revision: number) => f.host.call(base + "/mixed/selection", "PUT", { digest, revision });
+  expect((await select(digest, 2)).status).toBe(200);
+  await restart();
+  expect(await latest()).toHaveProperty("error");
+  expect((await old()).result.content[0].text).toBe("1/original/jan");
+  f.permissions["extension.uninstall"] = "all";
+  expect((await select(null, 3)).status).toBe(200);
+  await restart();
+  expect((await f.host.call(`${base}/${id}/uninstall`, "POST", { revision: 4 })).status).toBe(200);
+  expect((await f.upload(one, 5, false)).status).toBe(200);
+  expect(await f.upload(two, 5)).toMatchObject({ status: 200, data: { id } });
+  await restart();
+  expect((await old()).result.content[0].text).toBe("1/original/jan");
+  expect((await latest()).result.content[0].text).toBe("2/latest/tue");
+}, 30_000);
+
 test.skipIf(!url)("换包不能借原资源授权增加或切换文件空间，新键独立授权后可重发、卸载和重装", async () => {
   await using f = await packageHost();
   const { resources, api, publish, change, app, request, cookie } = await resourceDownloads(f);
@@ -1770,7 +1824,7 @@ test.skipIf(!url)(
     expect((await fixture.host.call(base + "/appearance")).data.name).toBe("青屿协作");
     const [type] = await fixture.host.registry();
     expect(
-      await type.run({ definition: { template: "v1 {period}" }, input: { period: "2026" }, signal: new AbortController().signal,
+      await type.run({ protocol: 1, definition: { template: "v1 {period}" }, input: { period: "2026" }, signal: new AbortController().signal,
         actorId: fixture.session.account, requestId: crypto.randomUUID(),
         async authorize() { expect((await fixture.host.registry())[0].generation).toBe(type.generation); } }),
     ).toBe("v1 2026");
@@ -2188,7 +2242,7 @@ test.skipIf(!url)("模型网关关闭不阻止页面、资源和不使用模型�
     headers: { "X-Mothership-Generation": item.generation } });
   expect((await ask(false)).ok).toBe(true);
   const [resource] = await host.registry();
-  expect(await resource.run({ definition: {}, input: {}, signal: AbortSignal.timeout(2000),
+  expect(await resource.run({ protocol: 1, definition: {}, input: {}, signal: AbortSignal.timeout(2000),
     actorId: "member", requestId: crypto.randomUUID(), async authorize() {} })).toBe("ok");
   await db.execute(sql`alter table unavailable_budgets rename to gateway_extension_budgets`);
 

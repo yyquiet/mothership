@@ -282,13 +282,13 @@ export function createRuntime(deps: Dependencies) {
             if (!(response instanceof Response)) throw invalidTicket();
             return response;
           } : undefined,
-          async run({ definition, input, signal, authorize, workspace }) {
+          async run({ protocol, definition, input, signal, authorize, workspace }) {
             // 发布服务可能已持有旧的资源描述；执行时再核对停用与运行代次。
             if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
             // 在发送定义前复核发布授权和 Agent 固定版本。
             await authorize();
             const storage = r.storage;
-            const result = await item.worker!.channel.request({ kind: "resource", key: r.key, definition, input },
+            const result = await item.worker!.channel.request({ kind: "resource", key: r.key, protocol, definition, input },
               AbortSignal.any([signal, item.scope.signal]), storage && workspace ? active => {
                 const issue = tickets.issuer({ kind: "resource", id: item.id, generation: item.generation, key: r.key, ...workspace });
                 const files = storageFor(deps.objectStore, repo.files, item, active, false, item.manifest, storage, issue)!;

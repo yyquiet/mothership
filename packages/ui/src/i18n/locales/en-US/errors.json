@@ -668,7 +668,7 @@
   "EXTENSION_VERSION_CONFLICT": "This version has different contents. Increase the version number.",
   "EXTENSION_BRAND_CONFLICT": "Disable the other branding extension before enabling this package.",
   "EXTENSION_RETAINED_CONFIG_UNREADABLE": "Could not verify the retained configuration. Check the deployment key.",
-  "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE": "A retained resource has an incompatible type or tool protocol.",
+  "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE": "The file access scope for this resource key differs from the retained data.",
   "EXTENSION_STATE_CHANGED": "The extension state has changed. Refresh and try again.",
   "EXTENSION_CLEANUP_PENDING": "Package cleanup is incomplete. Retry cleanup before installing.",
   "EXTENSION_RUNTIME_CLEANUP_PENDING": "Runtime cleanup is incomplete. Try again after cleanup finishes.",

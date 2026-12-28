@@ -660,7 +660,7 @@
   "EXTENSION_VERSION_CONFLICT": "同版本内容不同，请更新版本号",
   "EXTENSION_BRAND_CONFLICT": "请先停用其他品牌扩展，再启用此包",
   "EXTENSION_RETAINED_CONFIG_UNREADABLE": "无法验证保留配置，请检查部署密钥",
-  "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE": "保留资源的类型或工具协议不兼容",
+  "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE": "同键资源的文件访问范围与保留数据不一致",
   "EXTENSION_STATE_CHANGED": "扩展状态已变化，请刷新后重试",
   "EXTENSION_CLEANUP_PENDING": "扩展包清理未完成，请重试清理后再安装",
   "EXTENSION_RUNTIME_CLEANUP_PENDING": "运行资源清理未完成，请在清理完成后重试。",

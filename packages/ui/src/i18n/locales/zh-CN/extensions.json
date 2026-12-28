@@ -98,7 +98,7 @@
   "noLinkedEnterpriseResourcesOrDirectory": "没有关联的企业资源或目录策略。",
   "extensionDetails": "扩展详情 · ",
   "uninstalledDataRetained": "已卸载 · 保留数据",
-  "uploadATrustedPackageAndVerify": "重新上传可信安装包并通过配置与协议校验后，方可恢复使用。",
+  "uploadATrustedPackageAndVerify": "重新上传可信安装包，核对保留配置和同键资源的文件范围。重装后请实测历史资源。",
   "loadDiagnostics": "加载诊断",
   "linkedResourcesAndImpact": "关联资源与影响",
   "scheduledTasks": "定时任务 ·",

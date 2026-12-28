@@ -22,7 +22,7 @@ export type ResourceNavigation = {
 };
 
 /** Immutable compatibility requirements without template content or grants. */
-export type ResourceProtocol = Pick<ResourceDeclaration, "key" | "protocol" | "tool" | "fields" | "inputs" | "storage">;
+export type ResourceProtocol = Pick<ResourceDeclaration, "key" | "storage">;
 
 /** Administrative projection of an active, server-owned type registration. */
 export type ResourceType = ResourceDeclaration & ResourceNavigation & { installationId: string; type: string; generation: string };

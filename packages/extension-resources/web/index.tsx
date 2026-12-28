@@ -21,6 +21,7 @@ function EditorDrawer({ entry, type, api, onClose, onSaved }: {
   type Fields = { name: string; key: string; values: Record<string, string> };
   const [form] = Form.useForm<Fields>();
   const initial = entry && (entry.draft ?? current(entry));
+  const removed = Object.keys(initial?.definition.values ?? {}).filter(key => !Object.hasOwn(type.fields, key));
   const save = useMutation({
     mutationFn: ({ name, key, values }: Fields) => {
       const definition = { type: type.type, installationId: type.installationId, generation: type.generation, values: values ?? {} };
@@ -31,6 +32,7 @@ function EditorDrawer({ entry, type, api, onClose, onSaved }: {
   });
   return <WorkDrawer open title={t(entry ? "extensionResources.editResource" : "extensionResources.createResource", { name: type.title })} onClose={onClose}
     onSubmit={() => form.submit()} submitting={save.isPending} submitText={t("common.saveDraft")}>
+    {!!removed.length && <Alert type="warning" showIcon title={t("extensionResources.removedFields", { fields: removed.join(", ") })}/>}
     {save.error && <Alert type="error" showIcon title={<FailureText failure={save.error}/>}/>}
     <Form<Fields> layout="vertical" form={form} disabled={save.isPending} onFinish={values => save.mutate(values)}
       initialValues={{ name: initial?.name, key: entry?.key, values: initial?.definition.values }}>
