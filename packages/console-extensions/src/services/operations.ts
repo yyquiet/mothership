@@ -101,7 +101,7 @@ export async function invoke(
   worker: ExtensionWorker | undefined,
   actor: ExtensionActor,
   request: Request,
-  key: string,
+  op: Manifest["operations"][number] | undefined,
   data: unknown,
   retain: (work: Promise<unknown>) => void,
   principal: () => Promise<ExtensionActor>,
@@ -111,10 +111,9 @@ export async function invoke(
   denied?: (code: string) => Promise<void>,
   issue?: IssueTicket,
 ) {
-  const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
-  if (!op || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
+  if (!op || op.method !== request.method || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
   if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
-  if (!row.desired) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
+  const { key } = op;
   // 匹配方法、流式模式和权限之后才能向调用方披露入口状态。
   const contract = contracts.operations[key]!;
   const failure = mismatch(contract.input, data, "input");
@@ -185,7 +184,7 @@ export async function invoke(
     trackStream(signal);
     try {
       const source = channel.stream(call, signal, bind);
-      return streamOperation(async () => source, value => !mismatch(contract.output, value, "output"),
+      return streamOperation(source, value => !mismatch(contract.output, value, "output"),
         signal, lifetime, async () => {
           try {
             await verifyOperation();

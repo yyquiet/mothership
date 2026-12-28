@@ -9,7 +9,7 @@ import { activationFailure, publicLoadFailure, type LoadFailure } from "../../er
 import type { Row } from "../../repositories/installations";
 import type { Dependencies } from "../../types";
 import { createRuntime } from "../runtime";
-import { inspect, readArchive, saveArchive } from "../archive";
+import { inspect, readArchive, saveArchive, verifyOrRepairArchive } from "../archive";
 import { crc32 } from "node:zlib";
 import { invoke } from "../operations";
 
@@ -41,11 +41,14 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     expect(JSON.stringify(invalid)).not.toContain("private");
     // 改写 SDK 的首个无压缩条目，保持两处 CRC 一致，单独测试清单拒绝原因。
     for (const [original, replacement, code, expectedParams] of [
+      ['"description":"demo"', '"description":"    "', "EXTENSION_TOOL_INVALID", undefined],
       ['"format":2', '"format":1', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
       ['"name":"Sample"', '"host":"secret"', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
       ['"fixture"', '"INVALID"', "EXTENSION_CONTRACT_INVALID", { location: "manifest.json" }],
     ] as const) {
-      const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", version: "1.0.0", contributes: { directory: true } }));
+      const resource = { key: "report", title: "Report", description: "demo", tool: "query", protocol: 1, fields: {}, inputs: {} };
+      const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", version: "1.0.0",
+        contributes: { resources: [resource] } }, "export function activate(){}"));
       const offset = bytes.indexOf(original);
       expect(offset).toBeGreaterThan(0);
       bytes.write(replacement, offset);
@@ -339,7 +342,7 @@ test("派发前账号、权限、成员代次或安装变化，普通和流式�
         : change === "permission" ? { ...actor, member: { ...member, permissions: {} } }
         : change === "generation" ? { ...actor, member: { ...member, generation: "two" } } : original;
       await expect(invoke(host.repo, deps, row, manifest, contracts, worker, original, new Request(origin, { method: "POST" }),
-        key, {}, () => {}, principal, key === "watch" ? () => {} : undefined, signal)).rejects.toMatchObject({ code: change === "installation" ? "EXTENSION_DISABLED" : "PERMISSION_DENIED" });
+        manifest.operations.find(op => op.key === key), {}, () => {}, principal, key === "watch" ? () => {} : undefined, signal)).rejects.toMatchObject({ code: change === "installation" ? "EXTENSION_DISABLED" : "PERMISSION_DENIED" });
 
     }
     for (const key of ["run", "watch"]) for (const step of ["principal", "active"]) {
@@ -352,7 +355,7 @@ test("派发前账号、权限、成员代次或安装变化，普通和流式�
       }
       host.repo.active = async () => { await pause("active"); return true; };
       const request = new Request(origin, { method: "POST", signal: controller.signal });
-      const result = invoke(host.repo, deps, row, manifest, contracts, worker, original, request, key, {}, () => {},
+      const result = invoke(host.repo, deps, row, manifest, contracts, worker, original, request, manifest.operations.find(op => op.key === key), {}, () => {},
         async () => { await pause("principal"); return original; }, key === "watch" ? () => {} : undefined, signal);
 
       await entered.promise;
@@ -361,7 +364,7 @@ test("派发前账号、权限、成员代次或安装变化，普通和流式�
       finally { release.resolve(); }
     }
     host.repo.active = async () => true;
-    expect(await invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin), "count", {}, () => {},
+    expect(await invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin), manifest.operations[2], {}, () => {},
       async () => actor, undefined, signal)).toEqual({ count: 0 });
   } finally {
     await worker.close();
@@ -385,7 +388,7 @@ test("第三方异常不能伪造身份响应，配置能力的宿主错误仍�
     }, "fixture@1", async () => false);
     try {
       await worker.start();
-      return await invoke(host.repo, deps, row, manifest, contracts, worker, actor, request, "read", {}, () => {},
+      return await invoke(host.repo, deps, row, manifest, contracts, worker, actor, request, manifest.operations[0], {}, () => {},
         async () => actor, undefined, new AbortController().signal);
     } finally {
       await worker.close();
@@ -414,12 +417,17 @@ test("流式操作满载在 SSE 前返回限流错误，释放重启计数和未
   const held = new AbortController();
   let writers = 0;
   const call = () => invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin, { method: "POST" }),
-    "read", {}, () => {}, async () => actor, signal => {
+    manifest.operations[0], {}, () => {}, async () => actor, signal => {
       writers++;
       signal.addEventListener("abort", () => writers--, { once: true });
     }, new AbortController().signal);
   try {
     await worker.start();
+    for (const [method, stream] of [["GET", true], ["POST", false]] as const) {
+      await expect(invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin, { method }),
+        manifest.operations[0], {}, () => {}, async () => actor, stream ? () => {} : undefined, held.signal))
+        .rejects.toMatchObject({ status: 404, code: "EXTENSION_OPERATION_NOT_FOUND" });
+    }
     for (let i = 0; i < 32; i++) worker.channel.stream({
       kind: "operation", key: "read", requestId: crypto.randomUUID(), input: {}, actor: { userId: actor.userId }, stream: true,
     }, held.signal, () => ({
@@ -437,4 +445,38 @@ test("流式操作满载在 SSE 前返回限流错误，释放重启计数和未
     await worker.close();
     await host.close();
   }
+});
+
+test("回读核对写入结果，既有对象只在缺失或损坏时修复，存储故障不覆盖", async () => {
+  const bytes = pack({ name: "Sample", key: "fixture", version: "1.0.0", contributes: { directory: true } });
+  const { digest } = inspect(bytes);
+  let writes = 0;
+  let state: "missing" | "unavailable" | "corrupt" | "ok" = "missing";
+  const store = {
+    async read() {
+      if (state === "missing" || state === "unavailable") throw new ObjectStoreError(state, "private");
+      const data = state === "ok" ? bytes : bytes.slice(1);
+      return { body: new Response(Buffer.from(data)).body!, metadata: { size: bytes.length, contentType: "application/zip" } };
+    },
+    async put() { writes++; state = "ok"; },
+  } as unknown as Dependencies["objectStore"];
+  const verify = () => verifyOrRepairArchive(store, bytes, digest);
+  await verify();
+  await verify();
+  expect(writes).toBe(1);
+  state = "corrupt";
+  await verify();
+  expect(writes).toBe(2);
+  state = "unavailable";
+  await expect(verify()).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_VERIFICATION_FAILED" });
+  expect(writes).toBe(2);
+  state = "corrupt";
+  const bad = { ...store!, put: async () => ({ size: bytes.length, contentType: "application/zip" }) };
+  await expect(saveArchive(bad, bytes, digest)).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
+  await expect(verifyOrRepairArchive(bad, bytes, digest)).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_REPAIR_FAILED" });
+});
+
+test("已移除的 PUT 配置诊断仍可在历史加载记录中展示", () => {
+  const code = "EXTENSION_SDK_PUT_ACCESS";
+  expect(publicLoadFailure({ code })).toEqual({ code });
 });

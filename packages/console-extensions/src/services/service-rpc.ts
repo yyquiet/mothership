@@ -100,7 +100,7 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
     return { methods, async call(alias, method, input, timeout) {
       const route = routes.get(alias);
       if (!route || !methods[alias]?.includes(method)) throw denied();
-      if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000))
+      if (timeout !== undefined && (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3_600_000))
         throw new ExtensionError(422, "Invalid service deadline.", "EXTENSION_CONTRACT_INVALID");
       if (chain.length >= maxServiceHops || chain.includes(route.node.id) || id === route.node.id) throw loadError(409, "EXTENSION_SERVICE_CYCLE");
       const { node } = route;

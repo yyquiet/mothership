@@ -1,28 +1,6 @@
 import type { ResourceAccess, ResourceScope, SystemPublicationContext, SystemPublicationDependencies } from "@mothership/publications";
 import type { ResourceDependencyImpact, ResourceReference, ResourceImpactProposal } from "@mothership/publications/contracts";
-import { z } from "zod";
 import type { ResourceDeclaration, ResourceNavigation } from "../contracts";
-
-// oxlint-disable-next-line no-control-regex -- 资源文本不允许 C0 控制字符。
-const text = (length: number) => z.string().trim().min(1).max(length).regex(/^[^\u0000-\u001f]+$/);
-const identifier = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/).refine(key => !Object.hasOwn(Object.prototype, key) && key !== "prototype");
-const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
-const fields = z.record(identifier, text(120)).refine(values => Object.keys(values).length <= 16);
-
-/** Parse the declaration at installation, before importing any enterprise module. */
-export const resourceDeclarationSchema = z.strictObject({
-  key,
-  group: key.nullable().optional(),
-  icon: identifier.optional(),
-  order: z.int().optional(),
-  pageKey: key.optional(),
-  title: text(120),
-  protocol: z.int().positive(),
-  storage: z.strictObject({ space: key, readAll: z.literal(true) }).optional(),
-  fields, inputs: fields,
-  tool: identifier,
-  description: text(600),
-}) satisfies z.ZodType<ResourceDeclaration>;
 
 /** Server-only handler. The host derives all form values from the authorized version. */
 export type ResourceRegistration = ResourceDeclaration & ResourceNavigation & {

@@ -76,7 +76,7 @@ POST 操作和任务可以声明 `models: true`。权限和预算在实际调用
 
 参照 [greeting](../../examples/console-extensions/greeting/extension.ts) 和 [greeting-client](../../examples/console-extensions/greeting-client/extension.ts)。提供方用 `services.provides` 在自身键的命名空间下声明唯一契约，消费方通过 `services.consumes` 复用所需的方法签名。服务不填写版本或替代声明。安装后重启，宿主自动解析匹配的服务。用户服务从 `actor.userId` 获取当前用户。
 
-普通操作先检查代理是否存在，再按 `services.别名.方法(input, { timeoutMs })` 调用。流式操作不提供服务代理。提供方用 `background` 明确允许后台调用的方法，后台只获得消费方声明范围内的交集，使用安装身份。不得依赖用户或组织权限。宿主会拒绝递归、错误输入输出和失效代次，取消和故障处理由调用方负责。
+普通操作先检查代理是否存在，再按 `services.别名.方法(input, { timeoutMs })` 调用。可省略 `timeoutMs`，填写时必须为 1 至 3,600,000 的整数（毫秒）。参数无效时返回 422 `EXTENSION_CONTRACT_INVALID`，不会调用提供方。流式操作不提供服务代理。提供方用 `background` 明确允许后台调用的方法，后台只获得消费方声明范围内的交集，使用安装身份。不得依赖用户或组织权限。宿主会拒绝递归、错误输入输出和失效代次，取消和故障处理由调用方负责。
 
 ## 定时任务
 
@@ -324,7 +324,7 @@ TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/consol
 
 ## 只读资源与 Agent
 
-[报表工具](../../examples/console-extensions/enterprise/server.mjs) 的 `resources.report({protocol,definition,input,signal})` 收到已授权发布版本的协议号、定义、用户输入和取消信号。`fields` 定义管理员表单，`inputs` 定义调用参数，键对应必填字符串，值是界面标签。两者各最多 16 项。tool 是 MCP 名称，description 描述用途。返回纯文本，最多 65536 字符，10 秒超时。修改工具语义要提升 protocol。
+[报表工具](../../examples/console-extensions/enterprise/server.mjs) 的 `resources.report({protocol,definition,input,signal})` 收到已授权发布版本的协议号、定义、用户输入和取消信号。`fields` 定义管理员表单，`inputs` 定义调用参数，键对应必填字符串，值是界面标签。两者各最多 16 项。构建和导入都会检查表单数量，标题、描述和字段标签去掉首尾空白后必须非空且不含控制字符。tool 是 MCP 名称，description 描述用途。返回纯文本，最多 65536 字符，10 秒超时。修改工具语义要提升 protocol。
 
 工具列表和调用沿用发布时的名称和参数。换包、回选和重装不比较业务协议。扩展自行处理旧数据，示例只接受 `protocol === 1`，其他版本在调用时失败。表单标签可以调整。变更字段键、输入键、工具名或协议号后，旧草稿需按新表单编辑保存，旧版本不能直接复制为草稿。
 

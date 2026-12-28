@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { strToU8, unzipSync, zipSync } from "fflate";
-import { type Extension, defineExtension, entryScopes, maxBytes, mismatch, pack, unpack, z } from "../index";
+import { type Extension, compileServices, defineExtension, entryScopes, maxBytes, mismatch, pack, unpack, z } from "../index";
 import type { Activate, BackgroundClients, Clients, Handlers, ScheduleInvocation, TypedServices } from "../server";
 import type { Register, WebHost } from "../web";
 
@@ -363,4 +363,74 @@ test("pack CLI prints stable English errors across locales without printing reje
       expect(result.stderr.toString()).toBe("[SDK_ARCHIVE_FORMAT] Rebuild the archive with the SDK.\n");
     }
   } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("内置登记与打包均要求方法输入输出为严格对象，只有省略输入才能默认空对象", () => {
+  const output = z.strictObject({});
+  for (const method of [{ output: z.string() }, { input: z.array(z.string()), output }, { input: null, output }]) {
+    const services = { provides: { echo: { contract: "brand.echo", methods: { say: method } } } } as unknown as Extension["services"];
+    const error = expect.objectContaining({ code: "SDK_MANIFEST_INVALID" });
+    expect(() => compileServices(services)).toThrow(error);
+    expect(() => pack({ ...base, contributes: {}, services }, server)).toThrow(error);
+  }
+  const empty = compileServices({ provides: { echo: { contract: "brand.echo", methods: { say: { output } } } } });
+  expect(empty.signatures.echo.say.input).toEqual(empty.signatures.echo.say.output);
+});
+
+test("构建和外部归档均拒绝带字段的 GET，上传不能用同数量错键替代声明", () => {
+  const op = ask.contributes.operations[0];
+  const error = expect.objectContaining({ code: "SDK_GET_INPUT" });
+  expect(() => pack({ ...base, contributes: { operations: [{ ...op, method: "GET" }] } }, server)).toThrow(error);
+  const files = unzipSync(pack(ask, server));
+  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+  raw.operations[0].method = "GET";
+  const replace = (name: string, data: unknown) => unpack(zipSync({ ...files, [name]: strToU8(JSON.stringify(data)) }, { level: 0 }));
+  expect(() => replace("manifest.json", raw)).toThrow(error);
+  const contracts = JSON.parse(new TextDecoder().decode(files["contracts.json"]));
+  contracts.operations.other = contracts.operations.ask;
+  delete contracts.operations.ask;
+  expect(() => replace("contracts.json", contracts)).toThrow("operations.ask");
+});
+
+test("仅由提供方使用的服务别名也参与引用检查", () => {
+  const methods = { lookup: ask.contributes.operations[0] };
+  function build(aliases?: string[], contract = "external.lookup") {
+    const services = {
+      provides: { index: { contract: "brand.index", methods, services: aliases } },
+      consumes: { upstream: { contract, methods } },
+    };
+    return unpack(pack({ ...base, contributes: {}, services }, server));
+  }
+  expect(build(["upstream"]).manifest.services?.provides?.index.services).toEqual(["upstream"]);
+  expect(() => build(["unknown"])).toThrow("services.provides.index.services");
+  expect(() => build()).toThrow("services.consumes.upstream");
+  expect(() => build(["upstream"], "brand.index")).toThrow("服务不能调用自身");
+});
+
+test("资源表单数量和文案在构建与上传时一致检查，保留合法描述原文", () => {
+  const fields = Object.fromEntries(Array.from({ length: 16 }, (_, i) => ["field" + i, "标题"]));
+  const resource = { key: "report", title: "报表", description: " 报表查询 ", tool: "query", protocol: 1, fields, inputs: fields };
+  const build = (extra: object) => pack({ ...base, contributes: { resources: [{ ...resource, ...extra }] } }, server);
+  const bytes = build({});
+  expect(unpack(bytes).manifest.resources[0]).toEqual(resource);
+  const files = unzipSync(bytes);
+  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+  const tooMany = { ...fields, last: "末项" };
+  for (const extra of [{ fields: tooMany }, { inputs: tooMany }, { title: "报\n表" }, { description: "  " },
+    { description: "a\0b" }, { inputs: { q: "a\tb" } }, { fields: { name: "a\rb" } }]) {
+    const error = expect.objectContaining({ code: "SDK_TOOL_INVALID" });
+    expect(() => build(extra)).toThrow(error);
+    raw.resources = [{ ...resource, ...extra }];
+    const changed = zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 });
+    expect(() => unpack(changed)).toThrow(error);
+  }
+  expect(() => build({ inputs: { "bad-key": "非法" } })).toThrow(expect.objectContaining({ code: "SDK_MANIFEST_INVALID" }));
+});
+
+test("旧 PUT 操作由当前清单拒绝，不进入专用权限分支", () => {
+  const legacy = { ...ask.contributes.operations[0], method: "PUT" as const };
+  expect(() => pack({ ...base, contributes: {
+    // @ts-expect-error PUT 配置入口已移除
+    operations: [legacy],
+  } }, server)).toThrow(expect.objectContaining({ code: "SDK_MANIFEST_INVALID" }));
 });

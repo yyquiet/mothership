@@ -136,6 +136,7 @@ export function packageError(error: unknown) {
   if (error instanceof ContractError && error.code === "SDK_MANIFEST_INVALID")
     return new ExtensionError(422, loadMessages.EXTENSION_CONTRACT_INVALID, "EXTENSION_CONTRACT_INVALID", { location: error.location });
   if (error instanceof SdkError) {
+    if (error.code === "SDK_TOOL_INVALID") return loadError(422, "EXTENSION_TOOL_INVALID");
     const code = `EXTENSION_${error.code}` as const;
     if (Object.hasOwn(loadMessages, code)) {
       return loadError(422, code as LoadCode, error.params);

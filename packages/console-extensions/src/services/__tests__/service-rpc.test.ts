@@ -3,6 +3,7 @@ import { compileServices, pack, z, type Extension } from "@mothership/console-sd
 import { resolveServices, type ServiceNode } from "../service-plan";
 import { exposeServices, serviceRouter } from "../service-rpc";
 import { ExtensionWorker } from "../worker/supervisor";
+import { Capabilities } from "../worker/capabilities";
 
 const method = { input: z.strictObject({ id: z.string() }), output: z.strictObject({ value: z.string() }) };
 const contract = { contract: "docs.lookup", methods: { get: method } };
@@ -296,4 +297,34 @@ test("后台只获得提供方开放且消费方声明的方法，无需管理�
     await expect(scope.call("lookup", "delete", {})).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
     router.close();
   }
+});
+
+test("超时参数由服务路由统一检查，非法参数不进入拒绝审计或提供方", async () => {
+  let calls = 0;
+  const denied: string[] = [];
+  const target = exposeServices("docs", { provides: { docs: provide } }, {
+    docs: { get: () => ({ value: String(++calls) }) },
+  }, () => true);
+  await using report = await runningReport();
+  const router = serviceRouter(resolveServices([source, target]), report.live, [target], async () => true, identity);
+  const signal = AbortSignal.timeout(3000);
+  const rpc = router.scope(source.id)(signal, {
+    actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
+  }, ["lookup"])!;
+  const worker = new Capabilities({ rpc, authorize: async () => {}, denied: async code => { denied.push(code); } }, signal);
+  const input = { id: "doc" };
+  const call = (timeout: unknown, method = "get") => worker.handle("service", ["lookup", method, input, timeout]);
+  try {
+    const error = { status: 422, code: "EXTENSION_CONTRACT_INVALID" };
+    for (const value of [0, -1, 0.5, 3_600_001, NaN, Infinity, "private", null]) {
+      await expect(call(value)).rejects.toMatchObject(error);
+      await expect(rpc.call("lookup", "get", input, value)).rejects.toMatchObject(error);
+    }
+    expect(denied).toEqual([]);
+    await expect(call(0, "unknown")).rejects.toMatchObject({ status: 403, code: "PERMISSION_DENIED" });
+    expect(denied).toEqual(["PERMISSION_DENIED"]);
+    expect(calls).toBe(0);
+    for (const value of [undefined, 1, 3_600_000]) expect(await call(value)).toEqual({ value: String(calls) });
+    expect(calls).toBe(3);
+  } finally { router.close(); }
 });
