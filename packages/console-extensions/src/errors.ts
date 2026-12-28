@@ -4,8 +4,8 @@ import { ContractError, SdkError } from "@mothership/console-sdk";
 
 // Only these host diagnostics can be stored with an activation. No exception objects or configuration values.
 const loadMessages = {
-  EXTENSION_SERVICE_REQUIRED: "Required service unavailable. Check versions, signatures and provider bindings.",
-  EXTENSION_SERVICE_CONFLICT: "Invalid or conflicting service binding.",
+  EXTENSION_SERVICE_REQUIRED: "Required service unavailable. Check the provider and method signatures.",
+  EXTENSION_SERVICE_CONFLICT: "Duplicate or invalid service contract.",
   EXTENSION_SERVICE_RESERVED: "The platform has not opened this contract for replacement.",
   EXTENSION_SERVICE_CYCLE: "Service dependency cycle detected.",
   EXTENSION_SERVICE_UNAVAILABLE: "Service provider unavailable.",

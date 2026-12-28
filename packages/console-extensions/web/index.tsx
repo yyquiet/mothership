@@ -18,7 +18,6 @@ import { BuiltinRow, builtinName } from "./builtins";
 import { ActivationDiagnostic, ExtensionDetails, Impact, Review, type Change } from "./details";
 import { intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
 import { useRestart } from "./restart";
-import { ServiceSettings } from "./service-settings";
 import { EntryCounts, type Repairs } from "./entries";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
@@ -238,7 +237,6 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
         extra={
           <Space wrap>
             {restart.button}
-            <ServiceSettings api={api} disabled={disabled} refresh={() => void summary.refetch()} />
             <Button
               type={pending.length ? "default" : "primary"}
               icon={<PlusOutlined />}
@@ -290,7 +288,6 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
           }
         />
       )}
-      {data?.serviceChanges && <Alert type="warning" showIcon title={t("extensions.bindingsPending")} />}
       {pending.length > 0 && (
         <Alert
           type="warning"
@@ -363,7 +360,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                         </small>
                         <Contributions item={i} />
                         <EntryCounts item={i} open={() => view(i.id, "entries")} />
-                        {i.failure && <div><Typography.Text type={i.pendingProvider ? "warning" : "danger"}>
+                        {i.failure && <div><Typography.Text type="danger">
                           <ActivationDiagnostic item={i} />
                         </Typography.Text></div>}
                       </div>

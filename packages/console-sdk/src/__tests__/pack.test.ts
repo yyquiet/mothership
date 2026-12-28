@@ -61,7 +61,7 @@ test("依赖只认技术能力，拒绝用途表、旧功能、重复和未知�
 });
 
 test("共享权限写入消费契约，后台按别名和方法分别检查授权", () => {
-  const lookup = { contract: "brand.search", version: "^1", access: "authenticated" as const,
+  const lookup = { contract: "brand.search", access: "authenticated" as const,
     methods: { find: ask.contributes.operations[0], list: ask.contributes.operations[0] } };
   const extension = defineExtension({ ...ask, contributes: { operations: [{ ...ask.contributes.operations[0], dependencies: { required: ["services.search"] } }, ask.contributes.operations[1]] }, services: { consumes: { search: lookup } } });
   const { manifest } = unpack(pack(extension, server));
@@ -90,7 +90,7 @@ test("共享权限写入消费契约，后台按别名和方法分别检查授�
   const _invalid: Mixed["always"] = missing;
   expect(unpack(pack(mixed, server)).manifest.services?.consumes?.maybe.optional).toBe(true);
   const flags: { background?: string[] } = { background: ["find"] };
-  const provider = defineExtension({ ...ask, services: { provides: { search: { ...lookup, version: "1.0.0", ...flags } } } });
+  const provider = defineExtension({ ...ask, services: { provides: { search: { ...lookup, ...flags } } } });
   type Handler = TypedServices<typeof provider>["search"]["find"];
   const _subject: Parameters<Handler>[0]["actor"] = { kind: "service", installationId: "jobs" };
   expect(unpack(pack(provider, server)).manifest.services?.provides?.search.background).toEqual(["find"]);
@@ -99,13 +99,13 @@ test("共享权限写入消费契约，后台按别名和方法分别检查授�
 function _checkDynamicServices(requires: Array<"services.search">, dynamic: boolean,
   methods: Record<string, typeof ask.contributes.operations[0]>) {
   const method = ask.contributes.operations[0];
-  const lookup = { contract: "source.search", version: "1.0.0", methods: { find: method } };
+  const lookup = { contract: "source.search", methods: { find: method } };
   const extension = defineExtension({ ...base,
     contributes: { operations: [{ ...method, dependencies: { required: requires } },
       { ...method, key: "dynamic", dependencies: { required: dynamic ? requires : ["services.search"] } },
       { ...method, key: "full", dependencies: { required: ["services.search"] } }] },
     services: { consumes: { search: lookup }, provides: {
-      index: { contract: "brand.index", version: "1.0.0", dependencies: { required: ["services.search"] }, methods, background: ["find"] },
+      index: { contract: "brand.index", dependencies: { required: ["services.search"] }, methods, background: ["find"] },
     } },
   });
   type Operations = Handlers<typeof extension>;
@@ -210,7 +210,7 @@ test("入口必须独立且导出匹配，不执行入口，重复键拒绝", ()
 });
 
 test("普通、流式和服务方法共用严格契约，包括嵌套、空值和上下界", () => {
-  const source = { ...ask, services: { provides: { search: { contract: "brand.search", version: "1.0.0", methods: { find: ask.contributes.operations[0] } } } } };
+  const source = { ...ask, services: { provides: { search: { contract: "brand.search", methods: { find: ask.contributes.operations[0] } } } } };
   const contracts = unpack(pack(source, server)).contracts;
   const { input, output } = contracts.operations.ask;
   expect(contracts.services.search.find).toEqual({ input, output });

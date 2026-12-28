@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { satisfies, valid, validRange } from "semver";
+import { valid } from "semver";
 import { ContractError, safeField } from "./schema";
 
 export const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).refine(k => !Object.hasOwn(Object.prototype, k));
@@ -34,15 +34,15 @@ export function accepts(field: ConfigField, value: unknown) {
 const keys = z.array(label.regex(/^(models\.(chat|stream)|services\.[a-z][a-z0-9-]*)$/)).max(64).optional();
 export const dependencies = z.strictObject({ required: keys, optional: keys }).optional();
 const space = z.strictObject({ purpose: purpose.optional(), permissions: z.array(z.enum(["read", "write", "delete"])).min(1).max(3).refine(v => new Set(v).size === v.length) });
-const service = z.strictObject({ contract: z.string().regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/).max(128), version,
+const service = z.strictObject({ contract: z.string().regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/).max(128),
   methods: z.array(safeField).min(1).max(64).refine(v => new Set(v).size === v.length) });
 const securedService = service.extend({
   access: z.enum(["platform", "authenticated", "organization", "organizationAdmin"]).optional(),
   requires: z.array(z.string().regex(/^[a-zA-Z]+\.[a-zA-Z]+$/)).max(32).optional(),
   background: z.array(safeField).max(64).optional(),
 });
-const consumer = securedService.extend({ version: z.string().trim().min(1).max(128).refine(v => !!validRange(v)), optional: z.boolean().optional() });
-const provider = securedService.extend({ implements: z.literal(true).optional(), dependencies });
+const consumer = securedService.extend({ optional: z.boolean().optional() });
+const provider = securedService.extend({ dependencies });
 
 export const definitions = {
   name: label,
@@ -67,9 +67,9 @@ export function checkDefinitions(m: z.infer<z.ZodObject<typeof definitions>> & {
 export function checkServices(services: z.infer<typeof definitions.services>, owner?: string) {
   const provided = new Set<string>();
   for (const [id, s] of Object.entries(services?.provides ?? {})) {
-    const family = `${s.contract}@${s.version.split(".")[0]}`;
-    if ((owner && !s.contract.startsWith(owner + ".") && !s.implements) || provided.has(family) || Object.hasOwn(services?.consumes ?? {}, id))
-      throw new ContractError("services.provides." + id, "Invalid namespace, alias or duplicate service major version");
+    const family = s.contract;
+    if ((owner && !s.contract.startsWith(owner + ".")) || provided.has(family) || Object.hasOwn(services?.consumes ?? {}, id))
+      throw new ContractError("services.provides." + id, "Invalid namespace, alias or duplicate service");
     if (s.background?.some(method => !s.methods.includes(method)) ||
       (s.background?.length && (s.requires?.length || s.access === "organization" || s.access === "organizationAdmin")))
       throw new ContractError("services.provides." + id, "Background calls cannot assume user or organization permissions");
@@ -79,7 +79,7 @@ export function checkServices(services: z.infer<typeof definitions.services>, ow
     if (s.background?.some(method => !s.methods.includes(method)) ||
       (s.background?.length && (s.requires?.length || s.access === "organization" || s.access === "organizationAdmin")))
       throw new ContractError("services.consumes." + id, "Background calls cannot assume user or organization permissions");
-    if (!s.optional && Object.values(services?.provides ?? {}).some(p => p.contract === s.contract && satisfies(p.version, s.version)))
-      throw new ContractError("services.consumes." + id, "服务不能强依赖自身");
+    if (Object.values(services?.provides ?? {}).some(p => p.contract === s.contract))
+      throw new ContractError("services.consumes." + id, "服务不能调用自身");
   }
 }

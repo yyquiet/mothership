@@ -26,7 +26,6 @@ const row: Installation = {
 };
 const data: Summary = {
   items: [row],
-  serviceRevision: 0,
   storage: true,
   safe: false,
   builtins: [],
@@ -54,16 +53,6 @@ test("check startup identity and actual activation, including failed loads, roll
   expect(inspect([reselected])).toEqual(["demo"]);
   expect(intent({ ...row, runtimeCleanup: { retries: 0 } })).toBe("正在清理运行资源");
   expect(intent({ ...row, uninstalled: true })).toBe("已卸载");
-});
-test("仅服务绑定变化也要核对重启修订、实际路由和失败项", () => {
-  const requested = { ...data, items: [], serviceChanges: true, serviceRevision: 4 };
-  const ticket = restartTicket(requested);
-  const next = { ...requested, restart: { ...data.restart, bootId: "new" }, serviceChanges: false };
-  expect(compareRestart(ticket, requested)).toBeUndefined();
-  expect(compareRestart(ticket, next)).toEqual([]);
-  expect(compareRestart(ticket, { ...next, serviceRevision: 5 })).toBe("bindings");
-  expect(compareRestart(ticket, { ...next, serviceChanges: true })).toBe("bindings");
-  expect(compareRestart(ticket, { ...next, serviceFailures: ["reports/search"] })).toEqual(["reports/search"]);
 });
 test("show explicit group moves, removed entries, fallback and top-level placement", () => {
   const manifest = (group?: string | null) =>
@@ -100,7 +89,7 @@ test("声明不变时按操作比较 GET 转写入、换空间和流式转普通
   const manifest = (after: boolean) => unpack(pack({
     key: "reports", name: "报告", version: "1.0.0",
     capabilities: { storage: { docs: space, logs: space } },
-    services: { consumes: { search: { contract: "docs.search", version: "^1", methods: { find: { output } } } } },
+    services: { consumes: { search: { contract: "docs.search", methods: { find: { output } } } } },
     contributes: {
       operations: [
         { key: "report", method: after ? "POST" : "GET", dependencies: { required: ["models.chat", "services.search"] }, storage: "docs", output },

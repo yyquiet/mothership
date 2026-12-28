@@ -1,12 +1,6 @@
 import { z } from "zod";
 export { z };
 
-/** 只读取本次请求的会话主体，不允许指定其他账号。 */
-export const sessionContract = {
-  contract: "mothership.identity.session", version: "1.0.0",
-  methods: { current: { output: z.strictObject({ userId: z.string() }) } },
-} as const;
-export { satisfies as satisfiesService, rcompare as compareServiceVersions } from "semver";
 export { compileServices } from "./declaration";
 export { entryDependencies, storageSpace, modelMode, type EntryState, type EntryStatus, type EntryDependency } from "./entries";
 export { isSupportedManifest, validateGroupSet, type Manifest } from "./manifest";

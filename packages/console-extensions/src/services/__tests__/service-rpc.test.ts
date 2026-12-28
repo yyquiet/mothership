@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import { compileServices, pack, z, type Extension } from "@mothership/console-sdk";
-import { emptyPolicy, publishedPolicy, resolveServices, validateChange, type ServiceNode } from "../service-plan";
+import { resolveServices, validateChange, type ServiceNode } from "../service-plan";
 import { entryCheck } from "../runtime";
 import { exposeServices, serviceAvailability, serviceRouter } from "../service-rpc";
 import { ExtensionWorker } from "../worker/supervisor";
 
 const method = { input: z.strictObject({ id: z.string() }), output: z.strictObject({ value: z.string() }) };
-const contract = { contract: "docs.lookup", methods: { get: method }, version: "1.0.0" };
-const provide = { ...contract, access: "authenticated" as const, implements: true as const };
-const consume = { ...contract, version: "^1" };
+const contract = { contract: "docs.lookup", methods: { get: method } };
+const provide = { ...contract, access: "authenticated" as const };
+const consume = { ...contract };
 function node(id: string, declaration: NonNullable<Extension["services"]>): ServiceNode {
   return { id, key: id, ...compileServices(declaration) };
 }
@@ -25,47 +25,16 @@ async function runningReport() {
     [Symbol.asyncDispose]: () => worker.close() };
 }
 
-test("自身实现不参与候选、自动选择或冲突判断，旧的自身选择不会改投", () => {
-  const self = (optional: boolean) => node("report", { provides: { local: provide }, consumes: { lookup: { ...consume, optional } } });
-  expect(() => self(false)).toThrow("服务不能强依赖自身");
-  const report = self(true);
-  const alone = resolveServices([report], emptyPolicy());
-  const link = alone.links[0];
-  expect(link).toMatchObject({ issue: "missing", choices: [], diagnostic: { params: { reason: "MISSING" } } });
-  expect(alone.routes.get(report.id)?.has(link.alias)).toBe(false);
-  expect(alone.blocked.has(report.id)).toBe(false);
-  const nodes = [report, provider];
-  const selected = resolveServices(nodes, emptyPolicy());
-  expect(selected.links[0].choices.map(c => c.id)).toEqual([provider.id]);
-  expect(selected.routes.get(report.id)?.get(link.alias)?.node.id).toBe(provider.id);
-  const stale = resolveServices(nodes, { [link.id]: { provider: report.id } });
-  expect(stale.routes.get(report.id)?.has(link.alias)).toBe(false);
-  expect(stale.links[0].diagnostic?.params?.reason).toBe("REMOVED");
-});
-
-test("版本范围只在同一提供方内择优，拒绝重号、保留命名空间、签名漂移和静默改投", () => {
-  const versions = node("versions", { provides: { first: provide, second: { ...provide, version: "2.1.0" } } });
-  const consumer = node("report", { consumes: { first: consume, any: { ...consume, version: "*" } } });
-  const plan = resolveServices([consumer, versions], emptyPolicy());
-  expect(plan.routes.get("report")?.get("first")?.alias).toBe("first");
-  expect(plan.routes.get("report")?.get("any")?.alias).toBe("second");
-  const wrong = node("wrong", { provides: { search: { ...provide, methods: { get: { ...method, output: z.strictObject({ value: z.number() }) } } } } });
-  const newer = node("newer", { provides: { search: { ...provide, version: "2.0.0" } } });
-  expect(resolveServices([source, wrong, newer], emptyPolicy()).links[0].issue).toBe("incompatible");
-  const mismatch = (target: ServiceNode) => resolveServices([source, target], emptyPolicy()).links[0].diagnostic?.params;
-  expect(mismatch(newer)).toMatchObject({ reason: "VERSION", declared: "^1", current: "2.0.0", services: "newer" });
-  expect(mismatch(wrong)).toMatchObject({ reason: "OUTPUT", method: "get" });
-  expect(mismatch(node("write", { provides: { docs: { ...provide, methods: { put: method } } } }))).toMatchObject({ reason: "METHOD", method: "get" });
-  const input = z.strictObject({ key: z.number() });
-  expect(mismatch(node("other", { provides: { docs: { ...provide, methods: { get: { ...method, input } } } } })))
-    .toMatchObject({ reason: "INPUT", method: "get" });
-  expect(resolveServices([source, provider, versions], emptyPolicy()).links[0].issue).toBe("ambiguous");
-  expect(resolveServices([source, provider], { "report/lookup/docs.lookup": { provider: "versions" } }).blocked.has("report")).toBe(true);
-  const official = node("other", { provides: { search: { ...provide, contract: "mothership.identity.session" } } });
-  expect(() => resolveServices([official], emptyPolicy())).toThrow("replacement");
-  expect(() => pack({ key: "docs", name: "文档", version: "1.0.0", contributes: {},
-    services: { provides: { first: provide, duplicate: { ...provide, version: "1.2.0" } } } }, "export function activate(){}"))
-    .toThrow("duplicate");
+test("服务标识唯一，拒绝自调用、替代实现、版本协商和保留命名空间", () => {
+  expect(() => resolveServices([provider, node("other", { provides: { lookup: provide } })])).toThrow();
+  expect(() => node("docs", { provides: { lookup: provide }, consumes: { remote: consume } })).toThrow();
+  expect(() => resolveServices([node("org", { provides: { docs: { ...provide, contract: "mothership.docs" } } })])).toThrow();
+  for (const extra of [{ version: "1.0.0" }, { implements: true }]) {
+    expect(() => compileServices({ provides: { lookup: { ...provide, ...extra } } })).toThrow();
+  }
+  expect(() => pack({ key: "other", name: "文档", version: "1.0.0", contributes: {},
+    services: { provides: { lookup: provide } } }, "export function activate(){}")).toThrow();
+  expect(resolveServices([source, provider]).links[0].provider).toBe(provider.id);
 });
 
 test("独立声明的嵌套对象和枚举顺序不影响兼容性，必填、枚举与数量约束仍需一致", () => {
@@ -74,7 +43,7 @@ test("独立声明的嵌套对象和枚举顺序不影响兼容性，必填、�
   const resolve = (id: z.ZodType, state = z.enum(["new", "ok"] as string[]), limit = 5) => {
     const output = z.strictObject({ items: z.array(z.strictObject({ state, id }).nullable()).max(limit) });
     const store = node("store", { provides: { docs: { ...provide, methods: { get: { output } } } } });
-    return resolveServices([reader, store], emptyPolicy()).links[0];
+    return resolveServices([reader, store]).links[0];
   };
   expect(resolve(z.string()).provider).toBe("store");
   for (const link of [resolve(z.string().optional()), resolve(z.string(), z.enum(["new", "bad"] as string[])), resolve(z.string(), undefined, 6)])
@@ -88,7 +57,7 @@ test("可选回边不参与启动排序，但运行时禁止跨服务递归", as
     { read: { get: ({ services, input }) => services.other.get(input) } }, () => true);
   const b = exposeServices("right", { provides: { read: right }, consumes: { other: { ...left, optional: true } } },
     { read: { get: ({ services, input }) => services.other!.get(input) } }, () => true);
-  const plan = resolveServices([a, b], emptyPolicy());
+  const plan = resolveServices([a, b]);
   expect(plan.cycles).toEqual([]);
   expect(plan.order).toEqual([b.id, a.id]);
   const router = serviceRouter(plan, new Map(), [a, b], async () => true, identity);
@@ -101,13 +70,13 @@ test("可选回边不参与启动排序，但运行时禁止跨服务递归", as
 test("可选缺失不阻止启动；必选环展示完整链，传递阻止必选消费者", () => {
   const a = node("a", { provides: { a: provide }, consumes: { other: { ...consume, contract: "other.search", optional: true } } });
   const b = node("b", { provides: { b: { ...provide, contract: "other.search" } }, consumes: { docs: consume } });
-  const active = resolveServices([a, source], emptyPolicy());
+  const active = resolveServices([a, source]);
   expect(active.blocked.size).toBe(0);
   const required = node("a", { provides: { a: provide }, consumes: { other: { ...consume, contract: "other.search" } } });
-  const cycle = resolveServices([required, b, source], emptyPolicy());
+  const cycle = resolveServices([required, b, source]);
   expect(cycle.blocked.has("report")).toBe(true);
   expect(() => validateChange(active, cycle)).toThrow(expect.objectContaining({ code: "EXTENSION_SERVICE_CYCLE", params: { services: "a → b → a" } }));
-  expect(resolveServices([source], emptyPolicy()).links[0].issue).toBe("missing");
+  expect(resolveServices([source]).links[0].diagnostic?.params?.reason).toBe("MISSING");
 });
 
 const actor = { userId: "user", name: "用户", email: "user@example.test", platformAdmin: false, permissions: {} };
@@ -119,7 +88,7 @@ test("同一调用方的其他功能不能拿到必选服务代理或伪造调�
     docs: { get: () => ({ value: String(++calls) }) },
   }, () => true);
   await using report = await runningReport();
-  const router = serviceRouter(resolveServices([source, target], emptyPolicy()), report.live, [target], async () => true, identity);
+  const router = serviceRouter(resolveServices([source, target]), report.live, [target], async () => true, identity);
   const scope = router.scope(source.id);
   const subject = { actor: { kind: "user" as const, userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor };
   try {
@@ -151,7 +120,7 @@ test("必选下游熔断时撤下上游可选代理并拒绝存量代理，重�
   const create = (optional: boolean) => {
     const middle = exposeServices("middle", { provides: { docs: provide }, consumes: { index: { ...leaf, optional } } },
       { docs: { get: () => ({ value: "middle" }) } }, () => true);
-    const plan = resolveServices([index, middle, client], emptyPolicy());
+    const plan = resolveServices([index, middle, client]);
     const router = serviceRouter(plan, live, [middle, client], async () => true, identity);
     const feature = () => entryCheck({ read: [{ key: "services.docs", optional: false }] },
       () => serviceAvailability(plan, live)(middle.id))("read");
@@ -196,7 +165,7 @@ test("Worker 已持有的代理在另一必选依赖失联时停止派发，恢�
   });
   function create(optional: boolean) {
     const caller = node(source.id, { consumes: { lookup: consume, index: { ...consume, contract: "index.read", optional } } });
-    const router = serviceRouter(resolveServices([caller, index, target], emptyPolicy()), report.live, [target], async () => true, identity);
+    const router = serviceRouter(resolveServices([caller, index, target]), report.live, [target], async () => true, identity);
     const rpc = router.scope(caller.id)(AbortSignal.timeout(5000), {
       actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
     }, new Set(["services.lookup"]))!;
@@ -217,77 +186,6 @@ test("Worker 已持有的代理在另一必选依赖失联时停止派发，恢�
   } finally { await worker.close(); }
 });
 
-test("共享声明和已生效权限不能放宽；关闭后再选也不能绕过下限", () => {
-  const strict = { ...provide, access: "organizationAdmin" as const, requires: ["organizationExtension.manage"] };
-  const consumer = node("report", { consumes: { lookup: { ...consume, access: strict.access, requires: strict.requires } } });
-  const original = node("a", { provides: { docs: strict } });
-  const weak = node("b", { provides: { docs: { ...strict, requires: [] } } });
-  const providers = [original, weak, provider];
-  expect(resolveServices([consumer, ...providers], emptyPolicy()).links[0].choices.map(c => c.id)).toEqual(["a"]);
-  const first = resolveServices([source, original], emptyPolicy());
-  const policy = publishedPolicy(emptyPolicy(), first);
-  const id = first.links[0].id;
-  policy[id].provider = "b";
-  expect(resolveServices([source, ...providers], policy).blocked.has(source.id)).toBe(true);
-  expect(resolveServices([source, ...providers], policy).links[0].diagnostic?.params).toMatchObject({ reason: "PERMISSION", services: "b" });
-  const optional = node("report", { consumes: { lookup: { ...consume, optional: true } } });
-  policy[id].provider = null;
-  const disabled = resolveServices([optional, original, weak], policy);
-  expect(disabled.links[0].provider).toBeNull();
-  expect(disabled.links[0].choices.map(c => c.id)).toEqual(["a"]);
-  expect(disabled.routes.get("report")?.size).toBe(0);
-});
-
-test("提供方先增加后台方法、调用方再申请时，不能通过分步升级放宽权限下限", () => {
-  const methods = { get: method, remove: method };
-  const store = (background: string[]) => node("store", { provides: { docs: { ...provide, methods, background } } });
-  const expanded = node("report", { consumes: { lookup: { ...consume, methods } } });
-  const initial = resolveServices([source, store(["get"])], emptyPolicy());
-  const policy = publishedPolicy(emptyPolicy(), initial);
-  const id = initial.links[0].id;
-  policy[id].backgroundGrant = { version: provide.version, methods: ["get"] };
-
-  const upgraded = store(["get", "remove"]);
-  const unchanged = resolveServices([source, upgraded], policy);
-  expect(unchanged.links[0].background).toEqual(["get"]);
-  const published = publishedPolicy(policy, unchanged);
-  expect(resolveServices([source, upgraded], published).links[0].background).toEqual(["get"]);
-  const requested = resolveServices([expanded, upgraded], published);
-  expect(requested.blocked.has(source.id)).toBe(true);
-  expect(requested.links[0].diagnostic?.params?.reason).toBe("PERMISSION");
-
-  // 已删除的方法即使再次出现，也不能通过一次仅申请 get 的发布恢复。
-  const original = publishedPolicy(emptyPolicy(), resolveServices([source, upgraded], emptyPolicy()));
-  expect(resolveServices([expanded, upgraded], original).blocked.has(source.id)).toBe(false);
-  const reduced = publishedPolicy(original, resolveServices([source, store(["get"])], original));
-  const restored = publishedPolicy(reduced, resolveServices([source, upgraded], reduced));
-  expect(resolveServices([expanded, upgraded], restored).links[0].diagnostic?.params?.reason).toBe("PERMISSION");
-});
-
-test("替换平台契约仍在执行前后调用原模块 ACL，拒绝错误主版本与降权实现", async () => {
-  const api = { ...provide, contract: "mothership.docs.lookup" };
-  let permitted = false, calls = 0;
-  const owner = exposeServices("docs", { provides: { original: api } }, {
-    original: { get: () => ({ value: "original" }) },
-  }, (_user, alias, method, input) => permitted && alias === "original" && method === "get" && input.id === "user", [api.contract]);
-  const replacement = exposeServices("custom", { provides: { custom: api } }, {
-    custom: { get: () => { calls++; permitted = false; return { value: "private" }; } },
-  }, () => true);
-  const client = exposeServices("client", { consumes: { docs: { ...consume, contract: api.contract, version: "*" } } }, {}, () => false);
-  const foreign = node("foreign", { provides: { docs: { ...api, version: "2.0.0" } } });
-  const modules = [owner, replacement, client];
-  const plan = resolveServices([...modules, foreign], { [`${client.id}/docs/${api.contract}`]: { provider: replacement.id } });
-  expect(plan.links[0].choices.map(c => c.id)).toEqual([owner.id, replacement.id]);
-  const router = serviceRouter(plan, new Map(), modules, async () => true, identity);
-  const clients = await router.clients(client, new Request("http://localhost"));
-  await expect(clients.docs.get({ id: "user" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
-  expect(calls).toBe(0);
-  permitted = true;
-  await expect(clients.docs.get({ id: "user" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
-  expect(calls).toBe(1);
-  router.close();
-});
-
 test("内置服务按原始账号检查资源 ACL，执行中撤权、取消、超限均不能交付", async () => {
   const caller = exposeServices("caller", { consumes: { docs: consume } }, {}, () => false);
   let authorized = true;
@@ -299,7 +197,7 @@ test("内置服务按原始账号检查资源 ACL，执行中撤权、取消、�
     return { value: input.id };
   } } }, (user, _alias, _method, input) => authorized && input.id === user?.userId);
   const modules = [caller, target];
-  const router = serviceRouter(resolveServices(modules, emptyPolicy()), new Map(), modules, async () => true, identity);
+  const router = serviceRouter(resolveServices(modules), new Map(), modules, async () => true, identity);
   const controller = new AbortController();
   const clients = await router.clients(caller, new Request("http://localhost", { signal: controller.signal }));
   await expect(clients.docs.get({ id: "other" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
@@ -316,23 +214,9 @@ test("内置服务按原始账号检查资源 ACL，执行中撤权、取消、�
   router.close();
 });
 
-test("仅发布成功的绑定才会固定；失败后新增第二个实现不能自动选中任意一家", () => {
-  const alternate = node("other", { provides: { search: provide } });
-  const nodes = [source, provider];
-  for (const id of [source.id, provider.id]) {
-    const policy = emptyPolicy();
-    const failed = resolveServices(nodes, policy);
-    failed.blocked.add(id);
-    const after = publishedPolicy(policy, failed);
-    expect(resolveServices([...nodes, alternate], after).links[0].issue).toBe("ambiguous");
-    const success = publishedPolicy(after, resolveServices(nodes, after));
-    expect(resolveServices([...nodes, alternate], success).links[0].provider).toBe(provider.id);
-  }
-});
-
 test("打包与内置服务登记都拒绝拼错的消费声明，不静默丢弃", () => {
   const services = { provides: { docs: provide }, consume: { lookup: consume } };
-  expect(() => pack({ key: "store", name: "文档", version: "1.0.0", services, contributes: {} },
+  expect(() => pack({ key: "store", version: "1.0.0", name: "文档", services, contributes: {} },
     "export function activate(){}")).toThrow("manifest.json.services");
   expect(() => exposeServices("store", services, { docs: { get: () => ({ value: "x" }) } }, () => true))
     .toThrow("Invalid service declaration");
@@ -364,7 +248,7 @@ test("内置调用方复用参数对象时，异步 ACL 和处理器始终使用
     return allowed;
   });
   const modules = [caller, target];
-  const router = serviceRouter(resolveServices(modules, emptyPolicy()), new Map(), modules, async () => true, identity);
+  const router = serviceRouter(resolveServices(modules), new Map(), modules, async () => true, identity);
   try {
     const api = await router.clients(caller, new Request("http://localhost"));
     const input = { id: "owned" };
@@ -383,7 +267,7 @@ test("通道拒绝不扣最后一次派发额度，已经派发的失败调用�
       services:{search:{get:({input})=>input.id==='invalid'?{}:{value:input.id}}}}}` }, "store@1", async () => true);
   await using report = await runningReport();
   report.live.set(provider.id, { worker, generation: "current", scope: new AbortController() });
-  const router = serviceRouter(resolveServices([source, provider], emptyPolicy()), report.live, [], async () => true, identity);
+  const router = serviceRouter(resolveServices([source, provider]), report.live, [], async () => true, identity);
   const slots = new AbortController();
   try {
     await worker.start();
@@ -408,7 +292,7 @@ test("同一 HTTP 操作的并发调用共享复核额度，超限不执行处�
     docs: { get: () => ({ value: String(++calls) }) },
   }, () => true);
   await using report = await runningReport();
-  const router = serviceRouter(resolveServices([source, target], emptyPolicy()), report.live, [target], async () => true, identity);
+  const router = serviceRouter(resolveServices([source, target]), report.live, [target], async () => true, identity);
   const operation = () => router.scope(source.id)(new AbortController().signal, {
     actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
     delivery: { calls: 0, bytes: 0, checks: [] },
@@ -428,30 +312,19 @@ test("同一 HTTP 操作的并发调用共享复核额度，超限不执行处�
   } finally { router.close(); }
 });
 
-test("后台调用需要方法和绑定双重授权，切换服务版本后原授权失效", async () => {
+test("后台只获得提供方开放且消费方声明的方法，无需管理员勾选", async () => {
   const target = exposeServices("docs", { provides: { docs: { ...provide, background: ["get"] } } }, {
     docs: { get: ({ actor }) => ({ value: actor.kind === "service" ? actor.installationId : "wrong" }) },
   }, user => !user);
   await using report = await runningReport();
-  for (const version of [undefined, "1.1.0", "1.0.0"]) {
-    const policy = emptyPolicy();
-    if (version) policy["report/lookup/docs.lookup"] = { provider: target.id, backgroundGrant: { version, methods: ["get"] } };
-    const plan = resolveServices([source, target], policy);
+  {
+    const plan = resolveServices([source, target]);
     const router = serviceRouter(plan, report.live, [target], async () => true, identity);
     const bind = () => router.scope(source.id)(new AbortController().signal, { actor: { kind: "service", installationId: source.id },
       requestId: "task", refresh: async () => null }, new Set(["services.lookup"]))!;
     const scope = bind();
     const call = scope.call("lookup", "get", { id: "report" });
-    if (version === "1.0.0") {
-      await expect(call).resolves.toEqual({ value: "report" });
-      const route = plan.routes.get(source.id)!.get("lookup")!;
-      router.setBackground(route, []);
-      const during = bind();
-      router.setBackground(route, ["get"]);
-      for (const stale of [scope, during])
-        await expect(stale.call("lookup", "get", { id: "report" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
-      await expect(bind().call("lookup", "get", { id: "report" })).resolves.toEqual({ value: "report" });
-    } else await expect(call).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    await expect(call).resolves.toEqual({ value: "report" });
     await expect(scope.call("lookup", "delete", {})).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
     router.close();
   }

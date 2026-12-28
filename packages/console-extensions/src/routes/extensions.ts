@@ -73,14 +73,6 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       }
       return result;
     })
-    .get("/api/console-extensions/service-bindings", async ({ request }) => {
-      await actor(request, true);
-      return runtime.serviceBindings();
-    })
-    .put("/api/console-extensions/service-bindings", async ({ request, body }) => {
-      const user = await actor(request, true);
-      return manage.write(() => runtime.configureBinding(body, user.userId));
-    })
     .post("/api/console-extensions/restart", async ({ request, body }) => manage.restart(await actor(request, true), body))
     .post("/api/console-extensions/:id/worker-retries", async ({ request, params, body }) => {
       const user = await actor(request, true);

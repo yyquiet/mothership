@@ -11,18 +11,12 @@ import { destinations, manifestOf, navigationChanges, slotTitle } from "./manage
 /** A reviewed upload includes the same revisions that the server inspected. */
 export type Change = { current?: Installation; candidate?: Candidate; file?: File; undo?: boolean };
 
-/** 上一次启动的诊断不会因保存新选择消失；同时说明当前选择，避免重复操作。 */
+/** 启动诊断来自宿主保存的失败记录。 */
 export function ActivationDiagnostic({ item, detailed = false }: { item: Installation; detailed?: boolean }) {
-  const t = useT();
   if (!item.failure) return null;
   const { code, params } = item.failure;
   const failure = { code, details: { params } };
-  return <>
-    {item.pendingProvider && t("extensions.lastBindingAttempt")}
-    {detailed ? <FailureText failure={failure} /> : failureMessage(failure)}
-    {item.pendingProvider ? <><br />{t("extensions.applyProvider", { provider: item.pendingProvider })}</>
-      : params?.reason === "AMBIGUOUS" && <><br />{t("extensions.chooseProvider")}</>}
-  </>;
+  return detailed ? <FailureText failure={failure} /> : failureMessage(failure);
 }
 
 /** Counts never imply a zero impact when the caller cannot inspect dependencies. */
@@ -139,7 +133,7 @@ export function ExtensionDetails({
         {!destinations(manifest).size && <Typography.Text type="secondary">{t("extensions.noStandalonePagesOrTabs")}</Typography.Text>}
       </Space> },
         { key: "entries", label: t("extensions.entryTab"), children:
-          <Entries api={api} item={item} repair={repair} refresh={refresh} disabled={disabled} scheduling={!!openSchedules}/> },
+          <Entries item={item} repair={repair} refresh={refresh} disabled={disabled} scheduling={!!openSchedules}/> },
         ...(item.canConfigure && item.generation && manifest && Object.values(manifest.config).some(f => f.scope === "platform") ? [{
           key: "config", label: t("extensions.configTab"), children:
             <Settings key={item.generation} api={api} target={{ id: item.id, generation: item.generation, locales: manifest.locales }} scopes={["platform"]} />,
@@ -214,6 +208,8 @@ export function Review({ current, candidate }: Change) {
         {m.changelog && <p>{extensionText(m.locales, currentLanguage(), "changelog", m.changelog)}</p>}
         <div>{t("extensions.entryFiles")}{t("common.colon")}{Object.values(m.entry).join(", ") || t("common.none")}</div>
         {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")}){v.purpose && " · " + v.purpose}</div>)}
+        {Object.values(m.services?.provides ?? {}).map(s => <div key={s.contract}>{s.contract}
+          {!!s.background?.length && <Tag>{t("extensions.backgroundMethods")} · {s.background.join(", ")}</Tag>}</div>)}
         {Object.entries(graph).map(([key, deps]) => deps.length > 0 &&
           <div className="console-ext-break" key={key}>
             {key} · {deps.map(d => <Tag key={d.key}>{d.key} · {t(d.optional ? "extensions.entryOptional" : "extensions.entryRequired")}</Tag>)}

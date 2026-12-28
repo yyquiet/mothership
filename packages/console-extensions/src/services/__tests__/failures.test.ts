@@ -9,13 +9,11 @@ import { activationFailure, publicLoadFailure, type LoadFailure } from "../../er
 import type { Row } from "../../repositories/installations";
 import type { Dependencies } from "../../types";
 import { createRuntime } from "../runtime";
-import { management } from "../management";
-import { emptyPolicy } from "../service-plan";
 import { inspect, readArchive, saveArchive } from "../archive";
 import { crc32 } from "node:zlib";
 import { invoke } from "../operations";
 
-const noServices = async () => ({ policy: emptyPolicy(), revision: 0, nodes: [] });
+const noServices = async () => ({ nodes: [] });
 
 const origin = "http://localhost";
 const actor = { userId: "admin", email: "test@example.test", platformAdmin: false, permissions: { "extension.manage": "all" } } as const;
@@ -163,29 +161,8 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
   } });
 });
 
-test("管理摘要和重启确认使用待生效提供方所在的修订", async () => {
-  const host = createRuntime(deps);
-  host.repo.list = async () => [{ id: "client", key: "client", failure: { code: "EXTENSION_SERVICE_REQUIRED" }, history: [],
-    revision: 1, configRevision: 0, desired: "client", running: null, bindings: 0, cleanupPending: false, uninstalled: false }];
-  host.repo.bindings.state = async () => ({ id: "state", policy: emptyPolicy(), revision: 1 });
-  let revision = 2;
-  const manage = management(deps, host.repo, () => undefined, () => undefined, () => ({ revision: 0, failures: [],
-    pendingProviders: async () => ({ revision, providers: new Map([["client", revision === 2 ? "alpha" : "beta"]]) }),
-  }));
-  try {
-    const first = await manage.summary(actor);
-    expect(first.serviceRevision).toBe(2);
-    expect(first.items[0].pendingProvider).toBe("alpha");
-    revision++;
-    const second = await manage.summary(actor);
-    expect(second.serviceRevision).toBe(3);
-    expect(second.items[0].pendingProvider).toBe("beta");
-    expect(second.restart.snapshot).not.toBe(first.restart.snapshot);
-  } finally { await host.close(); }
-});
-
 function missingProvider() {
-  const service = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
+  const service = { contract: "docs.read", methods: { read: { output: z.strictObject({}) } } };
   const bytes = pack({ key: "reader", version: "1.0.0", name: "阅读", services: { consumes: { docs: service } },
     contributes: { operations: [{ key: "read", dependencies: { required: ["services.docs"] }, method: "GET", ...service.methods.read }] },
   }, `export function activate(){return {handlers:{read:()=>({})}}}`);
@@ -251,7 +228,7 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
   function store(version: string, body: string) {
     const bytes = pack({ key: row.key, version, name: "阅读",
       contributes: { operations: [{ key: "read", dependencies: { required: ["services.docs"] }, method: "GET", output: z.strictObject({}) }] },
-      services: { consumes: { docs: { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } } } },
+      services: { consumes: { docs: { contract: "docs.read", methods: { read: { output: z.strictObject({}) } } } } },
     }, `export function activate(){return {handlers:{read(){${body}}}}}`);
     const { digest } = inspect(bytes);
     objects.set(`console-extensions/${digest}.zip`, bytes);
@@ -291,7 +268,7 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
 test.serial("目标无法握手时不启动上游，不发布虚假绑定", async () => {
   const { host, rows, objects } = missingProvider();
   const [reader, store] = rows;
-  const docs = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
+  const docs = { contract: "docs.read", methods: { read: { output: z.strictObject({}) } } };
   const install = (version: string) => {
     const bytes = pack({ key: store.key, version, name: "文档", contributes: {},
       services: { provides: { docs } } }, `export function activate(){throw Error('unavailable')}`);
@@ -301,12 +278,11 @@ test.serial("目标无法握手时不启动上游，不发布虚假绑定", asyn
   };
   store.desired = install("2.0.0");
   store.running = install("1.0.0");
-  host.repo.publish = async (_, active, failures, blocked, binding) => {
+  host.repo.publish = async (_, active, failures, blocked) => {
     expect(active).toEqual([]);
     expect(failures.get(store.id)?.code).toBe("EXTENSION_ACTIVATION_FAILED");
     expect(failures.get(reader.id)?.code).toBe("EXTENSION_SERVICE_REQUIRED");
     expect(blocked.size).toBe(0);
-    expect(binding?.policy).toEqual({});
   };
   const start = spyOn(ExtensionWorker.prototype, "start");
   try {

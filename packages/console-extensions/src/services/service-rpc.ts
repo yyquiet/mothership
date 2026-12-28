@@ -33,14 +33,14 @@ export type BuiltinServices<S extends Definition = Definition> = ServiceNode & {
 
 /** 由内置模块持有资源归属与 ACL 判定。未列出的方法、内部对象和数据库连接均不能通过代理访问。 */
 export function exposeServices<const S extends Definition>(key: string, declaration: S,
-  handlers: TypedServices<Declared<S>, true>, authorize: BuiltinServices["authorize"], replaceable: readonly string[] = []): BuiltinServices<S> {
+  handlers: TypedServices<Declared<S>, true>, authorize: BuiltinServices["authorize"]): BuiltinServices<S> {
   const { signatures, services } = compileServices(declaration);
   for (const [alias, offer] of Object.entries(services?.provides ?? {})) {
     const table = (handlers as BuiltinServices["handlers"])[alias];
     if (!table || offer.methods.some((method: string) => !Object.hasOwn(table, method) || typeof table[method] !== "function"))
       throw loadError(409, "EXTENSION_SERVICE_CONFLICT");
   }
-  return { key, id: `builtin:${key}`, declaration, services, signatures, handlers: handlers as BuiltinServices["handlers"], authorize, replaceable };
+  return { key, id: `builtin:${key}`, declaration, services, signatures, handlers: handlers as BuiltinServices["handlers"], authorize };
 }
 
 // 第一跳的调用方链为空，只在实际派发时计算跳数。
@@ -55,19 +55,22 @@ function clients(rpc?: Rpc): Clients<Extension> {
 }
 
 // 仅保留宿主核验资源所需的原始输入。纯 Worker 服务没有宿主资源 ACL，不保留其业务参数。
-function serviceAuthorization(route: Route, method: string, builtin: BuiltinServices | undefined, guard: BuiltinServices | undefined,
+function serviceAuthorization(route: Route, method: string, builtin: BuiltinServices | undefined,
   input: Record<string, unknown> | undefined, generation: string | undefined, generationSignal: AbortSignal | undefined,
   active: (id: string, generation: string) => Promise<boolean>) {
   const { offer } = route;
   function permission(actor: ExtensionActor | null) {
     // 代次信号在停用时撤销；单次 RPC 信号在正常返回后也会中止，不能用于 HTTP 交付。
     if (generationSignal?.aborted) throw unavailable();
-    if (actor && !permitted(actor, { access: offer.access, requires: offer.requires ?? [] })) throw denied();
+    if (actor) {
+      if (!permitted(actor, { access: offer.access, requires: offer.requires ?? [] })) throw denied();
+      const { access, requires } = route.request;
+      if ((access || requires?.length) && !permitted(actor, { access, requires: requires ?? [] })) throw denied();
+    }
   }
   async function authorize(actor: ExtensionActor | null) {
     permission(actor);
     if (builtin && !await builtin.authorize(actor, route.alias, method, input!)) throw denied();
-    if (route.guard && (!guard || !await guard.authorize(actor, route.guard.alias, method, input!))) throw denied();
     if (generation && !await active(route.node.id, generation)) throw unavailable();
   }
   return { authorize, permission };
@@ -103,24 +106,11 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
     Promise<{ capabilities: ReadonlySet<string>; denied: (code: string) => Promise<void> }>) {
   const lifetime = new AbortController();
   const busy = new Map<string, number>();
-  // 只记录每个方法最后一次撤权的序号。恢复授权不能复活旧代理，也不能误伤同组未撤权的方法。
-  let grantEpoch = 0;
-  const revoked = new Map<Route, Map<string, number>>();
-  function setBackground(route: Route, methods: string[]) {
-    for (const method of route.background) {
-      if (methods.includes(method)) continue;
-      let history = revoked.get(route);
-      if (!history) revoked.set(route, history = new Map());
-      history.set(method, ++grantEpoch);
-    }
-    route.background = methods;
-  }
   function bind(id: string, parent: AbortSignal, subject: Subject, chain: string[] = [],
     verify: () => Promise<ExtensionActor | null> = subject.refresh, capabilities?: ReadonlySet<string>): Rpc | undefined {
     const routes = plan.routes.get(id);
     if (!routes?.size) return;
     const methods: Record<string, string[]> = Object.create(null);
-    const boundAt = grantEpoch;
     const available = serviceAvailability(plan, live);
     for (const [alias, route] of routes) {
       if (capabilities && !capabilities.has("services." + alias)) continue;
@@ -131,11 +121,6 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
     return { methods, async call(alias, method, input, timeout) {
       const route = routes.get(alias);
       if (!route || !methods[alias]?.includes(method)) throw denied();
-      // 代理只代表取得时的上限；旧代理和等待异步鉴权的请求都必须服从当前授权。
-      const checkGrant = () => {
-        if (subject.actor.kind === "service" && (revoked.get(route)?.get(method) ?? 0) > boundAt) throw denied();
-      };
-      checkGrant();
       if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000))
         throw new ExtensionError(422, "Invalid service deadline.", "EXTENSION_CONTRACT_INVALID");
       if (chain.length >= maxServiceHops || chain.includes(route.node.id) || id === route.node.id) throw loadError(409, "EXTENSION_SERVICE_CYCLE");
@@ -146,7 +131,6 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       // Worker 入参已由 IPC 复制；内置调用方仍持有原对象，异步鉴权和派发必须使用同一份快照。
       const data = (id.startsWith("builtin:") ? structuredClone(input) : input) as Record<string, unknown>;
       const builtin = builtins.find(b => b.id === node.id);
-      const guard = route.guard && builtins.find(b => b.id === route.guard!.id);
       const target = live.get(node.id);
       // 存量代理不能复用绑定时的健康快照。两端共享本轮遍历，下一次检查重新读取。
       function requireReady() {
@@ -156,8 +140,8 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       requireReady();
       const channel = target?.worker?.channel;
       if (!builtin && !channel) throw unavailable();
-      const resource = builtin || guard ? data : undefined;
-      const authorization = serviceAuthorization(route, method, builtin, guard, resource, target?.generation, target?.scope.signal, active);
+      const resource = builtin ? data : undefined;
+      const authorization = serviceAuthorization(route, method, builtin, resource, target?.generation, target?.scope.signal, active);
       const local = new AbortController();
       const signal = AbortSignal.any([parent, local.signal, lifetime.signal, ...(channel ? [channel.signal, target!.scope.signal] : []),
         ...(timeout ? [AbortSignal.timeout(timeout)] : [])]);
@@ -172,7 +156,6 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
         if (target && live.get(node.id) !== target) throw unavailable();
         if (signal.aborted) throw cancelled();
         // 等待鉴权或下游结果期间，任意必选节点都可能失联。
-        checkGrant();
         requireReady();
         return actor;
       };
@@ -187,7 +170,6 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
         // Worker 的 bind 在取得调用槽后、发送前执行；被通道拒绝的请求不消耗额度。
         const delivery = subject.delivery;
         function reserve() {
-          checkGrant();
           if (!delivery) return;
           const bytes = resource ? Buffer.byteLength(JSON.stringify(resource)) : 0;
           if (delivery.calls >= 256 || delivery.bytes + bytes > 4 * 1024 * 1024)
@@ -240,7 +222,6 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
   }
   return {
     close: () => lifetime.abort(),
-    setBackground,
     scope: (id: string): ServiceScope => (signal, subject, allowed) => bind(id, signal, subject, [], subject.refresh, allowed),
     async clients<S extends Definition>(source: BuiltinServices<S>, request: Request, organizationId?: string) {
       if (!builtins.includes(source) || !serviceAvailability(plan, live)(source.id) || lifetime.signal.aborted) throw unavailable();

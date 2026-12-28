@@ -16,28 +16,11 @@ export type AuditEntry = { id: string; action: string; actorId: string | null; a
 
 export type LoadFailureRecord = { code: string; params?: FailureParams };
 
-type ServiceFloor = { access: string; requires: string[]; background: string[] };
-
-/** 键为调用方安装 ID / 别名 / 契约。无记录才允许首次自动选择；null 表示管理员关闭可选依赖。 */
-export type BindingPolicy = Record<string, {
-  provider: string | null;
-  permissionFloor?: ServiceFloor;
-  backgroundGrant?: { version: string; methods: string[] };
-}>;
 export type ServiceLink = {
-  id: string; consumer: string; key: string; alias: string; contract: string; version: string; methods: string[];
-  optional: boolean; provider?: string | null; background: string[]; issue?: "ambiguous" | "missing" | "incompatible";
-  active?: { id: string; key: string; version: string; background: string[] };
-  /** 仅运行中的调用方声明；version 是调用方包版本，不能据此修改目标版本的选择或授权。 */
-  runtimeOnly?: { version: string };
-  status?: "pending" | "failed" | "degraded";
-  diagnostic?: LoadFailureRecord;
-  previousFailure?: LoadFailureRecord;
-  choices: { id: string; key: string; version: string; background: string[] }[];
+  consumer: string; key: string; alias: string; contract: string;
+  optional: boolean; provider?: string; diagnostic?: LoadFailureRecord;
 };
-export type ServiceBindings = {
-  revision: number; links: ServiceLink[]; pending: boolean;
-};
+export type ServiceStatus = { contract: string; provider?: string; diagnostic?: LoadFailureRecord };
 
 export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID",
   "EXTENSION_WORKER_UNAVAILABLE", "EXTENSION_CALL_CANCELLED", "EXTENSION_CALL_FAILED"] as const;
@@ -114,7 +97,7 @@ export type Installation = {
   cleanupPending: boolean;
   runtimeCleanup?: RuntimeCleanup;
   failure: LoadFailureRecord | null;
-  pendingProvider?: string;
+  services?: ServiceStatus[];
   /** 仅包含生效版本的进程状态，纯前端或未激活的安装不返回。 */
   worker?: "running" | "recovering" | "tripped";
   history: ((Candidate & { available: boolean }) |
@@ -126,9 +109,6 @@ export type Installation = {
 export type Builtin = { key: string; configured: boolean; conditional: boolean };
 /** Management-only inventory. The snapshot identifies the exact intent being confirmed. */
 export type Summary = {
-  serviceChanges?: boolean;
-  serviceRevision: number;
-  serviceFailures?: string[];
   items: Installation[];
   storage: boolean;
   safe: boolean;

@@ -1,12 +1,12 @@
+import { FailureText } from "@mothership/ui";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Collapse, Empty, Space, Tag, Typography } from "antd";
-import { usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { usePermissions, WorkDrawer } from "@mothership/ui";
 import { currentLanguage, useT } from "@mothership/ui/i18n";
 import { entryDependencies } from "@mothership/console-sdk/web";
 import { extensionText, type Candidate, type EntryIssue, type EntryReport, type Installation } from "../contracts";
 import { addedStoragePermissions, expandedOperations, manifestOf, path } from "./management";
-import { ServiceSettings } from "./service-settings";
 
 type Manifest = Candidate["manifest"];
 type Repair = "models" | "budget" | "scheduler";
@@ -54,8 +54,8 @@ export function EntryCounts({ item, open }: { item: Installation; open?: () => v
   return list.length ? <span role="status">{[t("extensions.entryAvailable", { count: list.length - blocked - degraded - unconfirmed }), ...summary].join(t("common.listSeparator"))}</span> : null;
 }
 
-export function Entries({ api, item, repair, refresh, disabled, scheduling }: {
-  api: BrowserApi; item: Installation; repair?: Repairs; refresh(): void; disabled: boolean; scheduling: boolean;
+export function Entries({ item, repair, refresh, disabled, scheduling }: {
+  item: Installation; repair?: Repairs; refresh(): void; disabled: boolean; scheduling: boolean;
 }) {
   const t = useT();
   const permissions = usePermissions();
@@ -75,8 +75,7 @@ export function Entries({ api, item, repair, refresh, disabled, scheduling }: {
   const graph = entryDependencies(m);
   const titles = { models: t("common.modelGateway"), budget: t("models.extensionBudgets"), scheduler: t("extensions.openScheduler") };
   function action(issue: EntryIssue) {
-    if (issue.startsWith("service") || issue === "backgroundDenied") return permissions["extension.manage"] &&
-      <ServiceSettings api={api} disabled={disabled} refresh={refresh}/>;
+    if (issue.startsWith("service") || issue === "backgroundDenied") return;
     if (!repair || issue === "spendUnconfirmed" || issue === "modelStateUnconfirmed") return;
     const kind = issue === "schedulerOff" ? scheduling && permissions["scheduler.read"] && permissions["scheduler.manage"] && "scheduler" :
       issue.startsWith("budget") ? permissions["budget.read"] &&
@@ -106,6 +105,8 @@ export function Entries({ api, item, repair, refresh, disabled, scheduling }: {
   });
   return <div className="console-ext-bindings">
     <Space wrap><EntryCounts item={item}/><Button disabled={disabled} onClick={refresh}>{t("extensions.entryRefresh")}</Button></Space>
+    {item.services?.map((s, index) => <div key={index}>{s.contract} · {s.provider}
+      {s.diagnostic && <FailureText failure={{ code: s.diagnostic.code, details: { params: s.diagnostic.params } }} />}</div>)}
     {!item.entryStates && <Alert type="info" title={t("extensions.entryInactive")} />}
     <Collapse defaultActiveKey={rows.filter(r => item.entryStates?.[r.key] && item.entryStates[r.key].status !== "available").map(r => r.key)} items={rows}/>
     {panel && <WorkDrawer open title={titles[panel]} size={1120} footer={null} onClose={() => { setPanel(undefined); refresh(); }}>

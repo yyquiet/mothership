@@ -17,25 +17,23 @@ export async function recordDenial(db: DB, item: { id: string; digest: string },
 }
 
 /** 关联当时的不可变制品，停用、卸载后仍能按摘要查看声明，不复制配置或密钥。 */
-export async function recordChange(db: DB, id: string, actorId: string, action: string, details: EventDetails, prefix: string) {
+async function recordChange(db: DB, id: string, actorId: string, action: string, details: EventDetails) {
   // 停用后仍可修改授权；卸载撤权时两个运行指针都为空，用最后一次选择的版本关联声明。
   const selected = db.select({ digest: extensionEvent.digest }).from(extensionEvent)
     .where(and(eq(extensionEvent.installationId, id), sql`${extensionEvent.action} in ('select','reinstall')`))
     .orderBy(desc(extensionEvent.at), desc(extensionEvent.id)).limit(1);
-  // 服务绑定编辑的是下一次发布的计划。模型授权按安装共享，优先关联当前实际运行的版本。
-  const digest = prefix.startsWith("services.") ? installation.desired
-    : sql`coalesce(${installation.running}, ${installation.desired}, (${selected}))`;
+  const digest = sql`coalesce(${installation.running}, ${installation.desired}, (${selected}))`;
   const [row] = await db.select({ digest: artifact.digest, manifest: artifact.manifest }).from(installation)
     .leftJoin(artifact, eq(artifact.digest, digest)).where(eq(installation.id, id));
   const graph = row.manifest && isSupportedManifest(row.manifest) ? entryDependencies(row.manifest) : {};
-  const entries = Object.keys(graph).filter(key => graph[key].some(d => prefix === "models." ? d.key.startsWith(prefix) : d.key === prefix));
+  const entries = Object.keys(graph).filter(key => graph[key].some(d => d.key.startsWith("models.")));
   await db.insert(extensionEvent).values({ installationId: id, digest: row.digest, actorId, action, details: { ...details, entries } });
 }
 
 export async function recordModelChange(tx: DB, id: string, actorId: string, change:
   { action: "grant" | "revoke"; modelId: string } | { action: "budget" | "reset"; previous: number; budget: number; paused: boolean }) {
   const { action, ...details } = change;
-  await recordChange(tx, id, actorId, action, details, "models.");
+  await recordChange(tx, id, actorId, action, details);
 }
 
 export async function events(db: DB, id: string, filter: { entry?: string; actor?: string; action?: string; page: number }) {

@@ -5,9 +5,9 @@ import { entryDependencies, isSupportedManifest, type Manifest } from "@mothersh
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
 import { fileIndex } from "./files";
-import { selectionLock, serviceBindings } from "./service-bindings";
+import { selectionLock, serviceSelection } from "./service-selection";
 import type { ServiceNode } from "../services/service-plan";
-import { declaresModels, type BindingPolicy, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
+import { declaresModels, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
 import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
 import { changesStorage, validateRetainedResources, validateSelection } from "../services/selection";
@@ -75,7 +75,7 @@ export async function modelInstallations(db: DB, ids?: string[]) {
 
 /** Serialize intent changes with activation without holding locks while importing code. */
 export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "objectStore" | "safe" | "protocols" | "models">, builtins: ServiceNode[] = []) {
-  const bindings = serviceBindings(db, builtins);
+  const bindings = serviceSelection(db, builtins);
   const all = () => db.select().from(installation).orderBy(installation.key);
   const store = deps?.objectStore ?? null;
   async function scoped(tx: DB, id: string, owner: Owner) {
@@ -249,7 +249,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       const history = await db.select().from(artifact).where(eq(artifact.key, key));
       await check(db, row, candidate, history);
       await bindings.selection(db, { id: row?.id ?? crypto.randomUUID(), key,
-        services: candidate.manifest.services, signatures: candidate.contracts?.services ?? {} }, true);
+        services: candidate.manifest.services, signatures: candidate.contracts?.services ?? {} });
       return { revision: row?.revision ?? 0, configRevision: row?.configRevision ?? 0 };
     },
     async select(
@@ -280,11 +280,10 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任", "EXTENSION_UNINSTALLED");
           if (configRevision !== undefined && row.configRevision !== configRevision) throw changed();
           const unchanged = row.desired === digest;
-          const current = { id: row.id, revision: row.revision, retained: undefined };
+          const current = { id: row.id, revision: row.revision };
           if (unchanged && !digest) return current;
           if (!unchanged && row.revision !== revision) throw changed();
           let entries: string[] = [];
-          let retained: Map<string, string[]> | undefined;
           if (digest) {
             const history = await tx.select().from(artifact).where(eq(artifact.key, key));
             const existing = history.find((item) => item.digest === digest);
@@ -300,7 +299,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             await check(tx, row, target, history);
             entries = Object.keys(entryDependencies(target.manifest));
             const serviceSignatures = candidate?.contracts?.services ?? existing?.serviceSignatures ?? {};
-            retained = await bindings.selection(tx, { id: row.id, key, services: target.manifest.services, signatures: serviceSignatures });
+            await bindings.selection(tx, { id: row.id, key, services: target.manifest.services, signatures: serviceSignatures });
             if (candidate && existing?.available) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
             else if (candidate) {
               if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
@@ -309,7 +308,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
               else await tx.insert(artifact).values({ key, version: manifest.version, digest, manifest, serviceSignatures });
               upload = digest;
             }
-          } else retained = await bindings.selection(tx, row.id);
+          } else await bindings.selection(tx, row.id);
           await tx
             .update(installation)
             .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false,
@@ -321,7 +320,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             await tx.insert(extensionEvent).values({ installationId: row.id, digest, actorId, action: row.uninstalled ? "reinstall" : "select", details: { entries } });
           } else await audit(tx, row.id, "disable", null, actorId);
           if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
-          return { id: row.id, revision: revision + 1, retained };
+          return { id: row.id, revision: revision + 1 };
         });
       } catch (error) {
         if (!upload) throw error;
@@ -392,10 +391,10 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       if (!event) throw new ExtensionError(409, "该重启请求已受理，请重新检查状态", "EXTENSION_RESTART_ACCEPTED");
     },
     async publish(rows: Row[], active: DirectoryActivation[], failures: ReadonlyMap<string, LoadFailure>, blocked: ReadonlySet<string>,
-      plan?: { revision: number; policy: BindingPolicy; assertReady(): void }) {
+      plan?: { assertReady(): void }) {
       await db.transaction(async (tx) => {
         await tx.execute(selectionLock);
-        if (plan) await bindings.publish(tx, plan.revision, plan.policy);
+        if ((await tx.select({ id: installation.id }).from(installation)).length !== rows.length) throw changed();
         for (const row of rows) {
           const item = active.find((a) => a.id === row.id);
           const failure = row.desired ? failures.get(row.id) : undefined;

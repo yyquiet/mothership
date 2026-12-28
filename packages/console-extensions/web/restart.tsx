@@ -22,7 +22,6 @@ function restore(storageKey: string): Ticket | undefined {
       value &&
       Number.isFinite(value.at) &&
       typeof value.bootId === "string" &&
-      Number.isSafeInteger(value.serviceRevision) &&
       Array.isArray(value.targets) &&
       value.targets.every(
         (t: Ticket["targets"][number]) => typeof t?.key === "string" && (typeof t.desired === "string" || t.desired === null),
@@ -77,8 +76,7 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
               : failures.length
                 ? {
                     type: "error",
-                    text: () => failures === "bindings" ? t("extensions.bindingRevisionMismatch") :
-                      t("extensions.consoleRecoveredTheseExtensionsDidNot") + failures.join(translate("common.listSeparator")) + t("extensions.checkDiagnosticsOrSelectAPrevious"),
+                    text: () => t("extensions.consoleRecoveredTheseExtensionsDidNot") + failures.join(translate("common.listSeparator")) + t("extensions.checkDiagnosticsOrSelectAPrevious"),
                   }
                 : { type: "success", text: () => t("extensions.consoleRecoveredAllExtensionStatesVerified") },
           );
@@ -144,7 +142,7 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
     pending,
     button: mode && mode !== "denied" && (
       <Button
-        type={data?.serviceChanges || data?.items.some(needsRestart) ? "primary" : "default"}
+        type={data?.items.some(needsRestart) ? "primary" : "default"}
         disabled={pending || checking}
         icon={<ReloadOutlined />}
         onClick={() => {
@@ -205,10 +203,7 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
           <Typography.Paragraph>
             {t("extensions.allOrganizationsWillBrieflyLoseConsole")}
           </Typography.Paragraph>
-          <strong>{t("extensions.changeSummary", { count: changes.length + Number(!!confirm?.serviceChanges) })}</strong>
-          {confirm?.serviceChanges && <Typography.Paragraph>
-            {t("extensions.restartBindings", { revision: confirm.serviceRevision })}
-          </Typography.Paragraph>}
+          <strong>{t("extensions.changeSummary", { count: changes.length })}</strong>
           {changes.map((i) => (
             <Typography.Paragraph key={i.id}>
               {i.key}　{version(i, i.generation === null && i.desired ? null : i.running)} → {version(i, i.desired)}
@@ -217,7 +212,7 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
               {i.impact && t("extensions.resourcesReferences", { value: i.impact.resources ?? t("extensions.unknownNumber"), value2: i.impact.references ?? t("extensions.unknownNumber") })}
             </Typography.Paragraph>
           ))}
-          {!changes.length && !confirm?.serviceChanges && <p>{t("extensions.noPendingExtensionChanges")}</p>}
+          {!changes.length && <p>{t("extensions.noPendingExtensionChanges")}</p>}
           {manual ? (
             <Alert
               type="info"
