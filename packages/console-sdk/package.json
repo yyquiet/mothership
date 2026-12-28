@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts", "./server": "./src/server.ts", "./web": "./src/web.ts", "./build": "./src/pack.ts" },
-  "dependencies": { "croner": "11.1.0", "fflate": "0.8.2", "semver": "7.7.3", "zod": "4.6.7" },
-  "devDependencies": { "@types/semver": "^7" },
+  "dependencies": { "acorn": "8.19.0", "acorn-walk": "8.3.5", "croner": "11.1.0", "fflate": "0.8.2", "semver": "7.7.3", "zod": "4.6.7" },
+  "devDependencies": { "@types/semver": "^7", "react-dom": "19.2.7" },
   "peerDependencies": { "react": "^19" }
 }

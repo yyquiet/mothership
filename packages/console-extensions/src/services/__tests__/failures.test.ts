@@ -11,7 +11,8 @@ import type { Dependencies } from "../../types";
 import { createRuntime } from "../runtime";
 import { management } from "../management";
 import { emptyPolicy } from "../service-plan";
-import { inspect } from "../archive";
+import { inspect, readArchive, saveArchive } from "../archive";
+import { crc32 } from "node:zlib";
 import { invoke } from "../operations";
 
 const noServices = async () => ({ policy: emptyPolicy(), revision: 0, nodes: [] });
@@ -42,7 +43,7 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     const invalid = await upload(origin, new File(["private-input"], "private-name.zip"));
     expect(invalid).toMatchObject({ status: 422, code: "EXTENSION_PACKAGE_INVALID" });
     expect(JSON.stringify(invalid)).not.toContain("private");
-    // SDK ZIPs store uncompressed entries. Exercise manifest checks before the canonical byte comparison.
+    // 改写 SDK 的首个无压缩条目，保持两处 CRC 一致，单独测试清单拒绝原因。
     for (const [original, replacement, code, expectedParams] of [
       ['"format":2', '"format":1', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
       ['"name":"Sample"', '"host":"secret"', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
@@ -52,6 +53,10 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
       const offset = bytes.indexOf(original);
       expect(offset).toBeGreaterThan(0);
       bytes.write(replacement, offset);
+      const start = 30 + bytes.readUInt16LE(26);
+      const crc = crc32(bytes.subarray(start, start + bytes.readUInt32LE(18)));
+      bytes.writeUInt32LE(crc, 14);
+      bytes.writeUInt32LE(crc, bytes.readUInt32LE(bytes.length - 6) + 16);
       const result = await upload(origin, new File([bytes], "fixture.zip"));
       expect(result).toMatchObject({ status: 422, code });
       const failure = activationFailure(inspectError(bytes), "EXTENSION_ARCHIVE_READ_FAILED");
@@ -88,6 +93,19 @@ function archives(objects: Map<string, Uint8Array>) {
     },
   } as Dependencies["objectStore"];
 }
+
+test("预检、确认和存储回读绑定原始 ZIP 摘要，包括时间戳", async () => {
+  const bytes = pack({ name: "Sample", key: "fixture", version: "1.0.0", contributes: { directory: true } });
+  const changed = Buffer.from(bytes);
+  changed.writeUInt16LE(1, 10);
+  changed.writeUInt16LE(1, changed.readUInt32LE(changed.length - 6) + 12);
+  const first = inspect(bytes), second = inspect(changed);
+  expect(first.manifest).toEqual(second.manifest);
+  expect(second.digest).not.toBe(first.digest);
+  const store = archives(new Map([["console-extensions/" + first.digest + ".zip", changed]]));
+  await expect(saveArchive(store, changed, first.digest)).rejects.toMatchObject({ code: "EXTENSION_CONFIRMATION_MISMATCH" });
+  await expect(readArchive(store, first.digest)).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
+});
 
 test("启动按宿主阶段归类，加载失败不会发布代次，正常包仍可激活", async () => {
   const objects = new Map<string, Uint8Array>();

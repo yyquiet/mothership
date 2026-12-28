@@ -1,4 +1,5 @@
 import { packDiagnostic, SdkError } from "./errors";
+import { isBuiltin } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ContractError, pack, type Extension } from "./index";
@@ -8,13 +9,37 @@ export async function buildExtension(directory: string) {
   const source: Extension = (await import(pathToFileURL(resolve(directory, "extension.ts")).href)).default;
   async function bundle(file: string | undefined, target: "bun" | "browser") {
     if (!file) return;
-    if (!await Bun.file(resolve(directory, file)).exists()) throw new ContractError(file, "缺少入口文件", "SDK_ENTRY_MISMATCH");
+    const params = { entry: target === "bun" ? "server.mjs" : "web.mjs" };
+    if (!await Bun.file(resolve(directory, file)).exists()) throw new ContractError(file, "Missing entry file", "SDK_ENTRY_MISMATCH", params);
+    let nativeModule = false;
     const result = await Bun.build({
       throw: false,
       entrypoints: [resolve(directory, file)], root: resolve(directory), format: "esm", target,
-      packages: "external", jsx: { runtime: "classic", factory: "React.createElement" },
+      packages: "bundle", external: ["react", "react-dom", "*.node"],
+      // Bun 的浏览器目标可能把内置模块替换为空对象。保留引用让独立入口检查拒绝它。
+      plugins: [{ name: "host-modules", setup(builder) {
+        builder.onResolve({ filter: /./ }, ({ path }) => isBuiltin(path) ? { path, external: true } : undefined);
+        // npm 包的 main 可能直接指向二进制文件，只有解析完包路径后才能识别。
+        builder.onLoad({ filter: /\.node$/ }, () => {
+          nativeModule = true;
+          throw new Error("Native modules are unsupported");
+        });
+        // 仓库的自动 JSX 配置会覆盖 Bun.build 的 classic 选项，入口 JSX 必须使用 register 注入的 React。
+        if (target === "browser") builder.onLoad({ filter: /\.[jt]sx$/ }, async ({ path }) => ({
+          loader: path.endsWith(".tsx") ? "tsx" : "jsx",
+          contents: "/** @jsxRuntime classic */\n" + await Bun.file(path).text(),
+        }));
+      } }],
+      jsx: { runtime: "classic", factory: "React.createElement" },
     });
-    if (!result.success || result.outputs.length !== 1) throw new SdkError("SDK_ENTRY_INVALID", "Expected a single ESM entry.");
+    if (nativeModule) throw new ContractError(file, "Native modules are unsupported", "SDK_ENTRY_IMPORT", params);
+    if (!result.success) {
+      const error = result.logs.find(log => log.level === "error");
+      const code = error?.name === "ResolveMessage" ? "SDK_BUILD_RESOLVE" : "SDK_ENTRY_INVALID";
+      throw new ContractError(file, error?.message ?? "Build failed", code, params);
+    }
+    if (result.outputs.length !== 1 || result.outputs[0]?.kind !== "entry-point")
+      throw new ContractError(file, "Expected a single ESM entry", "SDK_BUILD_OUTPUT", params);
     return result.outputs[0]!.text();
   }
   const [server, web] = await Promise.all([bundle(source.entry?.server, "bun"), bundle(source.entry?.web, "browser")]);
@@ -32,7 +57,9 @@ if (import.meta.main) {
     await Bun.write(output, bytes);
     console.info(output, new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
   } catch (error) {
-    console.error(packDiagnostic(error instanceof SdkError ? error.code : stage));
+    const entry = error instanceof SdkError && error.params?.entry;
+    const hint = entry === "server.mjs" || entry === "web.mjs" ? ` Entry: ${entry}.` : "";
+    console.error(packDiagnostic(error instanceof SdkError ? error.code : stage) + hint);
     process.exitCode = 1;
   }
 }

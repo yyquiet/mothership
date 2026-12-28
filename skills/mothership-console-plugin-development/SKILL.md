@@ -15,6 +15,8 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 使用目标部署对应的主仓。参照 examples/console-extensions，在 extension.ts 中从 @mothership/console-sdk 导入 defineExtension 和 z，默认导出声明。稳定包键、名称、版本、entry 和 contributes 分开声明。不安装独立 SDK 或 CLI，不手写交付 JSON。旧包移除 host、features、feature 以及模型和调度用途表，递增插件版本并重新构建。页面通过 useText() 跟随宿主语言。页面用 useEntryState("operations.preview") 读取可见入口状态。
 
+在构建机按锁文件安装可内联的纯 JS 依赖。Web 和 Server 分别构建为单文件 ESM，宿主不会安装依赖。JSX 和 Hooks 使用 `register` 提供的 React。拒绝残留导入、动态加载、原生模块和额外产物。按[打包 npm 依赖](../../docs/developer/console-plugin-development.md#打包-npm-依赖)排查。预检后用同一份原始 ZIP 确认，改动时间戳也会改变摘要。
+
 ## 先决定入口和数据归属
 
 - 先检查宿主是否支持清单中的新扩展点。`area: "work"` 把页面放到工作区，省略分组时显示为一级入口；默认 `manage` 为管理区。工作区只绑定自定义分组。`slots` 统一声明 `at`、键、标题及可选的 `order`、`icon`、`access` 和 `requires`。顶栏 `header.actions` 和账号菜单 `account.menu` 打开无参数抽屉，知识库详情 `knowledge.detail.tabs` 仅接收 `{ knowledgeId }`。

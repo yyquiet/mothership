@@ -31,6 +31,14 @@ export default defineExtension({
 - `requires` 声明账号权限。技术依赖写在各入口的 `dependencies.required` 或 `dependencies.optional` 中。省略表示没有额外依赖。
 - `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
 
+### 打包 npm 依赖
+
+在构建机上声明、锁定并安装扩展直接使用的依赖。构建器分别按 Bun 和浏览器目标内联可静态解析的纯 JavaScript 包（包括可打包的 CommonJS）。例如，在两个入口中都可以用 `import semver from "semver"` 和 `semver.major("1.2.3")`。两个入口各自携带所需代码，均计入 64 MiB 上限。宿主不会安装依赖。
+
+- 页面从 `register({ React })` 取得宿主 React，JSX 和 Hooks 都在这个作用域内使用。勿在入口或依赖中直接导入 React、React DOM 或它们的运行时。
+- `SDK_BUILD_RESOLVE` 表示依赖或路径无法解析，检查锁文件和构建机安装情况。`SDK_BUILD_OUTPUT` 表示产物不止一个，移除独立 CSS、图片或其他额外文件。`SDK_ENTRY_IMPORT` 表示仍有外部加载，检查 Node 内置模块、原生插件、运行时 `require` 和未内联的动态导入。诊断中的 `server.mjs` 或 `web.mjs` 对应清单中的源码入口。
+- 归档采用单卷无压缩 ZIP，文件头与中央目录的名称、大小、CRC 和时间必须一致。预检允许时间戳、条目顺序不同，仍按上传的原始 ZIP 计算 SHA-256。请用同一文件确认并保存发布副本。即使只改时间戳，摘要也会改变，已发布版本不能换包。
+
 ### 入口和依赖
 
 页面、挂载项、操作、任务、资源和服务提供方都可以声明直接依赖。下面的操作使用包内的 `services.consumes.greeting` 服务，模型不可用时仍能执行。
