@@ -14,14 +14,14 @@ export interface ExtensionStorage {
   /** 按 UTF-8 读取；文件不存在时返回 null。 */
   read(path: string): Promise<string | null>;
   readBytes(path: string): Promise<Uint8Array | null>;
-  exists(path: string): Promise<boolean>;
+  /** 有读权限时可用。文件不存在时返回 null。 */
+  stat(path: string): Promise<{ size: number } | null>;
   /** 递归列出目录内相对于安装根的文件路径；省略目录表示整个空间。 */
   list(directory?: string): Promise<string[]>;
   /** 写入或覆盖，单文件不超过 16 MiB。GET 操作不能写入或删除。 */
   write(path: string, data: string | Uint8Array): Promise<void>;
   delete(path: string): Promise<void>;
   /** 仅声明 transfers 的操作可用。上传还要求非 GET 和写权限，下载要求读权限。 */
-  stat?(path: string): Promise<{ size: number } | null>;
   createUploadTicket?(path: string, size: number): Promise<FileTicket>;
   createDownloadTicket?(path: string): Promise<FileTicket>;
 }
@@ -29,30 +29,16 @@ export interface ExtensionStorage {
 /** 仅 readAll 资源的 MCP 调用可用。路径相对于声明的文件空间，不能指定安装实例或切换空间。 */
 export type ResourceStorage = Required<Pick<ExtensionStorage, "read" | "readBytes" | "list" | "stat" | "createDownloadTicket">>;
 
-/** 只有当前调用持有代理；可选依赖没有可用实现时该属性不存在。 */
+/** 只有当前调用持有代理；没有可用实现时该属性不存在。 */
 type Consumers<T extends Extension> = NonNullable<NonNullable<T["services"]>["consumes"]>;
 type Providers<T extends Extension> = NonNullable<NonNullable<T["services"]>["provides"]>;
 type Methods = NonNullable<NonNullable<Extension["services"]>["provides"]>[string]["methods"];
 type Client<M extends Methods> = { [K in keyof M]: (input: InputOf<M[K]>, options?: { timeoutMs?: number }) => Promise<OutputOf<M[K]>> };
-// 单独声明的对象可能将 true 拓宽为 boolean；只有省略标记或确定为 false 才保证有代理。
-type OptionalFlag<C> = C extends unknown ? C["optional" & keyof C] : never;
-export type Clients<T extends Extension> = { [K in keyof Consumers<T>]:
-  Client<Consumers<T>[K]["methods"]> | (true extends OptionalFlag<Consumers<T>[K]> ? undefined : never) };
-// 内置模块直接登记服务。外置入口仅保证当前功能必选的代理，可选或动态声明需先判空。
-// 只有元组中确定存在的元素才算必选。普通数组可能为空，联合类型的元素也不能证明命中。
-type IncludesDependency<R, D> = R extends readonly [infer First, ...infer Rest]
-  ? [First] extends [D] ? true : IncludesDependency<Rest, D>
-  : false;
-type RequiresService<F, E, A> = E extends { feature: infer K extends keyof F }
-  ? F[K] extends { requires: infer R } ? IncludesDependency<R, `services.${A & string}`> : false
-  : false;
-type DirectServices<T extends Extension, F, E> = {
-  [A in keyof Consumers<T>]: string extends A ? never : [RequiresService<F, E, A>] extends [true] ? A : never
-}[keyof Consumers<T>];
-type EntryClients<T extends Extension, E> = T extends { features: infer F }
-  ? Partial<Clients<T>> & Pick<Clients<T>, DirectServices<T, F, E>>
-  : Clients<T>;
-/** 后台逐方法授权；即便服务是必选依赖，也可能完全没有后台权限。 */
+/** 代理只在本次调用的直接提供方可用时存在，调用期间仍可能失联。 */
+export type Clients<T extends Extension> = { [K in keyof Consumers<T>]?: Client<Consumers<T>[K]["methods"]> };
+type EntryClients<T extends Extension, E> = Pick<Clients<T>, Extract<keyof Clients<T>,
+  E extends { services: readonly (infer A)[] } ? A : never>>;
+/** 后台只开放提供方显式允许的方法。 */
 export type BackgroundClients<T extends Extension> = { [K in keyof Consumers<T>]?: Partial<Client<Consumers<T>[K]["methods"]>> };
 export type ServiceActor = ({ kind: "user" } & Invocation["actor"]) | { kind: "service"; installationId: string };
 export interface ServiceInvocation<T extends Extension = Extension> {
@@ -61,14 +47,16 @@ export interface ServiceInvocation<T extends Extension = Extension> {
   input: Record<string, unknown>;
   services: BackgroundClients<T>;
 }
-// 仅允许用户发起的方法不会收到后台主体，保留其必选依赖的完整类型。
+// 仅允许用户发起的方法不会收到后台主体。
 // 可选字段也可能在运行时列出后台方法，只有确定不在名单中的方法才能假定存在用户。
 type BackgroundMethods<P> = P extends unknown ? Extract<P["background" & keyof P], readonly string[]>[number] : never;
 export type TypedServices<T extends Extension> = { [K in keyof Providers<T>]: {
   [M in keyof Providers<T>[K]["methods"]]: (request: {
     signal: AbortSignal;
     actor: [M & BackgroundMethods<Providers<T>[K]>] extends [never] ? Extract<ServiceActor, { kind: "user" }> : ServiceActor;
-    services: [M & BackgroundMethods<Providers<T>[K]>] extends [never] ? EntryClients<T, Providers<T>[K]> : BackgroundClients<T>;
+    services: [M & BackgroundMethods<Providers<T>[K]>] extends [never]
+      ? EntryClients<T, Providers<T>[K]>
+      : BackgroundClients<T>;
     input: InputOf<Providers<T>[K]["methods"][M]>;
   }) => OutputOf<Providers<T>[K]["methods"][M]> | Promise<OutputOf<Providers<T>[K]["methods"][M]>>;
 } };
@@ -85,13 +73,12 @@ export interface Invocation {
   /** 仅声明 models 的 POST 操作和定时任务可用，生命周期与本次操作一致。 */
   models?: {
     chat(input: ChatInput): Promise<{ content: string }>;
-    /** 仅至少一个用途声明 stream: true 时提供。停止交付后，上游已接受的请求仍可能计费。 */
-    stream?(input: ChatInput): AsyncIterable<{ content: string }>;
+    /** 停止交付后，上游已接受的请求仍可能计费。 */
+    stream(input: ChatInput): AsyncIterable<{ content: string }>;
   };
-  /** 同一次调用共用当前作用域的配置与密钥快照，平台 PUT 写入的新修订对后续调用可见。 */
+  /** 同一次调用共用当前作用域的配置与密钥快照，保存的新修订对后续调用可见。 */
   config: {
-    read(): Promise<{ revision: number; values: Record<string, unknown>; configured: string[]; pending: string[] }>;
-    update(expectedRevision: number, patch: Record<string, unknown>): Promise<number>;
+    read(): Promise<{ revision: number; values: Record<string, unknown>; configured: string[] }>;
   };
   /** 仅按需读取本次授权范围内的扩展密钥，不下发宿主凭据。 */
   secrets: { get(key: string): Promise<string | undefined> };
@@ -104,7 +91,7 @@ export interface ScheduleInvocation<T extends Extension = Extension> extends Pic
   runId: string;
   trigger: "scheduled" | "manual";
   scheduledAt: string;
-  config: Pick<Invocation["config"], "read">;
+  config: Invocation["config"];
 }
 type ResourceHandler = (request: {
   definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal;

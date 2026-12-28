@@ -109,6 +109,8 @@
     "packages/console-sdk": {
       "name": "@mothership/console-sdk",
       "dependencies": {
+        "acorn": "8.19.0",
+        "acorn-walk": "8.3.5",
         "croner": "11.1.0",
         "fflate": "0.8.2",
         "semver": "7.7.3",
@@ -116,6 +118,7 @@
       },
       "devDependencies": {
         "@types/semver": "^7",
+        "react-dom": "19.2.7",
       },
       "peerDependencies": {
         "react": "^19",

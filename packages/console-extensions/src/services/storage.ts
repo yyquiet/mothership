@@ -26,8 +26,7 @@ export type Transfer = { path: string; size: number } & (
 );
 export type IssueTicket = (transfer: Transfer) => FileTicket;
 const blob = (id: string, objectId: string) => `console-extension-blobs/${id}/${objectId}`;
-function objectKey(id: string, path: string, ref: string | null | undefined) {
-  if (ref === undefined && path.startsWith(`console-extension-data/${id}/`)) return path;
+function objectKey(id: string, ref: string | null | undefined) {
   return ref ? blob(id, ref) : null;
 }
 
@@ -35,7 +34,7 @@ async function publish(store: ObjectStore, files: Files, row: Installation, sign
   objectId: string | null, expectedVersion?: string | null) {
   const previous = await files.replace(row, path, objectId, signal, expectedVersion);
   // 只在提交得到确认后回收旧对象。提交回执丢失时不能误删可能刚生效的新内容。
-  const old = objectKey(row.id, path, previous);
+  const old = objectKey(row.id, previous);
   if (old) await store.delete(old, signal).catch(() => console.warn("扩展旧文件待回收", row.id));
 }
 
@@ -70,7 +69,7 @@ export async function transferFile(store: ObjectStore, files: Files, row: Instal
       return { size };
     }
     // 不走 readCurrent 的覆盖重试，旧凭证绝不能跟随同名文件的指针。
-    if (objectKey(row.id, path, await files.lookup(row.id, path)) !== transfer.object) throw invalidTicket();
+    if (objectKey(row.id, await files.lookup(row.id, path)) !== transfer.object) throw invalidTicket();
     const { body, metadata } = await store.read(transfer.object, signal);
     try {
       if (metadata.size !== size) throw invalidTicket();
@@ -94,17 +93,17 @@ export async function transferFile(store: ObjectStore, files: Files, row: Instal
 
 /** 扩展无法指定桶、安装 ID 或版本。所有操作共用本次调用的取消信号。 */
 export function storageFor(store: ObjectStore | null, files: Files, row: Installation,
-  signal: AbortSignal, writable: boolean, manifest: Pick<Manifest, "capabilities">, space?: string, issue?: IssueTicket): ExtensionStorage | undefined {
-  if (!space) return;
+  signal: AbortSignal, writable: boolean, manifest: Pick<Manifest, "capabilities">, binding?: Manifest["operations"][number]["storage"], issue?: IssueTicket): ExtensionStorage | undefined {
+  if (!binding || (!store && binding.optional)) return;
+  const space = binding.space;
   const declaration = manifest.capabilities?.storage?.[space];
   if (!declaration) throw new ExtensionError(403, "未声明文件空间", "EXTENSION_FILE_ACCESS_DENIED");
   if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
   const { id } = row;
-  // 稳定版只有默认空间使用原路径。命名空间只读已提交的文件索引。
-  const useLegacyPaths = space === "default";
-  const root = useLegacyPaths ? `console-extension-data/${id}/` : `console-extension-spaces/${id}/${space}/`;
+  // 保留已提交的索引键前缀，两个空间都只通过索引定位对象。
+  const root = space === "default" ? `console-extension-data/${id}/` : `console-extension-spaces/${id}/${space}/`;
   const { permissions } = declaration;
-  const resolve = async (path: string) => objectKey(id, path, await files.lookup(id, path));
+  const resolve = async (path: string) => objectKey(id, await files.lookup(id, path));
   // GET/HEAD 与发布不共用事务。只有旧对象已回收且指针确实前移时才重读，不重试真实缺失或传输错误。
   async function readCurrent<T>(path: string, fetch: (name: string) => Promise<T | null>): Promise<T | null> {
     let name = await resolve(path);
@@ -149,10 +148,6 @@ export function storageFor(store: ObjectStore | null, files: Files, row: Install
 
   return {
     ...(issue && {
-      async stat(path: string) {
-        const head = await readCurrent(key(path), name => store.head(name, signal));
-        return head && { size: head.size };
-      },
       async createDownloadTicket(path: string) {
         const index = key(path);
         const ref = await readCurrent(index, async object => {
@@ -190,24 +185,17 @@ export function storageFor(store: ObjectStore | null, files: Files, row: Install
       await store.put(blob(id, objectId), text ? Buffer.from(data) : data, { size, contentType, signal });
       await publish(store, files, row, signal, name, objectId);
     },
-    async exists(path) {
-      return await readCurrent(key(path), name => store.head(name, signal)) !== null;
+    async stat(path) {
+      const head = await readCurrent(key(path), name => store.head(name, signal));
+      return head && { size: head.size };
     },
     async list(directory = "") {
       check("read");
       if (typeof directory !== "string") throw invalid();
       const prefix = directory === "" ? root : key(directory.replace(/\/$/, "")) + "/";
-      const paths = new Set<string>();
-      if (useLegacyPaths) {
-        for await (const name of store.list(prefix, signal)) paths.add(name);
-      }
       const entries = await files.list(id, prefix);
       signal.throwIfAborted();
-      for (const { path, objectId } of entries) {
-        if (objectId) paths.add(path);
-        else paths.delete(path);
-      }
-      return Array.from(paths, name => {
+      return entries.filter(entry => entry.objectId).map(({ path: name }) => {
         if (!name.startsWith(prefix)) throw new ExtensionError(503, "文件列表范围无效", "EXTENSION_FILE_LIST_INVALID");
         return relativePath(name.slice(root.length));
       });

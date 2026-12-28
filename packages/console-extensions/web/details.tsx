@@ -1,7 +1,8 @@
+import { entryScopes } from "@mothership/console-sdk/web";
 import { currentLanguage, failureMessage, translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Space, Tabs, Tag, Typography } from "antd";
 import { Audit } from "./audit";
-import { Features, FeatureChanges, type Repairs } from "./features";
+import { Entries, EntryChanges } from "./entries";
 import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import { Settings } from "./settings";
 import { declaresModels, extensionText, runtimeCleanupErrors, slotDefinitions, type Candidate, type Installation } from "../contracts";
@@ -10,18 +11,12 @@ import { destinations, manifestOf, navigationChanges, slotTitle } from "./manage
 /** A reviewed upload includes the same revisions that the server inspected. */
 export type Change = { current?: Installation; candidate?: Candidate; file?: File; undo?: boolean };
 
-/** 上一次启动的诊断不会因保存新选择消失；同时说明当前选择，避免重复操作。 */
+/** 启动诊断来自宿主保存的失败记录。 */
 export function ActivationDiagnostic({ item, detailed = false }: { item: Installation; detailed?: boolean }) {
-  const t = useT();
   if (!item.failure) return null;
   const { code, params } = item.failure;
   const failure = { code, details: { params } };
-  return <>
-    {item.pendingProvider && t("extensions.lastBindingAttempt")}
-    {detailed ? <FailureText failure={failure} /> : failureMessage(failure)}
-    {item.pendingProvider ? <><br />{t("extensions.applyProvider", { provider: item.pendingProvider })}</>
-      : params?.reason === "AMBIGUOUS" && <><br />{t("extensions.chooseProvider")}</>}
-  </>;
+  return detailed ? <FailureText failure={failure} /> : failureMessage(failure);
 }
 
 /** Counts never imply a zero impact when the caller cannot inspect dependencies. */
@@ -64,6 +59,12 @@ export function Impact({ item }: { item: Installation }) {
   );
 }
 
+function ScheduleStatus({ item, name }: { item: Installation; name: string }) {
+  const t = useT();
+  const enabled = item.schedules?.[name];
+  return enabled !== undefined && <Tag>{t(enabled ? "common.enabled" : "common.disabled")}</Tag>;
+}
+
 /** Version history is informational after removal and never offers a deleted package for rollback. */
 export function ExtensionDetails({
   api,
@@ -71,7 +72,6 @@ export function ExtensionDetails({
   onClose,
   models,
   openSchedules,
-  repair,
   initialTab,
   refresh,
   choose,
@@ -81,7 +81,6 @@ export function ExtensionDetails({
   item: Installation;
   models?: React.ReactNode;
   openSchedules?: (installation: string) => void;
-  repair?: Repairs;
   initialTab: string;
   refresh(): void;
   onClose(): void;
@@ -123,7 +122,7 @@ export function ExtensionDetails({
         {manifest?.schedules && <div>
           <strong>{t("extensions.scheduledTasks")} {manifest.schedules.length}</strong>
           {openSchedules && <Button type="link" onClick={() => openSchedules(item.id)}>{t("extensions.openScheduler")}</Button>}
-          {manifest.schedules.map(task => <div key={task.key}>{task.title} {t("extensions.default")} {task.cron}{t("common.beijingTime")}</div>)}
+          {manifest.schedules.map(task => <div key={task.key}><ScheduleStatus item={item} name={task.key}/>{task.title} {t("extensions.default")} {task.cron}{t("common.beijingTime")}</div>)}
         </div>}
         <strong>{item.running ? t("extensions.activeEntries") : t("extensions.declaredEntriesUnloaded")}</strong>
         {[...destinations(manifest)].map(([key, location]) => (
@@ -131,8 +130,8 @@ export function ExtensionDetails({
         ))}
         {!destinations(manifest).size && <Typography.Text type="secondary">{t("extensions.noStandalonePagesOrTabs")}</Typography.Text>}
       </Space> },
-        { key: "features", label: t("extensions.featureTab"), children:
-          <Features api={api} item={item} repair={repair} refresh={refresh} disabled={disabled} scheduling={!!openSchedules}/> },
+        { key: "entries", label: t("extensions.entryTab"), children:
+          <Entries item={item} refresh={refresh} disabled={disabled}/> },
         ...(item.canConfigure && item.generation && manifest && Object.values(manifest.config).some(f => f.scope === "platform") ? [{
           key: "config", label: t("extensions.configTab"), children:
             <Settings key={item.generation} api={api} target={{ id: item.id, generation: item.generation, locales: manifest.locales }} scopes={["platform"]} />,
@@ -142,13 +141,13 @@ export function ExtensionDetails({
         {item.history.map((h) => (
           <Card size="small" key={h.digest}>
             <Space wrap>
-              <strong>v{h.manifest.version}</strong>
+              <strong>v{h.manifest ? h.manifest.version : h.version}</strong>
               {h.digest === item.running && <Tag color="success">{t("common.currentVersion")}</Tag>}
               {h.digest === item.desired && h.digest !== item.running && <Tag>{t("extensions.targetVersion")}</Tag>}
               {!h.available && <Tag>{t("extensions.packageUnavailable")}</Tag>}
             </Space>
             <div>
-              {t("extensions.author")}　{h.manifest.author ?? t("extensions.notProvided")}　·　{h.manifest.format === 2 ? t("extensions.hostContract") + " " + h.manifest.host : t("extensions.rebuildRequired")}
+              {h.manifest ? <>{t("extensions.author")}　{h.manifest.author ?? t("extensions.notProvided")}</> : t("extensions.rebuildRequired")}
             </div>
             <Typography.Paragraph className="console-ext-break" copyable>
               SHA-256 {h.digest}
@@ -186,7 +185,9 @@ export function Review({ current, candidate }: Change) {
   const manifest = localized(candidate?.manifest);
   const changes = navigationChanges(previous, manifest);
   function details(m: Candidate["manifest"]) {
-    if (m.format !== 2) return <Alert type="warning" title={t("extensions.rebuildRequired")} />;
+    const graph = entryScopes(m);
+    const transfers = new Set(m.operations.filter(op => op.transfers).map(op => "operations." + op.key));
+    const readAll = new Set(m.resources.filter(r => r.storage?.readAll).map(r => "resources." + r.key));
     const audiences = { authenticated: t("common.signedInAccounts"), organization: t("extensions.membersOfThisOrganization"),
       organizationAdmin: t("extensions.extensionAdministratorsInThisOrganization"), platform: t("extensions.platform") };
     const entries = [
@@ -200,19 +201,29 @@ export function Review({ current, candidate }: Change) {
           {m.key} · {m.version}
         </strong>
         <div>{t("extensions.authorStatement")} {m.author ?? t("extensions.notProvided")}</div>
-        <div>{extensionText(m.locales, currentLanguage(), "name", m.name)} · {t("extensions.hostContract")} {m.host}</div>
+        <div>{extensionText(m.locales, currentLanguage(), "name", m.name)}</div>
         {m.description && <p>{extensionText(m.locales, currentLanguage(), "description", m.description)}</p>}
         {m.changelog && <p>{extensionText(m.locales, currentLanguage(), "changelog", m.changelog)}</p>}
         <div>{t("extensions.entryFiles")}{t("common.colon")}{Object.values(m.entry).join(", ") || t("common.none")}</div>
-        {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")}) · {v.purpose}</div>)}
-        {Object.entries(m.capabilities?.models ?? {}).map(([k, v]) => <div key={k}>{v.name} ({k}) · {v.purpose}</div>)}
-        {m.capabilities?.scheduler && <div>{m.capabilities.scheduler.purpose}</div>}
-        {m === manifest && candidate?.contracts && (!!m.operations.length || m.services || m.features) &&
+        {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")})</div>)}
+        {!!Object.keys(m.services?.consumes ?? {}).length && <Alert type="warning" showIcon title={t("extensions.automaticBackgroundAccess")} />}
+        {Object.entries(m.services?.consumes ?? {}).map(([alias, s]) =>
+          <div key={alias}>{alias} · {s.contract} ({s.methods.join(", ")})</div>)}
+        {Object.values(m.services?.provides ?? {}).map(s => <div key={s.contract}>{s.contract}
+          {!!s.background?.length && <Tag>{t("extensions.backgroundMethods")} · {s.background.join(", ")}</Tag>}</div>)}
+        {Object.entries(graph).map(([key, deps]) => deps.length > 0 &&
+          <div className="console-ext-break" key={key}>
+            {key} · {deps.map(d => <Tag key={d}>{d}</Tag>)}
+            {transfers.has(key) && <Tag>{t("extensions.fileTransfers")}</Tag>}
+            {readAll.has(key) && <Tag>{t("extensions.fileReadAll")}</Tag>}
+          </div>)}
+        {m === manifest && candidate?.contracts && (!!m.operations.length || m.services) &&
           <details className="console-ext-break"><summary>{t("extensions.interfaces")}</summary>
-            <pre className="console-ext-schema">{JSON.stringify({ ...candidate.contracts, dependencies: m.services, features: m.features }, null, 2)}</pre>
+            <pre className="console-ext-schema">{JSON.stringify({ ...candidate.contracts, declarations: m.services, entries: graph }, null, 2)}</pre>
           </details>}
         {m.schedules?.map(task => <div key={task.key} className="console-ext-break">
           {t("extensions.backgroundTasks")}{t("common.labeledValue", { label: task.title, value: task.key })}· {task.cron} {t("extensions.beijingTime")} {task.timeoutSeconds ?? 600} {t("extensions.sec")}
+          {current && m === previous && <ScheduleStatus item={current} name={task.key}/>}
           {current?.uninstalled || task.enabled === false ? t("extensions.pausedByDefault") : t("extensions.enabledByDefault")}
         </div>)}
         {m.schedules && <div>{t("extensions.tasksCanRunWithoutSignedIn")}</div>}
@@ -220,7 +231,6 @@ export function Review({ current, candidate }: Change) {
           const access = entry.access ?? "platform";
           const permissions = new Set<string>();
           if (access === "platform") permissions.add("extension.read");
-          if ("method" in entry && entry.method === "PUT") permissions.add("extension.configure");
           if ("at" in entry) for (const action of slotDefinitions[entry.at].permissions) permissions.add(action);
           for (const action of entry.requires) permissions.add(action);
           return <div key={`${"at" in entry ? entry.at : "method" in entry ? entry.method : "page"}:${entry.key}`} className="console-ext-break">
@@ -231,7 +241,7 @@ export function Review({ current, candidate }: Change) {
         <div>
           {t("extensions.configurationFields")}{t("common.colon")}
           {Object.entries(m.config)
-            .map(([k, v]) => extensionText(m.locales, currentLanguage(), "config." + k, v.title) + " (" + v.type + ", " + v.scope + ", " + v.apply + ")")
+            .map(([k, v]) => extensionText(m.locales, currentLanguage(), "config." + k, v.title) + " (" + v.type + ", " + v.scope + ")")
             .join(translate("common.listSeparator")) || t("common.none")}
         </div>
         <div>
@@ -257,7 +267,7 @@ export function Review({ current, candidate }: Change) {
         <Alert type="warning" showIcon title={t("extensions.reinstallingReusesExistingFilesAndSettings")}
           description={t("extensions.differentAuthorsCanUseTheSame")} />
       )}
-      {current && manifest && <FeatureChanges previous={previous} next={manifest}/>}
+      {current && manifest && <EntryChanges previous={previous} next={manifest}/>}
       {previous && (
         <Card size="small" title={t("extensions.activeNow")}>
           {details(previous)}

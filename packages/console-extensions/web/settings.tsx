@@ -1,4 +1,4 @@
-import { App, Alert, Button, Form, Input, InputNumber, Select, Space, Spin, Switch, Tag } from "antd";
+import { App, Alert, Button, Form, Input, InputNumber, Select, Space, Spin, Switch } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
@@ -65,11 +65,11 @@ function Editor({ api, target, scope, close }: { api: BrowserApi; target: Target
       const keys = Object.keys(values);
       if (!keys.length) return;
       await client.update(data!.revision, values);
-      return keys.some(k => data!.fields[k]!.apply === "restart");
+      return true;
     },
-    onSuccess(restart) {
-      if (restart === undefined) return close();
-      void message.success(t(restart ? "extensions.savedRestartTheConsoleToApply" : "extensions.settingsSaved"));
+    onSuccess(saved) {
+      if (!saved) return close();
+      void message.success(t("extensions.settingsSaved"));
       void cache.invalidateQueries({ queryKey: [path] });
       close();
     },
@@ -83,9 +83,7 @@ function Editor({ api, target, scope, close }: { api: BrowserApi; target: Target
       initialValues={Object.fromEntries(Object.entries(data.values).map(([k, v]) => [k, data.fields[k]?.type === "json" ? JSON.stringify(v, null, 2) : v]))}>
       {Object.entries(data.fields).map(([key, field]) => <Form.Item key={key} name={key} required={field.required}
         valuePropName={field.type === "boolean" ? "checked" : "value"}
-        label={<Space wrap>{extensionText(target.locales, currentLanguage(), "config." + key, field.title)}
-          {field.apply === "restart" && <Tag>{t(data.pending.includes(key) ? "extensions.pendingValue" : "extensions.restartField")}</Tag>}
-        </Space>}>
+        label={extensionText(target.locales, currentLanguage(), "config." + key, field.title)}>
         {control(field, data.configured.includes(key))}
       </Form.Item>)}
     </Form>}

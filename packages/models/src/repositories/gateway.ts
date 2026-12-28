@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { extensionBudget, gatewayAccount, gatewayAudit, gatewayCredential, gatewayModel, gatewaySettings } from "../../db/schema";
-import { grantedTo, grantedToExtension, grantScope, readGrants, replaceGrants, revokeExtensionModels, type GrantScope } from "@mothership/authorization/acl";
+import { grantedTo, grantScope, readGrants, replaceGrants, revokeExtensionModels, type GrantScope } from "@mothership/authorization/acl";
 import { activePlatformPermission, assertGrantUsers } from "@mothership/identity";
 import type { GatewayDirectory, GatewayManagement } from "../gateway-types";
 import { GatewayError } from "../gateway-types";
@@ -27,14 +27,6 @@ function createGatewayDataRepository(db: PostgresJsDatabase, extensionAudit?: Ga
       return ids.length && directory ? directory(db, ids) : [];
     },
     extensionEvent: extensionAudit?.bind(null, db),
-    // 目录刷新只读：不初始化账本、不加行锁、不读取模型密钥。
-    async extensionState(installationId: string) {
-      const [budget] = await db.select().from(extensionBudget).where(eq(extensionBudget.installationId, installationId));
-      const models = await db.select({ enabled: gatewayModel.enabled,
-        active: sql<boolean>`${gatewayModel.activeConfig} is not null` }).from(gatewayModel)
-        .where(and(isNull(gatewayModel.deletedAt), grantedToExtension(gatewayModel.id, installationId)));
-      return { budget, models };
-    },
     async budgetFor(installationId: string, periodStart: string) {
       await db.insert(extensionBudget).values({ installationId, periodStart: new Date(periodStart) }).onConflictDoNothing();
       return (await db.select().from(extensionBudget).where(eq(extensionBudget.installationId, installationId)).for("update"))[0]!;

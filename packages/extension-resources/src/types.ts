@@ -31,8 +31,6 @@ export type ResourceRegistration = ResourceDeclaration & ResourceNavigation & {
   generation: string;
   /** 保存草稿时在写入事务中核对当前代次及待生效的文件范围。 */
   canSaveDraft?(connection: Connection): Promise<boolean>;
-  /** 仅执行解析可返回失联的注册项。发布鉴权通过后记录拒绝，不派发处理器。 */
-  recordUnavailable?(actorId: string, requestId: string): Promise<void>;
   /** 只由受管 MCP 入口调用。绑定指纹由宿主生成，绝不传给 Worker。 */
   download?(ticket: string, binding: string, request: Request, authorize: () => Promise<void>): Promise<Response>;
   run(args: {
@@ -48,8 +46,8 @@ export type ResourceRegistration = ResourceDeclaration & ResourceNavigation & {
 type Actor = SystemPublicationContext<unknown>["actor"];
 type Connection = SystemPublicationDependencies["db"];
 
-/** 管理端传入账号以检查页面权限。只有执行已发布资源时才保留因服务失联而隐藏的登记。 */
-export type ResourceRegistry = (connection?: Connection, actor?: Actor, mode?: "invocation") => Promise<readonly ResourceRegistration[]>;
+/** 管理端传入账号以检查页面权限。 */
+export type ResourceRegistry = (connection?: Connection, actor?: Actor) => Promise<readonly ResourceRegistration[]>;
 
 /** Trusted control-plane readers for the runtime and publication hooks. */
 export type ExtensionResourceDependencies = SystemPublicationDependencies & {

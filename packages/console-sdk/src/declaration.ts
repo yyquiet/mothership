@@ -17,7 +17,7 @@ export type Extension = Omit<Source, ContributionKeys | "format" | "entry" | "op
 };
 
 /** 保留操作键和流式标记的字面量，供服务端处理器和页面调用共同推导。 */
-export function defineExtension<const T extends Extension>(extension: T): T {
+export function defineExtension<const T extends Extension>(extension: T & Record<Exclude<keyof T, keyof Extension>, never>): T {
   return extension;
 }
 export type OperationOf<T extends Extension> = "operations" extends keyof T["contributes"]
@@ -57,6 +57,8 @@ function extractServices(services: Extension["services"]) {
 
 /** 构建机提取契约；交付清单仅保留稳定引用，不携带源文件路径或函数。 */
 export function compileDeclaration(source: Extension, server?: string, web?: string) {
+  if (Object.hasOwn(source, "format"))
+    throw new ContractError("format", "归档格式由 SDK 生成，请重新构建", "SDK_ARCHIVE_FORMAT");
   const { entry, contributes, services, ...metadata } = source;
   if (!contributes || typeof contributes !== "object") throw new ContractError("contributes", "缺少扩展声明");
   if ((entry?.server && !server) || (entry?.web && !web))

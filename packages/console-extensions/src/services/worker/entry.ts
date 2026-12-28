@@ -53,17 +53,16 @@ class Execution {
     const request = this.request.bind(this);
     const files: Invocation["storage"] = storage ? {
       read: path => request("read", path), readBytes: path => request("readBytes", path),
-      exists: path => request("exists", path), list: (dir = "") => request("list", dir),
+      stat: path => request("stat", path), list: (dir = "") => request("list", dir),
       write: (path, data) => request("write", path, data), delete: path => request("delete", path),
       ...(message.transfers && {
-        stat: path => request("stat", path),
         createUploadTicket: (path, size) => request("upload", path, size),
         createDownloadTicket: path => request("download", path),
       }),
     } : undefined;
     const chat: Invocation["models"] = models ? {
       chat: input => request("chat", input),
-      stream: models === "stream" ? async function* (input) {
+      stream: async function* (input) {
         const stream = await request<string>("stream", input);
         try {
           while (true) {
@@ -72,7 +71,7 @@ class Execution {
             yield part;
           }
         } finally { if (!signal.aborted) await request("return", stream); }
-      } : undefined,
+      },
     } : undefined;
     const services: Invocation["services"] = Object.create(null);
     for (const [alias, methods] of Object.entries(message.services ?? {})) {
@@ -101,7 +100,7 @@ class Execution {
         send({ type: "result", id, value: undefined });
       } else {
         const result = await api.handlers![call.key]({ ...capabilities, actor: Object.freeze(call.actor), input: call.input,
-          config: { read, update: (revision, patch) => request("update", revision, patch) } });
+          config: { read } });
         if (!call.stream) send({ type: "result", id, value: result });
         else {
           const source = result as AsyncIterable<unknown>;

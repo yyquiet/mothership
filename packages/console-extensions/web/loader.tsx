@@ -17,7 +17,6 @@ export function useCatalog(api: BrowserApi, organizationId?: string) {
   const query = useQuery({
     queryKey: ["extension-catalog", organizationId],
     gcTime: 0,
-    refetchInterval: 60_000,
     refetchOnWindowFocus: "always",
     queryFn: ({ signal }) => api<CatalogItem[]>(scoped("/api/console-extensions/catalog", organizationId), "GET", undefined, signal),
   });
@@ -45,9 +44,6 @@ class Boundary extends React.Component<React.PropsWithChildren, { failed: boolea
   }
 }
 
-const FeatureContext = React.createContext<CatalogItem["features"]>(undefined);
-const unknownFeature = { status: "blocked", reason: "dependency" } as const;
-
 function Entry({ api, item, name, source, context }: {
   api: BrowserApi; item: CatalogItem; name: string; source: "pages" | "slots"; context?: SlotProps[keyof SlotProps];
 }) {
@@ -55,11 +51,6 @@ function Entry({ api, item, name, source, context }: {
   // 只在安装或授权信息变化时重新注册；宿主重绘产生的新参数对象不能重置组件状态。
   const [View, setView] = React.useState<React.ElementType | MessageError>();
   const client = useQueryClient();
-  // canCall 是同步接口，子组件本次渲染就要读到与 useFeature 相同的快照，不能等提交后再切换。
-  const current = React.useRef(item);
-  current.current = item;
-  const key = item[source].find(entry => entry.key === name)?.feature;
-  const status = key && item.features?.[key]?.status;
   React.useEffect(() => {
     const controller = new AbortController();
     const base = "/api/v1/extensions/" + item.id;
@@ -81,7 +72,6 @@ function Entry({ api, item, name, source, context }: {
       }
       const views = mod.register({
         React,
-        useFeature(key) { return React.useContext(FeatureContext)?.[key] ?? unknownFeature; },
         useText() {
           useT();
           return (key, fallback) => extensionText(item.locales, currentLanguage(), key, fallback);
@@ -93,8 +83,7 @@ function Entry({ api, item, name, source, context }: {
         },
         ui: { Button, Input, Alert, Space, Card, Typography, Form },
         api: {
-          canCall: (key) => !controller.signal.aborted && current.current.operations.some(o =>
-            o.key === key && (!o.feature || (current.current.features?.[o.feature] ?? unknownFeature).status !== "blocked")),
+          canCall: key => !controller.signal.aborted && item.operations.some(op => op.key === key),
           async call(key, input, signal) {
             const targetOp = target(key, false, signal);
             return api(targetOp.path, targetOp.method, targetOp.method === "GET" ? undefined : input ?? {},
@@ -119,14 +108,9 @@ function Entry({ api, item, name, source, context }: {
     });
     return () => controller.abort();
   }, [api, client, item.id, item.digest, item.generation, item.organizationId, item.configScopes, item.operations, item.locales, name, source]);
-  if (status === "blocked") return <Alert type="warning" showIcon title={t("extensions.featureUnavailable")} />;
   if (View === undefined) return <Spin />;
   if (View instanceof MessageError) return <Alert type="error" title={t(View.key)} />;
-  return <FeatureContext.Provider value={item.features}>
-    {status === "degraded" && <Alert type="info" showIcon title={t("extensions.featureLimited")} />}
-    {status === "unconfirmed" && <Alert type="info" showIcon title={t("extensions.featurePendingCheck")} />}
-    <Boundary><View {...context} /></Boundary>
-  </FeatureContext.Provider>;
+  return <Boundary><View {...context} /></Boundary>;
 }
 
 /** Render a catalog entry or a recoverable error for a removed deep link. */
@@ -149,7 +133,7 @@ export function ExtensionView({
   if (loading) return <Spin />;
   if (!match) return <Alert type="warning" title={t("extensions.extensionPageDisabledOrInaccessible")}/>;
   return <React.Fragment key={path + match.item.generation + (match.item.organizationId ?? "")}>
-    <Settings api={api} target={match.item} scopes={match.item.configScopes} />
+    {!match.page.customSettings && <Settings api={api} target={match.item} scopes={match.item.configScopes} />}
     <Entry api={api} item={match.item} source="pages" name={match.page.key} />
   </React.Fragment>;
 }

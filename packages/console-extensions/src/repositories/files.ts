@@ -3,7 +3,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { extensionFile, installation } from "../../db/schema";
 import { ExtensionError } from "../types";
 
-/** 旧路径没有记录，删除后保留空指针。发布与停用共用安装行锁，不在事务里访问对象存储。 */
+/** 删除后保留空指针。发布与停用共用安装行锁，不在事务里访问对象存储。 */
 export function fileIndex(db: PostgresJsDatabase) {
   const target = (id: string, path: string) => and(eq(extensionFile.installationId, id), eq(extensionFile.path, path));
   // xmin 只在短期内存票据中比较，不作为持久版本号。删除保留空指针，再创建再删除也会产生新行版本。

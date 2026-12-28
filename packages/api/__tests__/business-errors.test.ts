@@ -10,6 +10,9 @@ test("服务诊断只保留受影响的扩展键或完整依赖链", () => {
   expect(projectErrorParams("EXTENSION_SERVICE_REQUIRED", { services: "notify → report" })).toBeUndefined();
   expect(projectErrorParams("EXTENSION_SERVICE_CYCLE", { services: "report → https://private" })).toBeUndefined();
   const project = (input: object) => projectErrorParams("EXTENSION_SERVICE_REQUIRED", input);
+  const signature = { contract: "docs.read", services: "docs", reason: "INPUT", method: "read" };
+  expect(project({ ...signature, token: "private" })).toEqual(signature);
+  expect(project({ ...signature, method: "bad/path" })).toBeUndefined();
   const diagnosis = { reason: "AMBIGUOUS", contract: "notifications.send", declared: "^1", services: "alpha, beta" };
   expect(project({ ...diagnosis, token: "hidden", method: "unrelated", lng: "en" })).toEqual(diagnosis);
   const version = { ...diagnosis, reason: "VERSION", current: "2.0.0", services: "alpha", declared: ">=1.0.0\t  <2.0.0" };

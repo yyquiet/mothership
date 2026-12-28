@@ -1,21 +1,18 @@
 import { SdkError } from "./errors";
 import { Cron } from "croner";
-import { featureDependencies } from "./features";
 import { z } from "zod";
-import { satisfies } from "semver";
-import { key, label, version, definitions, checkDefinitions } from "./definitions";
+import { key, label, version, aliases, definitions, checkDefinitions } from "./definitions";
 import { ContractError, safeField as field } from "./schema";
 
-/** 宿主支持的静态协议版本，不依赖构建工具的发布版本。 */
-export const contractVersion = "2.2.0";
 const slotPoints = ["knowledge.detail.tabs", "header.actions", "account.menu"] as const;
-const feature = key.optional();
+const models = z.literal(true).optional();
+const storage = z.strictObject({ space: key, optional: z.literal(true).optional() }).optional();
 const permissions = z
   .array(z.string().regex(/^[a-zA-Z]+\.[a-zA-Z]+$/))
   .max(32)
   .default([]);
 const access = z.enum(["platform", "authenticated", "organization", "organizationAdmin"]).optional();
-const view = z.strictObject({ key, title: label, requires: permissions, feature });
+const view = z.strictObject({ key, title: label, requires: permissions });
 const icon = z.enum([
   "TeamOutlined",
   "ApartmentOutlined",
@@ -41,11 +38,10 @@ export const manifestSchema = z.strictObject({
   format: z.literal(2),
   key,
   version,
-  host: z.string().trim().min(1).max(128),
   author: label.optional(),
   entry: z.strictObject({ server: z.literal("server.mjs").optional(), web: z.literal("web.mjs").optional() }),
   schedules: z.array(z.strictObject({
-    key, title: label, feature, storage: key.optional(), enabled: z.boolean().optional(), timeoutSeconds: z.int().min(1).max(3600).optional(),
+    key, title: label, models, services: aliases, storage, enabled: z.boolean().optional(), timeoutSeconds: z.int().min(1).max(3600).optional(),
     cron: z.string().trim().max(128).refine(pattern => {
       if (!/^[\d*/, -]+$/.test(pattern)) return false;
       try { return !!new Cron(pattern, { mode: "5-part", timezone: "Asia/Shanghai", domAndDow: false }).nextRun(); }
@@ -54,8 +50,8 @@ export const manifestSchema = z.strictObject({
   })).min(1).max(10).optional(),
   operations: z
     .array(
-      z.strictObject({ key, title: label.optional(), feature, storage: key.optional(), transfers: z.literal(true).optional(),
-        method: z.enum(["GET", "POST", "PUT"]), requires: permissions, contract: label, access, stream: z.literal(true).optional() }),
+      z.strictObject({ key, title: label.optional(), models, services: aliases, storage, transfers: z.literal(true).optional(),
+        method: z.enum(["GET", "POST"]), requires: permissions, contract: label, access, stream: z.literal(true).optional() }),
     )
     .max(64)
     .default([]),
@@ -63,7 +59,7 @@ export const manifestSchema = z.strictObject({
     .array(z.strictObject({ key, title: label, ...ordering }))
     .max(32)
     .optional(),
-  pages: z.array(view.extend({ ...navigation, area: z.enum(["work", "manage"]).optional(), access })).max(32).default([]),
+  pages: z.array(view.extend({ ...navigation, customSettings: z.literal(true).optional(), area: z.enum(["work", "manage"]).optional(), access })).max(32).default([]),
   slots: z.array(view.extend({ at: z.enum(slotPoints), ...ordering, access })).max(16).default([]),
   directory: z.boolean().optional(),
   knowledgePolicy: z.boolean().optional(),
@@ -87,7 +83,6 @@ export const manifestSchema = z.strictObject({
         title: label,
         ...navigation,
         pageKey: key.optional(),
-        feature,
         storage: z.strictObject({ space: key, readAll: z.literal(true) }).optional(),
         protocol: z.int().positive(),
         fields: z.record(field, label),
@@ -149,20 +144,19 @@ export function isSupportedManifest(manifest: Manifest): boolean {
 
 /** 打包与加载应用完全相同的声明、能力与入口约束。 */
 export function validateManifest(input: unknown, server?: string, web?: string): Manifest {
+  if (!input || typeof input !== "object" || !("format" in input) || input.format !== 2)
+    throw new ContractError("manifest.json.format", "扩展包格式不受支持，请重新构建", "SDK_ARCHIVE_FORMAT");
+  if (Object.hasOwn(input, "host"))
+    throw new ContractError("manifest.json.host", "移除 host 并重新构建", "SDK_ARCHIVE_FORMAT");
   const parsed = manifestSchema.safeParse(input);
   if (!parsed.success) {
+    if (parsed.error.issues.some(i => i.code === "unrecognized_keys" && i.path[0] === "resources" &&
+      i.path[2] === "storage" && i.keys.includes("pathField")))
+      throw new ContractError("manifest.json.resources", "不支持单文件声明，请重新构建", "SDK_ARCHIVE_FORMAT");
     const issue = parsed.error.issues[0]!;
     throw new ContractError("manifest.json." + (issue.path.join(".") || "root"), "声明无效");
   }
   const m = parsed.data;
-  // 精确锁定旧契约的包仍可加载，但不能借旧版本声明启用后来新增的文件能力。
-  if (!satisfies(contractVersion, m.host)) {
-    const space = m.resources.some(r => r.storage);
-    const transfers = m.operations.some(op => op.transfers);
-    if (space || !(satisfies("2.1.0", m.host) || (!transfers && satisfies("2.0.0", m.host))))
-      throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE", { declared: m.host, current: contractVersion });
-  }
-  if (!!m.capabilities?.scheduler !== !!m.schedules) throw new ContractError("schedules", "调度能力与任务必须同时提供", "SDK_SCHEDULE_REQUIRED");
   checkDefinitions(m);
   try { validateGroupSet([m]); }
   catch (error) {
@@ -174,54 +168,42 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     for (const item of m[kind] ?? []) {
       if (keys.has(item.key)) throw new ContractError(`${kind}.${item.key}`, "声明键重复", "SDK_DUPLICATE_KEY");
       keys.add(item.key);
-      if (item.feature && !Object.hasOwn(m.features ?? {}, item.feature)) throw new ContractError(`${kind}.${item.key}.feature`, "功能未声明");
     }
   }
-  for (const [alias, service] of Object.entries(m.services?.provides ?? {})) {
-    if (service.feature && !Object.hasOwn(m.features ?? {}, service.feature))
-      throw new ContractError(`services.provides.${alias}.feature`, "功能未声明");
-  }
-  if (m.capabilities?.models && !m.schedules && !m.operations.some(op => op.method === "POST"))
-    throw new ContractError("capabilities.models", "模型需要 POST 操作或定时任务", "SDK_MODELS_REQUIRED");
   if (m.capabilities?.storage && !m.schedules && !m.operations.length && !m.resources.some(r => r.storage))
     throw new ContractError("capabilities.storage", "文件需要服务端操作、定时任务或只读资源", "SDK_STORAGE_REQUIRED");
   for (const item of [...m.operations, ...(m.schedules ?? [])]) {
-    if (item.storage && !Object.hasOwn(m.capabilities?.storage ?? {}, item.storage)) throw new ContractError(item.key + ".storage", "未声明文件空间");
+    const space = item.storage?.space;
+    if (space && !Object.hasOwn(m.capabilities?.storage ?? {}, space)) throw new ContractError(item.key + ".storage", "未声明文件空间");
   }
   for (const op of m.operations) {
     const path = `operations.${op.key}`;
     if (op.transfers && !op.storage) throw new ContractError(path + ".storage", "文件传输须指定文件空间");
     if (op.stream && op.method !== "POST") throw new ContractError(path + ".stream", "流式操作仅支持 POST", "SDK_STREAM_METHOD");
-    if (op.method === "PUT" && (op.access ?? "platform") !== "platform") throw new ContractError(path + ".access", "PUT 配置操作仅支持平台权限", "SDK_PUT_ACCESS");
     if (op.contract !== "operations." + op.key) throw new ContractError(path + ".contract", "操作契约引用不匹配");
   }
-  // 没有功能的普通操作不获得任何受控代理。模型和消费服务必须能从具体执行入口到达。
-  const graph = featureDependencies(m.features);
   const used = new Set<string>();
-  function associate(entry: { feature?: string }, models: boolean, services: boolean) {
-    const keys = new Set(entry.feature ? graph[entry.feature].map(dep => dep.key) : []);
-    for (const dep of keys) if ((models && dep.startsWith("models.")) || (services && dep.startsWith("services."))) used.add(dep);
-    return keys;
+  function collect(path: string, services?: string[]) {
+    for (const alias of services ?? []) {
+      if (!Object.hasOwn(m.services?.consumes ?? {}, alias)) throw new ContractError(path + ".services", "未声明消费服务");
+      used.add(alias);
+    }
   }
-  for (const item of [...m.operations, ...(m.schedules ?? [])]) {
-    const job = "cron" in item;
-    const keys = associate(item, job || item.method === "POST", job || !item.stream);
-    if (job && !keys.has("scheduler")) throw new ContractError(`schedules.${item.key}.feature`, "任务功能必须声明调度依赖");
-    if (item.storage && !keys.has("storage." + item.storage)) throw new ContractError(item.key + ".feature", "功能未声明文件空间");
+  for (const op of m.operations) {
+    if (op.models && op.method !== "POST") throw new ContractError("operations." + op.key + ".models", "模型需要 POST 操作或定时任务", "SDK_MODELS_REQUIRED");
+    if (op.stream && op.services) throw new ContractError("operations." + op.key + ".services", "流式操作不提供服务代理");
+    collect("operations." + op.key, op.services);
   }
-  for (const service of Object.values(m.services?.provides ?? {})) associate(service, false, true);
-  // 资源必须单独声明读权限，不能从其他入口继承。
+  for (const task of m.schedules ?? []) collect("schedules." + task.key, task.services);
+  for (const [alias, offer] of Object.entries(m.services?.provides ?? {})) collect("services." + alias, offer.services);
   for (const resource of m.resources) {
     if (!resource.storage) continue;
     const { space } = resource.storage;
     const path = `resources.${resource.key}.storage`;
     if (!m.capabilities?.storage?.[space]?.permissions.includes("read")) throw new ContractError(path, "资源需要可读文件空间");
-    if (!associate(resource, false, false).has("storage." + space)) throw new ContractError(path, "功能未声明文件空间");
   }
-  for (const key of Object.keys(m.capabilities?.models ?? {})) if (!used.has("models." + key))
-    throw new ContractError("capabilities.models." + key, "请将模型用途关联到操作或任务功能");
-  for (const alias of Object.keys(m.services?.consumes ?? {})) if (!used.has("services." + alias))
-    throw new ContractError("services.consumes." + alias, "请将消费服务关联到功能");
+  for (const alias of Object.keys(m.services?.consumes ?? {})) if (!used.has(alias))
+    throw new ContractError("services.consumes." + alias, "请将消费服务关联到调用入口");
   if (m.knowledgePolicy && !m.directory) throw new ContractError("knowledgePolicy", "策略缺少目录来源", "SDK_DIRECTORY_REQUIRED");
   const needsServer = !!(m.operations.length || m.resources.length || m.schedules || Object.keys(m.services?.provides ?? {}).length);
   if ((!server && Object.keys(m.services?.consumes ?? {}).length) || needsServer !== !!server || !!m.entry.server !== !!server || !!(m.pages.length || m.slots.length) !== !!web ||

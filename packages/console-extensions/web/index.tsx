@@ -18,8 +18,6 @@ import { BuiltinRow, builtinName } from "./builtins";
 import { ActivationDiagnostic, ExtensionDetails, Impact, Review, type Change } from "./details";
 import { intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
 import { useRestart } from "./restart";
-import { ServiceSettings } from "./service-settings";
-import { FeatureCounts, type Repairs } from "./features";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
 
@@ -100,8 +98,7 @@ function rememberArchived(value: boolean) {
 }
 
 /** Review an immutable upload or a specific historical digest against the state the admin saw. */
-export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repair }: {
-  repair?: Repairs;
+export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   api: BrowserApi; userId: string; models?: (id: string) => React.ReactNode; openSchedules?: (installation: string) => void;
 }) {
   const t = useT();
@@ -238,7 +235,6 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
         extra={
           <Space wrap>
             {restart.button}
-            <ServiceSettings api={api} disabled={disabled} refresh={() => void summary.refetch()} />
             <Button
               type={pending.length ? "default" : "primary"}
               icon={<PlusOutlined />}
@@ -290,7 +286,6 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
           }
         />
       )}
-      {data?.serviceChanges && <Alert type="warning" showIcon title={t("extensions.bindingsPending")} />}
       {pending.length > 0 && (
         <Alert
           type="warning"
@@ -346,8 +341,8 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                   const m = manifestOf(i);
                   const waiting = needsRestart(i) && !i.failure;
                   const stopped = i.generation === null && !!i.running;
-                  const active = i.history.find((h) => h.digest === i.running);
-                  const reusable = i.history.filter((h) => h.available);
+                  const active = i.history.find(h => h.digest === i.running && h.available);
+                  const reusable = i.history.flatMap(h => h.available ? [h] : []);
                   const failed = !!i.failure || !!i.runtimeCleanup?.failure;
                   const tripped = i.worker === "tripped";
                   return (
@@ -356,14 +351,13 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                         {m?.directory ? <ApartmentOutlined /> : m?.slots.length ? <LineChartOutlined /> : <ApiOutlined />}
                       </div>
                       <div className="console-ext-copy">
-                        <strong>{i.key}</strong>　{active ? "v" + active.manifest.version : ""}
+                        <strong>{i.key}</strong>　{i.running ? version(i, i.running) : ""}
                         <small>
                           {m?.author ?? t("extensions.authorUnavailable")}
                           {i.desired !== i.running && t("extensions.target") + version(i, i.desired)}
                         </small>
                         <Contributions item={i} />
-                        <FeatureCounts item={i} open={() => view(i.id, "features")} />
-                        {i.failure && <div><Typography.Text type={i.pendingProvider ? "warning" : "danger"}>
+                        {i.failure && <div><Typography.Text type="danger">
                           <ActivationDiagnostic item={i} />
                         </Typography.Text></div>}
                       </div>
@@ -397,7 +391,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                           <Button
                             type="link"
                             disabled={disabled}
-                            onClick={() => choose({ current: i, candidate: stopped ? undefined : active, undo: true })}
+                            onClick={() => choose({ current: i, candidate: stopped || !active?.available ? undefined : active, undo: true })}
                           >
                             {t("extensions.undo")}
                           </Button>
@@ -432,11 +426,11 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
               <Empty description={q ? t("extensions.noMatchingExtensions") : archived ? t("extensions.noUninstallHistory") : t("extensions.noExtensionsInstalled")} />
             )}
           </div>
-          <Typography.Text type="secondary">{t("extensions.hostContract")} {data.contractVersion}　{t("extensions.enterpriseExtensionZipFilesUpTo")}</Typography.Text>
+          <Typography.Text type="secondary">{t("extensions.enterpriseExtensionZipFilesUpTo")}</Typography.Text>
         </>
       )}
       {selected && detail && <ExtensionDetails key={selected.id} api={api} item={selected} initialTab={detail.tab}
-        refresh={() => void summary.refetch()} repair={repair} openSchedules={openSchedules} models={models?.(selected.id)}
+        refresh={() => void summary.refetch()} openSchedules={openSchedules} models={models?.(selected.id)}
         onClose={() => view()} choose={choose} disabled={disabled} />}
       {uninstall && (
         <Uninstall

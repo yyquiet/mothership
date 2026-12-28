@@ -5,7 +5,7 @@ import { ExtensionError } from "../../types";
 export type Access = Pick<Invocation, "storage" | "models"> & {
   resourceStorage?: ResourceStorage;
   secrets?: Invocation["secrets"];
-  config?: Pick<Invocation["config"], "read"> & Partial<Pick<Invocation["config"], "update">>;
+  config?: Invocation["config"];
   rpc?: { methods: Record<string, string[]>; call(alias: string, method: string, input: unknown, timeout?: number): Promise<Record<string, unknown>> };
   authorize(): Promise<void>;
   denied?(code: string): Promise<void>;
@@ -87,9 +87,6 @@ export class Capabilities {
       return this.access.rpc.call(first, second, args[2], args[3]);
     if (args.length === 0 && method === "config" && config) return config.read();
     if (args.length === 2) {
-      if (method === "update" && config?.update && typeof first === "number" && Number.isSafeInteger(first) && first >= 0 &&
-        second && typeof second === "object" && Object.getPrototypeOf(second) === Object.prototype)
-        return config.update(first, second as Record<string, unknown>);
       if (method === "upload" && storage?.createUploadTicket && typeof first === "string" && typeof second === "number")
         return storage.createUploadTicket(first, second);
       if (method === "write" && storage && typeof first === "string" && (typeof second === "string" || second instanceof Uint8Array))
@@ -98,7 +95,7 @@ export class Capabilities {
     if (args.length !== 1) throw denied();
     // 模型参数在 modelAccess 中按严格契约重新解析；网关仅接收解析结果。
     if (models && method === "chat") return models.chat(first as ChatInput);
-    if (models?.stream && method === "stream") {
+    if (models && method === "stream") {
       if (this.streams.size >= 4) throw new ExtensionError(429, "并行模型流过多", "EXTENSION_MODEL_STREAM_LIMIT");
       const id = crypto.randomUUID();
       this.streams.set(id, { iterator: models.stream(first as ChatInput)[Symbol.asyncIterator](), reading: false, first: true });
@@ -107,14 +104,13 @@ export class Capabilities {
     }
     if (typeof first !== "string") throw denied();
     if (method === "secret" && secrets) return secrets.get(first);
-    if (method === "exists" && storage) return storage.exists(first);
     if (method === "delete" && storage) return storage.delete(first);
     // 只合并安全的读操作；即使 Worker 伪造 IPC 消息，也不能用资源代理申请上传、写入或删除。
     const readable = this.access.resourceStorage ?? storage;
     if (!readable) throw denied();
-    if (method === "stat" && readable.stat) return readable.stat(first);
     if (method === "download" && readable.createDownloadTicket) return readable.createDownloadTicket(first);
     switch (method) {
+      case "stat": return readable.stat(first);
       case "read": return readable.read(first);
       case "readBytes": return readable.readBytes(first);
       case "list": return readable.list(first);

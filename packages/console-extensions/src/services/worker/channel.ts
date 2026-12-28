@@ -103,7 +103,7 @@ export class Channel {
         this.callbacks.pending++;
         // 等待宿主写入流程结束；对象存储回执不明时由独立对象键隔离。模型结算由宿主独立持有。
         const work = capabilities.handle(method, args);
-        const mutating = method === "write" || method === "delete" || method === "update";
+        const mutating = method === "write" || method === "delete";
         if (mutating) this.callbacks.writes.add(work);
         try {
           const value = await work;
@@ -156,7 +156,7 @@ export class Channel {
         const { models, rpc, storage, resourceStorage } = capabilities?.access ?? {};
         this.send({ type: "run", id, call, services: rpc?.methods, storage: !!storage,
           transfers: !!storage?.createDownloadTicket, resourceStorage: !!resourceStorage,
-          models: !models ? false : models.stream ? "stream" : "chat" });
+          models: !!models });
       }
       return step.promise;
     };

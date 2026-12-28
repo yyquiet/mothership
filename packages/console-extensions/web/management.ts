@@ -1,3 +1,4 @@
+import { entryScopes } from "@mothership/console-sdk/web";
 import { translate } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import type { Manifest } from "@mothership/console-sdk";
@@ -19,16 +20,16 @@ export const path = "/api/console-extensions";
 export function version(item: Installation, digest: string | null) {
   if (!digest) return translate("common.disable");
   const value = item.history.find((h) => h.digest === digest);
-  return value ? "v" + value.manifest.version : translate("extensions.unknownVersion");
+  return value ? "v" + (value.manifest ? value.manifest.version : value.version) : translate("extensions.unknownVersion");
 }
 
 /** Prefer the active manifest when presenting the impact of a pending change. */
 export function manifestOf(row: Installation) {
   return (
-    row.history.find((h) => h.digest === row.running)?.manifest ??
-    row.history.find((h) => h.digest === row.desired)?.manifest ??
-    row.history.at(-1)?.manifest
-  );
+    row.history.find((h) => h.digest === row.running) ??
+    row.history.find((h) => h.digest === row.desired) ??
+    row.history.at(-1)
+  )?.manifest;
 }
 
 // 保留的静态页面摘要并不表示后台仍然运行；重选同版本也必须重新启动。
@@ -47,7 +48,7 @@ export function intent(row: Installation) {
   return !row.desired ? translate("extensions.pendingDisable") : row.running ? translate("extensions.pendingVersionChange") : translate("extensions.pendingEnable");
 }
 
-type FilePermission = NonNullable<NonNullable<Manifest["capabilities"]>["storage"]>[string]["permissions"][number];
+type FilePermission = NonNullable<NonNullable<Manifest["capabilities"]>["storage"]>[string]["permissions"][number] | "transfers" | "readAll";
 
 /** 与宿主一致：按入口绑定空间，GET 只能读。相同空间的不同入口可能获得不同的新增权限。 */
 export function addedStoragePermissions(previous: Manifest | undefined, next: Manifest) {
@@ -55,10 +56,15 @@ export function addedStoragePermissions(previous: Manifest | undefined, next: Ma
     const result = new Map<string, { space: string; permissions: FilePermission[] }>();
     if (!m) return result;
     for (const area of ["operations", "schedules"] as const) for (const entry of m[area] ?? []) {
-      if (!entry.storage) continue;
-      const permissions = m.capabilities?.storage?.[entry.storage]?.permissions ?? [];
-      result.set(area + "." + entry.key, { space: entry.storage,
-        permissions: "method" in entry && entry.method === "GET" ? permissions.filter(p => p === "read") : permissions });
+      const space = entry.storage?.space;
+      if (!space) continue;
+      const permissions = m.capabilities?.storage?.[space]?.permissions ?? [];
+      const allowed: FilePermission[] = "method" in entry && entry.method === "GET" ? permissions.filter(p => p === "read") : [...permissions];
+      if ("transfers" in entry && entry.transfers) allowed.push("transfers");
+      result.set(area + "." + entry.key, { space, permissions: allowed });
+    }
+    for (const resource of m.resources) {
+      if (resource.storage) result.set("resources." + resource.key, { space: resource.storage.space, permissions: ["read", "readAll"] });
     }
     return result;
   }
@@ -83,19 +89,22 @@ export function addedStoragePermissions(previous: Manifest | undefined, next: Ma
   return result;
 }
 
-/** 同名操作改变调用方式后，即便功能声明不变，也可能首次得到模型、配置写入或跨包代理。 */
+/** 逐入口比较实际代理范围。服务别名不变时仍检查契约和新增方法。 */
 export function expandedOperations(previous: Manifest | undefined, next: Manifest) {
-  if (!previous) return [];
-  const before = new Map(previous.operations.map(op => [op.key, op]));
-  return next.operations.flatMap(op => {
-    const old = before.get(op.key);
-    if (!old) return [];
-    const feature = op.feature ? next.features?.[op.feature] : undefined;
-    const added = [...(feature?.requires ?? []), ...(feature?.optional ?? [])].filter(key =>
-      (key.startsWith("models.") && old.method !== "POST" && op.method === "POST") ||
-      (key.startsWith("services.") && old.stream && !op.stream));
-    if (old.method !== "PUT" && op.method === "PUT") added.push("config.update");
-    return added.length ? [{ entry: "operations." + op.key, added }] : [];
+  const before = previous ? entryScopes(previous) : {};
+  const scopes = entryScopes(next);
+  return Object.entries(scopes).flatMap(([entry, scope]) => {
+    const old = before[entry] ?? [];
+    const added = scope.filter(key => {
+      if (key.startsWith("storage.")) return false; // 由 addedStoragePermissions 按动作比较。
+      if (!old.includes(key)) return true;
+      if (!key.startsWith("services.")) return false;
+      const alias = key.slice(9);
+      const prior = previous?.services?.consumes?.[alias];
+      const current = next.services!.consumes![alias];
+      return prior?.contract !== current.contract || current.methods.some(method => !prior.methods.includes(method));
+    });
+    return added.length ? [{ entry, added }] : [];
   });
 }
 
@@ -142,7 +151,6 @@ export function navigationChanges(from?: Manifest, to?: Manifest) {
 export function restartTicket(data: Summary) {
   return {
     bootId: data.restart.bootId,
-    serviceRevision: data.serviceRevision,
     requestId: newRequestId(),
     at: Date.now(),
     targets: data.items.filter((i) => !i.uninstalled).map(({ key, desired }) => ({ key, desired })),
@@ -152,8 +160,7 @@ export function restartTicket(data: Summary) {
 /** An unchanged boot identifier is not proof of success, even if health checks pass. */
 export function compareRestart(ticket: ReturnType<typeof restartTicket>, data: Summary) {
   if (ticket.bootId === data.restart.bootId) return undefined;
-  if (data.serviceChanges || ticket.serviceRevision !== data.serviceRevision) return "bindings" as const;
-  const failures = [...(data.serviceFailures ?? [])];
+  const failures: string[] = [];
   for (const target of ticket.targets) {
     const item = data.items.find(row => row.key === target.key);
     if (!item || item.uninstalled || item.failure || item.worker === "tripped" || item.runtimeCleanup?.failure ||

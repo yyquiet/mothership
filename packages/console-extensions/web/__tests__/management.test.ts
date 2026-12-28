@@ -28,7 +28,6 @@ const data: Summary = {
   items: [row],
   storage: true,
   safe: false,
-  contractVersion: "2.0.0",
   builtins: [],
   hasDirectory: false,
   restart: { pending: false, mode: "automatic", snapshot: "1", bootId: "old" },
@@ -55,21 +54,11 @@ test("check startup identity and actual activation, including failed loads, roll
   expect(intent({ ...row, runtimeCleanup: { retries: 0 } })).toBe("正在清理运行资源");
   expect(intent({ ...row, uninstalled: true })).toBe("已卸载");
 });
-test("仅服务绑定变化也要核对重启修订、实际路由和失败项", () => {
-  const requested = { ...data, items: [], serviceChanges: true, serviceRevision: 4 };
-  const ticket = restartTicket(requested);
-  const next = { ...requested, restart: { ...data.restart, bootId: "new" }, serviceChanges: false };
-  expect(compareRestart(ticket, requested)).toBeUndefined();
-  expect(compareRestart(ticket, next)).toEqual([]);
-  expect(compareRestart(ticket, { ...next, serviceRevision: 5 })).toBe("bindings");
-  expect(compareRestart(ticket, { ...next, serviceChanges: true })).toBe("bindings");
-  expect(compareRestart(ticket, { ...next, serviceFailures: ["reports/search"] })).toEqual(["reports/search"]);
-});
 test("show explicit group moves, removed entries, fallback and top-level placement", () => {
   const manifest = (group?: string | null) =>
     unpack(
       pack(
-        { name: "测试", key: "test", version: "1.0.0", host: "^2", contributes: { pages: [{ key: "p", title: "成本", group }] } },
+        { name: "测试", key: "test", version: "1.0.0", contributes: { pages: [{ key: "p", title: "成本", group }] } },
         undefined,
         "export function register(){}",
       ),
@@ -81,11 +70,11 @@ test("show explicit group moves, removed entries, fallback and top-level placeme
 
 test("同一文件空间升级提示新增写入和删除权限，不误报顺序变化、收窄或只读入口", () => {
   const manifest = (permissions: ("read" | "write" | "delete")[]) => unpack(pack({
-    key: "docs", name: "文档", host: "^2", version: "1.0.0", features: { wiki: { name: "文档", requires: ["storage.docs", "scheduler"] } },
-    capabilities: { storage: { docs: { purpose: "文档", permissions } }, scheduler: { purpose: "更新文档" } },
+    key: "docs", name: "文档", version: "1.0.0",
+    capabilities: { storage: { docs: { permissions } } },
     contributes: {
-      operations: [{ key: "list", method: "GET", storage: "docs", feature: "wiki", output: z.strictObject({}) }],
-      schedules: [{ key: "index", title: "更新", cron: "0 2 * * *", storage: "docs", feature: "wiki" }],
+      operations: [{ key: "list", method: "GET", storage: { space: "docs" }, output: z.strictObject({}) }],
+      schedules: [{ key: "index", title: "更新", cron: "0 2 * * *", storage: { space: "docs" } }],
     },
   }, "export function activate(){}")).manifest;
   const old = manifest(["read"]), next = manifest(["read", "write", "delete"]);
@@ -94,22 +83,20 @@ test("同一文件空间升级提示新增写入和删除权限，不误报顺�
   expect(addedStoragePermissions(next, old)).toEqual([]);
 });
 
-test("声明不变时按操作比较 GET 转写入、换空间和流式转普通操作，不把同名任务算作扩权", () => {
+test("按操作比较 GET 转写入、换空间和流式转普通操作，不把同名任务算作扩权", () => {
   const output = z.strictObject({});
-  const space = { purpose: "文档", permissions: ["read", "write", "delete"] as ("read" | "write" | "delete")[] };
+  const space = { permissions: ["read", "write", "delete"] as ("read" | "write" | "delete")[] };
   const manifest = (after: boolean) => unpack(pack({
-    key: "reports", name: "报告", host: "^2", version: "1.0.0",
-    features: { daily: { name: "日报", requires: ["storage.docs", "storage.logs", "models.chat", "services.search", "scheduler"] } },
-    capabilities: { storage: { docs: space, logs: space }, scheduler: { purpose: "日报" },
-      models: { chat: { name: "问答", purpose: "回答问题", type: "chat", stream: false } } },
-    services: { consumes: { search: { contract: "docs.search", version: "^1", methods: { find: { output } } } } },
+    key: "reports", name: "报告", version: "1.0.0",
+    capabilities: { storage: { docs: space, logs: space } },
+    services: { consumes: { search: { contract: "docs.search", methods: { find: { output } } } } },
     contributes: {
       operations: [
-        { key: "report", method: after ? "POST" : "GET", feature: "daily", storage: "docs", output },
-        { key: "query", method: "POST", ...(!after && { stream: true as const }), feature: "daily", storage: after ? "logs" : "docs", output },
-        { key: "read", method: "GET", storage: "docs", feature: "daily", output },
+        { key: "report", method: after ? "POST" : "GET", models: after ? true : undefined, services: ["search"], storage: { space: "docs" }, output },
+        { key: "query", method: "POST", ...(!after && { stream: true as const }), models: true as const, services: after ? ["search"] : undefined, storage: { space: after ? "logs" : "docs" }, output },
+        { key: "read", method: "GET", storage: { space: "docs" }, services: ["search"], output },
       ],
-      schedules: [{ key: "report", cron: "0 6 * * *", feature: "daily", storage: "docs", title: "日报" }],
+      schedules: [{ key: "report", cron: "0 6 * * *", models: true as const, services: ["search"], storage: { space: "docs" }, title: "日报" }],
     },
   }, "export function activate(){}")).manifest;
   const old = manifest(false), next = manifest(true);
@@ -118,14 +105,14 @@ test("声明不变时按操作比较 GET 转写入、换空间和流式转普通
     { space: "logs", added: ["read", "write", "delete"], entries: ["operations.query"] },
   ]);
   expect(expandedOperations(old, next)).toEqual([
-    { entry: "operations.report", added: ["models.chat"] }, { entry: "operations.query", added: ["services.search"] },
+    { entry: "operations.report", added: ["models"] }, { entry: "operations.query", added: ["services.search"] },
   ]);
   expect(expandedOperations(next, old)).toEqual([]);
   expect(addedStoragePermissions(next, old).flatMap(row => row.entries)).toEqual(["operations.query"]);
 });
 
 test("安装预览区分工作区和三个挂载点的同名入口", () => {
-  const { manifest } = unpack(pack({ name: "导航", key: "demo", host: "^2", version: "1.0.0", contributes: {
+  const { manifest } = unpack(pack({ name: "导航", key: "demo", version: "1.0.0", contributes: {
     pages: [{ key: "help", title: "帮助", area: "work", access: "authenticated" }],
     slots: [{ key: "help", title: "帮助", at: "header.actions" }, { key: "profile", title: "帮助", at: "account.menu" },
       { key: "guide", title: "帮助", at: "knowledge.detail.tabs", access: "authenticated" }],
@@ -133,4 +120,22 @@ test("安装预览区分工作区和三个挂载点的同名入口", () => {
   expect(navigationChanges(undefined, manifest)).toEqual([
     "新增　工作区 / 帮助", "新增　顶栏 / 帮助", "新增　账号菜单 / 帮助", "新增　知识库详情 / 帮助",
   ]);
+});
+
+test("空间权限不变时仍提示新增传输和资源整空间读取", () => {
+  const manifest = (expanded: boolean) => unpack(pack({
+    key: "files", name: "文件", version: "1.0.0",
+    capabilities: { storage: { docs: { permissions: ["read"] } } },
+    contributes: {
+      operations: [{ key: "list", method: "GET", storage: { space: "docs", optional: true },
+        transfers: expanded ? true : undefined, output: z.strictObject({}) }],
+      resources: [{ key: "list", title: "文件", description: "读取", tool: "list", protocol: 1,
+        fields: {}, inputs: {}, storage: expanded ? { space: "docs", readAll: true } : undefined }],
+    },
+  }, "export function activate(){}")).manifest;
+  expect(addedStoragePermissions(manifest(false), manifest(true))).toEqual([
+    { space: "docs", added: ["transfers"], entries: ["operations.list"] },
+    { space: "docs", added: ["read", "readAll"], entries: ["resources.list"] },
+  ]);
+  expect(addedStoragePermissions(manifest(true), manifest(false))).toEqual([]);
 });
