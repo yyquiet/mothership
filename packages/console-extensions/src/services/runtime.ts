@@ -170,7 +170,7 @@ export function createRuntime(deps: Dependencies) {
           failures.set(id, loadFailure("EXTENSION_ACTIVATION_FAILED"));
         }
         const active = [];
-        for (const { id, configRevision } of rows) {
+        for (const { id } of rows) {
           const item = staged.get(id);
           if (failures.has(id)) {
             if (!item) continue;
@@ -181,7 +181,7 @@ export function createRuntime(deps: Dependencies) {
             }
           } else if (item) {
             const { digest, generation, manifest } = item;
-            active.push({ id, digest, generation, configRevision, directory: manifest.directory,
+            active.push({ id, digest, generation, directory: manifest.directory,
               knowledgePolicy: manifest.knowledgePolicy, name: manifest.key });
           }
         }

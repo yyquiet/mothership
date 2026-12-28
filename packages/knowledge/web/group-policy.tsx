@@ -69,7 +69,7 @@ export function GroupPolicy({ api, entry }: { api: BrowserApi; entry: KnowledgeE
       onOk={() => { if (!apply.isPending) apply.mutate(); }}>
       <Space orientation="vertical" className="ms-full-width">
         <strong className="knowledge-break">{review.choice ? label(review.choice) : t("knowledge.removeDirectoryRestrictions")}</strong>
-        {review.choice && <Typography.Text className="knowledge-break" type="secondary">{t("knowledge.artifact")} {review.choice.digest} {t("knowledge.configRevision")} {review.choice.configRevision}</Typography.Text>}
+        {review.choice && <Typography.Text className="knowledge-break" type="secondary">{t("knowledge.artifact")} {review.choice.digest}</Typography.Text>}
         <Typography.Text>{t("knowledge.onlyChangesForActiveMembersAre")}</Typography.Text>
         {changes(t("knowledge.losingAccess"), review.result.lost)}
         {changes(t("knowledge.gainingAccess"), review.result.gained)}

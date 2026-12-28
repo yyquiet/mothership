@@ -147,6 +147,17 @@ test.skipIf(!url)("directory policy narrows mixed grants across the viewer, exac
     expect((await apply(proposal, review.previewId)).status).toBe(200);
     expect((await apply(proposal, review.previewId)).status).toBe(409);
     await check(true, false, true, false);
+    // 同摘要重新激活只更新代次。原有目录和知识库条件仍然收窄基础授权，旧预览必须重做。
+    const prior = await preview({ ...proposal, policy: null });
+    const restarted = { ...provider, generation: "2", configRevision: 1 };
+    await activate([restarted]);
+    await check(true, false, true, false);
+    expect((await apply({ ...proposal, policy: null }, prior.previewId)).status).toBe(409);
+    const state = (await (await request(app, base, { cookie })).json()).data;
+    expect(state.available).toBe(true);
+    expect(state.policy).not.toHaveProperty("configRevision");
+    expect(state.options[0]).not.toHaveProperty("configRevision");
+    expect(review.choice).not.toHaveProperty("configRevision");
     await activate([]);
     await check(false, false, false, false);
     await activate([{ ...provider, digest: "b".repeat(64) }]);

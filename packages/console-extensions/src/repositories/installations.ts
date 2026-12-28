@@ -328,7 +328,11 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             .where(eq(installation.id, row.id));
           if (digest) {
             await tx.insert(extensionEvent).values({ installationId: row.id, digest, actorId, action: row.uninstalled ? "reinstall" : "select", details: { entries } });
-          } else await audit(tx, row.id, "disable", null, actorId);
+          } else {
+            // 目录授权直接查询数据库，必须与运行代次一起撤销，不能等到下次启动。
+            await directoryRepository(tx).deactivate(row.id);
+            await audit(tx, row.id, "disable", null, actorId);
+          }
           if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
           return { id: row.id, revision: revision + 1 };
         });

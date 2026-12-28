@@ -33,7 +33,7 @@ export function grantedTo(kind: string | SQLWrapper, id: SQLWrapper, organizatio
   const matches = member?.id && member.generation && userId ? sql`exists (
     select 1 from ${source} join ${relation} on ${relation.sourceId} = ${source.id}
     where ${source.id}::text = ${binding.policy}->>'sourceId' and ${availableSnapshot} and ${source.knowledgePolicy}
-      and ${source.digest} = ${binding.policy}->>'digest' and ${source.configRevision} = ${binding.policy}->>'configRevision'
+      and ${source.digest} = ${binding.policy}->>'digest'
       and ${relation.kind} = ${binding.policy}->>'kind' and ${relation.externalId} = ${binding.policy}->>'externalId'
       and ${relation.organizationId} = ${organizationId} and ${relation.userId} = ${userId}
       and ${relation.memberId} = ${member.id} and ${relation.generation} = ${member.generation}

@@ -299,7 +299,7 @@ TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/consol
 
 ## 目录和知识库策略
 
-[企业清单](../../examples/console-extensions/enterprise/extension.ts) 用 `directory:true` 开启来源，`knowledgePolicy:true` 允许知识库选用其组或部门。目录包不声明在线 config。管理员在「组织与访问 → 企业目录」导入完整快照，示例如下。替换账号、组织、过期时间和修订。每次全量覆盖，漏掉的关系会被移除。
+[企业清单](../../examples/console-extensions/enterprise/extension.ts) 用 `directory:true` 开启来源，`knowledgePolicy:true` 允许知识库选用其组或部门。同一扩展可声明平台、组织和个人配置。保存配置不会更新目录，也不要求重新导入快照或确认知识库绑定。管理员在「组织与访问 → 企业目录」导入完整快照，示例如下。替换账号、组织、过期时间和修订。每次全量覆盖，漏掉的关系会被移除。
 
 ```json
 {

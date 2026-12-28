@@ -130,3 +130,34 @@ test.skipIf(!url)("从 0007 逐步升级，新增运行清理状态时保留 000
     await rm(previous, { recursive: true, force: true });
   }
 });
+
+test.skipIf(!url)("0015 删除目录配置修订列和策略修订字段，保留绑定、空策略与审计", async () => {
+  const admin = openDatabase(url!);
+  const previous = await mkdtemp(join(tmpdir(), "mothership-from-0014-"));
+  try {
+    const journal = await Bun.file(join(migrationsFolder, "meta/_journal.json")).json();
+    const entries = journal.entries.filter((entry: { idx: number }) => entry.idx <= 14);
+    await mkdir(join(previous, "meta"));
+    await writeFile(join(previous, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
+    for (const { tag } of entries) await copyFile(join(migrationsFolder, tag + ".sql"), join(previous, tag + ".sql"));
+    await using database = await temporaryDatabase(url!, admin.client, previous);
+    const { db } = database;
+    const condition = { sourceId: crypto.randomUUID(), digest: "a".repeat(64), kind: "group", externalId: "sales" };
+    const policy = JSON.stringify({ ...condition, configRevision: "2" });
+    await db.execute(sql`insert into resource_policies (resource_id,revision,policy) values
+      (gen_random_uuid(),1,${policy}::jsonb), (gen_random_uuid(),2,null)`);
+    await db.execute(sql`insert into directory_policy_events (actor_id, resource_id, operation, revision, candidate, fingerprint)
+      values ('admin',gen_random_uuid(),'apply',1,${policy}::jsonb,'approved')`);
+    await migrate(db, { migrationsFolder });
+    await migrate(db, { migrationsFolder });
+    const policies = await db.execute(sql`select policy from resource_policies order by revision`);
+    expect(policies.map(row => row.policy)).toEqual([condition, null]);
+    const columns = await db.execute(sql`select column_name from information_schema.columns
+      where table_schema = 'public' and table_name = 'directory_sources' and column_name in ('config_revision', 'snapshot_config')`);
+    expect(columns).toHaveLength(0);
+    expect((await db.execute(sql`select candidate from directory_policy_events`))[0].candidate).toEqual(JSON.parse(policy));
+  } finally {
+    await admin.client.end();
+    await rm(previous, { recursive: true, force: true });
+  }
+});

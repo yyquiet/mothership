@@ -7,7 +7,7 @@ type Database = PostgresJsDatabase;
 type Source = typeof source.$inferSelect;
 /** Trusted host record. Identity and generation are never accepted from a snapshot. */
 export type DirectoryActivation = {
-  id: string; name?: string; digest: string; configRevision?: number | string; generation: string | number;
+  id: string; name?: string; digest: string; generation: string | number;
   directory?: boolean; knowledgePolicy?: boolean;
 };
 
@@ -17,16 +17,16 @@ export async function syncDirectorySources(tx: Database, active: readonly Direct
   for (const item of active) {
     if (!item.directory) continue;
     const { id, digest } = item;
-    const fields = { name: item.name ?? id, digest, configRevision: String(item.configRevision ?? 0),
+    const fields = { name: item.name ?? id, digest,
       generation: String(item.generation), active: true, knowledgePolicy: item.knowledgePolicy === true };
     await tx.insert(source).values({ id, ...fields }).onConflictDoUpdate({ target: source.id, set: fields });
   }
 }
 
-/** The policy owner only relies on a snapshot from the exact confirmed provider and configuration. */
+/** The policy owner only relies on a snapshot from the confirmed installation and package digest. */
 export const availableSnapshot = sql<boolean>`${source.active} and not ${source.frozen}
   and ${source.expiresAt} > statement_timestamp()
-  and ${source.snapshotDigest} = ${source.digest} and ${source.snapshotConfig} = ${source.configRevision}`;
+  and ${source.snapshotDigest} = ${source.digest}`;
 
 /** Excludes suspended accounts until a newer complete snapshot explicitly confirms them. */
 export async function revokeDirectoryUser(tx: Database, userId: string) {
@@ -40,6 +40,7 @@ export function directoryRepository(db: Database) {
     async lock(id: string) {
       return (await db.select().from(source).where(eq(source.id, id)).for("update"))[0];
     },
+    deactivate: (id: string) => db.update(source).set({ active: false, knowledgePolicy: false }).where(eq(source.id, id)),
     freeze: (id: string) => db.update(source).set({ frozen: true }).where(eq(source.id, id)),
     async publish(current: Source, snapshot: { revision: number; expiresAt: Date; snapshotHash: string; subjects: DirectorySubject[] },
       rows: Omit<typeof relation.$inferInsert, "sourceId">[]) {
@@ -47,7 +48,7 @@ export function directoryRepository(db: Database) {
       for (let i = 0; i < rows.length; i += 3000) {
         await db.insert(relation).values(rows.slice(i, i + 3000).map(row => ({ ...row, sourceId: current.id })));
       }
-      await db.update(source).set({ ...snapshot, snapshotDigest: current.digest, snapshotConfig: current.configRevision,
+      await db.update(source).set({ ...snapshot, snapshotDigest: current.digest,
         syncedAt: new Date(), frozen: false }).where(eq(source.id, current.id));
     },
     userRelations: (userId: string) => db.select().from(relation).where(eq(relation.userId, userId)),
