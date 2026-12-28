@@ -18,7 +18,6 @@ export type ConfigurationView = {
   revision: number;
   values: Record<string, unknown>;
   configured: string[];
-  pending: string[];
 };
 
 /** Components are supplied by the host to share its React runtime and theme. */

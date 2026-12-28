@@ -231,7 +231,6 @@ export function Review({ current, candidate }: Change) {
           const access = entry.access ?? "platform";
           const permissions = new Set<string>();
           if (access === "platform") permissions.add("extension.read");
-          if ("method" in entry && entry.method === "PUT") permissions.add("extension.configure");
           if ("at" in entry) for (const action of slotDefinitions[entry.at].permissions) permissions.add(action);
           for (const action of entry.requires) permissions.add(action);
           return <div key={`${"at" in entry ? entry.at : "method" in entry ? entry.method : "page"}:${entry.key}`} className="console-ext-break">
@@ -242,7 +241,7 @@ export function Review({ current, candidate }: Change) {
         <div>
           {t("extensions.configurationFields")}{t("common.colon")}
           {Object.entries(m.config)
-            .map(([k, v]) => extensionText(m.locales, currentLanguage(), "config." + k, v.title) + " (" + v.type + ", " + v.scope + ", " + v.apply + ")")
+            .map(([k, v]) => extensionText(m.locales, currentLanguage(), "config." + k, v.title) + " (" + v.type + ", " + v.scope + ")")
             .join(translate("common.listSeparator")) || t("common.none")}
         </div>
         <div>

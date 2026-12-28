@@ -133,7 +133,7 @@ export function ExtensionView({
   if (loading) return <Spin />;
   if (!match) return <Alert type="warning" title={t("extensions.extensionPageDisabledOrInaccessible")}/>;
   return <React.Fragment key={path + match.item.generation + (match.item.organizationId ?? "")}>
-    <Settings api={api} target={match.item} scopes={match.item.configScopes} />
+    {!match.page.customSettings && <Settings api={api} target={match.item} scopes={match.item.configScopes} />}
     <Entry api={api} item={match.item} source="pages" name={match.page.key} />
   </React.Fragment>;
 }

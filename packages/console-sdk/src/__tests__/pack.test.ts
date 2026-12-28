@@ -131,7 +131,7 @@ const typedExtension = defineExtension({ ...base, contributes: { operations: [
   ask.contributes.operations[0],
   { key: "status", method: "GET", input: z.strictObject({}), output: z.strictObject({ ready: z.boolean() }) },
   { key: "version", method: "GET", output: z.strictObject({ version: z.string() }) },
-  { key: "reset", method: "PUT", output: z.strictObject({}) },
+  { key: "reset", method: "POST", output: z.strictObject({}) },
 ] } });
 
 // 两端入口都必须保留声明推导的类型，不能为满足宿主宽签名而放弃检查。
@@ -266,7 +266,7 @@ test("流式操作和模型限 POST，文件授权校验到空间", () => {
   const view = { ...ask.contributes.operations[0], models: "chat" as const, method: "GET" as const };
   expect(() => pack({ ...base, contributes: { operations: [view] } }, server)).toThrow("POST");
   expect(() => pack({ ...manifest, capabilities: { storage } })).toThrow("服务端操作");
-  for (const method of ["GET", "PUT"] as const) {
+  for (const method of ["GET"] as const) {
     const op = { ...ask.contributes.operations[1], method };
     expect(() => pack({ ...base, contributes: { operations: [op] } }, server)).toThrow("POST");
   }

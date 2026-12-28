@@ -18,7 +18,6 @@ const manifest = defineExtension({
   schedules: [{ key: "check", title: "定期检查", cron: "0 2 * * *" }],
   pages: [{ key: "settings", title: "设置" }],
   operations: [
-    { key: "write", method: "PUT", input: z.strictObject({}), output: z.strictObject({}) },
     { key: "check", method: "GET", output: z.strictObject({ configured: z.boolean() }) },
   ],
   resources: [{ key: "report", protocol: 1, tool: "report", title: "报表", description: "生成报表", fields: {}, inputs: {} }],
@@ -28,7 +27,6 @@ const web = "export function register() {}";
 const code = `export function activate() {
   return {
     handlers: {
-      async write({config}) { await config.update(0,{token:"retained-value"}); return {}; },
       async check({secrets}) { return {configured:await secrets.get("token")==="retained-value"}; },
     },
     schedules: {async check({ actor, config, secrets }) {
@@ -175,7 +173,7 @@ test.skipIf(!url)(
     const [live] = await catalog();
     const operations = "/api/v1/extensions/" + id + "/operations/";
     const headers = { "X-Mothership-Generation": live.generation };
-    expect((await call(operations + "write", "PUT", {}, headers)).status).toBe(200);
+    expect((await call("/api/v1/extensions/" + id + "/configurations/platform", "PUT", { revision: 0, values: { token: "retained-value" } }, headers)).status).toBe(200);
     const tasks = "/api/scheduler/tasks";
     expect((await call(tasks)).status).toBe(403);
     permissions["scheduler.read"] = "all";

@@ -76,10 +76,9 @@ export interface Invocation {
     /** 仅当前入口声明 models: "stream" 时提供。停止交付后，上游已接受的请求仍可能计费。 */
     stream?(input: ChatInput): AsyncIterable<{ content: string }>;
   };
-  /** 同一次调用共用当前作用域的配置与密钥快照，平台 PUT 写入的新修订对后续调用可见。 */
+  /** 同一次调用共用当前作用域的配置与密钥快照，保存的新修订对后续调用可见。 */
   config: {
-    read(): Promise<{ revision: number; values: Record<string, unknown>; configured: string[]; pending: string[] }>;
-    update(expectedRevision: number, patch: Record<string, unknown>): Promise<number>;
+    read(): Promise<{ revision: number; values: Record<string, unknown>; configured: string[] }>;
   };
   /** 仅按需读取本次授权范围内的扩展密钥，不下发宿主凭据。 */
   secrets: { get(key: string): Promise<string | undefined> };
@@ -92,7 +91,7 @@ export interface ScheduleInvocation<T extends Extension = Extension> extends Pic
   runId: string;
   trigger: "scheduled" | "manual";
   scheduledAt: string;
-  config: Pick<Invocation["config"], "read">;
+  config: Invocation["config"];
 }
 type ResourceHandler = (request: {
   definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal;

@@ -108,7 +108,7 @@ export function activate() {
 
 ## 扩展文件存储
 
-在 `capabilities.storage` 按空间键声明可选的 `purpose` 和必填的 `permissions`（read、write、delete），操作或任务用 `storage: "docs"` 选择必选空间，或用 `storage: { space: "docs", optional: true }` 选择可选空间。没有存储后端时，可选入口可继续执行，处理器需先检查 `storage`。各空间只读取已提交索引指向的文件。宿主不向页面提供对象存储地址或凭据。GET 只能读；写入和删除使用 POST 或 PUT。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
+在 `capabilities.storage` 按空间键声明可选的 `purpose` 和必填的 `permissions`（read、write、delete），操作或任务用 `storage: "docs"` 选择必选空间，或用 `storage: { space: "docs", optional: true }` 选择可选空间。没有存储后端时，可选入口可继续执行，处理器需先检查 `storage`。各空间只读取已提交索引指向的文件。宿主不向页面提供对象存储地址或凭据。GET 只能读；写入和删除使用 POST。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
 
 ```js
 // 管理操作中保存文本和二进制。写入同名文件会覆盖原内容。
@@ -251,16 +251,16 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 
 挂载点的最低权限与下表的 `access` 同时生效。例如把知识库页签设为 `organizationAdmin` 会额外要求当前组织的管理权限，设为 `authenticated` 也不会对普通成员开放。组件可用 `@mothership/console-sdk/web` 的 `SlotProps` 标注参数。宿主在打开时加载，关闭抽屉、离开扩展页签或失去入口权限时卸载并取消在途调用。不要直接操作宿主 DOM。
 
-页面、挂载项和服务端操作独立设置 `access`，不从页面继承权限。比如声明接受 query 字符串的 search 操作，页面可调用 `api.call("search", {query:"首页"})`。同包的后台配置 PUT 不声明 `access`，普通账号直接请求仍返回 403。
+页面、挂载项和服务端操作独立设置 `access`，不从页面继承权限。比如声明接受 query 字符串的 search 操作，页面可调用 `api.call("search", {query:"首页"})`。同包的平台配置由宿主单独校验编辑权限。
 
 | access | 服务端要求 | 场景 |
 | --- | --- | --- |
 | `authenticated` | 有效登录，无需加入组织 | 查询公开给登录账号的帮助信息 |
 | `organization` | 当前组织有效成员 | 查看本团队报表 |
 | `organizationAdmin` | 有效成员且具备 `organizationExtension.manage` | 维护本团队的报表规则 |
-| `platform` 或省略 | `extension.read`；PUT 还要 `extension.configure` | 查看或配置实例级数据 |
+| `platform` 或省略 | `extension.read` | 查看或配置实例级数据 |
 
-组织操作从 `actor` 读取 `organizationId`、`memberId` 和加入代次 `generation`。宿主用 `organizationId` 查询参数指定目标组织，服务端按会话重新解析，跨组织请求不沿用原成员身份。业务数据仍需由处理器按该组织隔离。其他范围只有 `actor.userId`。`await config.read()` 和 `await secrets.get(key)` 按操作范围读取：平台操作和定时任务仅读平台值，`authenticated` 仅读本人值，组织操作仅读当前组织值。即使调用者是平台管理员也不能跨范围读取。处理器仅能在平台 PUT 操作中更新配置。
+组织操作从 `actor` 读取 `organizationId`、`memberId` 和加入代次 `generation`。宿主用 `organizationId` 查询参数指定目标组织，服务端按会话重新解析，跨组织请求不沿用原成员身份。业务数据仍需由处理器按该组织隔离。其他范围只有 `actor.userId`。`await config.read()` 和 `await secrets.get(key)` 按操作范围读取：平台操作和定时任务仅读平台值，`authenticated` 仅读本人值，组织操作仅读当前组织值。即使调用者是平台管理员也不能跨范围读取。处理器只读配置。
 
 ### 资源页怎么选
 
@@ -274,26 +274,26 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 
 ## 页面、知识库页签与配置
 
-字段必须有 `title` 和 `type`。`scope` 为 platform（默认）、organization、user；按安装与实际归属分别加密和校验修订。平台需 `extension.read` 和 `extension.configure`，组织需当前组织的 `organizationExtension.manage`，个人只允许本人。宿主表单读取已保存值；`apply: "immediate"` 默认即时生效，`"restart"` 在下次激活生效，处理器只读运行值。后台任务只能读平台配置。secret 禁止默认值，只显示是否配置；JSON 仅放公开数据，不得嵌套密钥。普通登录操作只能读取自己的字段，组织操作只读取当前组织的字段。
+字段必须有 `title` 和 `type`。`scope` 为 platform（默认）、organization、user；按安装与实际归属分别加密和校验修订。平台需 `extension.read` 和 `extension.configure`，组织需当前组织的 `organizationExtension.manage`，个人只允许本人。保存后下一次调用即生效，无需重启 Worker 或控制台。单次调用读取的配置和密钥属于同一修订。缓存业务客户端时，按归属和修订刷新。后台任务只能读平台配置。secret 禁止默认值，只显示是否配置；JSON 仅放公开数据，不得嵌套密钥。普通登录操作只能读取自己的字段，组织操作只读取当前组织的字段。
 
-自定义配置页用 `register` 传入的 `config.canEdit(scope)`、`await config.read(scope)` 和 `await config.update(scope, revision, values)`。与自动表单共用接口，不能指定其他用户或组织。平台专用操作也可在处理器内按修订写入。
+自定义配置页用 `register` 传入的 `config.canEdit(scope)`、`await config.read(scope)` 和 `await config.update(scope, revision, values)`。与自动表单共用接口，不能指定其他用户或组织。在自定义页面声明 `customSettings: true` 可隐藏该页面的通用表单。写入冲突时重读并核对修改后再提交。
 参照 [清单](../../examples/console-extensions/langfuse/extension.ts)、[服务端](../../examples/console-extensions/langfuse/server.mjs)和[页面](../../examples/console-extensions/langfuse/web.mjs)。示例保存一个平台项目名和密钥，知识库页签展示配置状态。它不会访问 Langfuse。
 
 | 契约 | 用法 |
 | --- | --- |
 | `pages`、`slots` | 页面路径为 `/extensions/$id/$pageKey`。挂载项按 `at` 指定位置，参数由宿主提供，见[挂载点与访问范围](#挂载点与访问范围) |
 | `register({React,ui,api,useText,config})` | 命名导出，返回按键索引的 pages 和 slots 组件。共享 Button、Input、Alert、Space、Card、Typography、Form。示例使用 React.createElement，保留宿主的明暗主题 |
-| `operations` | 每项包含 key、method、output，可选 input、access 和 requires。GET 不带输入，POST 接收业务输入，PUT 仅用于平台配置。input 和 output 使用严格 Zod 对象 |
+| `operations` | 每项包含 key、method、output，可选 input、access 和 requires。GET 不带输入，POST 接收业务输入。input 和 output 使用严格 Zod 对象 |
 | `api.canCall(key)`、`api.call(key,input?,signal?)` | 分别用于入口展示和调用。宿主按声明选择方法、绑定账号和生效代次。卸载后取消请求，组件自行清理监听和定时器 |
 | `api.stream(key,input?,signal?)` | 消费声明为流式的 POST 操作，按段返回 `output` 对象，见[流式操作](#流式操作) |
 | `handlers[key]({actor,input,config,secrets,signal})` | 使用宿主验证的 actor，返回声明的业务对象。不要自行包装 HTTP 响应，也不能把页面传入的资源 ID 当成授权证明 |
-| `config` | 字段类型为 string、number、boolean、secret、select、multiSelect 或 json。`await config.read()` 返回 revision、公开 values 和已填写字段名 configured。PUT 内调用 `await config.update(input.revision, patch)`，冲突重读后再提交。`await secrets.get(key)` 仅供服务端使用 |
+| `config` | 字段类型为 string、number、boolean、secret、select、multiSelect 或 json。`await config.read()` 返回 revision、公开 values 和已填写字段名 configured。`await secrets.get(key)` 仅供服务端使用 |
 
-TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/console-sdk/web` 分别导入 `Activate<typeof extension>` 和 `Register<typeof extension>` 作为入口签名。GET 无论省略输入声明还是声明空对象，都用 `api.call("status")`，不传请求体。未声明输入的 PUT 和 POST 由宿主发送空对象。使用 `import type`，确保不会打包第二个运行时。
+TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/console-sdk/web` 分别导入 `Activate<typeof extension>` 和 `Register<typeof extension>` 作为入口签名。GET 无论省略输入声明还是声明空对象，都用 `api.call("status")`，不传请求体。未声明输入的 POST 由宿主发送空对象。使用 `import type`，确保不会打包第二个运行时。
 
 条目上的 `requires` 可增加必须同时具备的平台动作，组织范围还可追加 `member.read` 等组织动作。禁止未知动作及需要资源 ACL 或本人归属校验的动作。操作仅处理本包逻辑，涉及既有业务资源的新读写需要主线提供受控接口。
 
-调试时检查 `GET /api/console-extensions/catalog` 和 `/api/v1/extensions/:id/operations/:operation`。前者返回允许的贡献和 generation。后者使用 `X-Mothership-Generation`，写入还校验 Origin。优先从 SDK 调用，避免遗漏账号绑定。确认密钥只进入 PUT 请求，不出现在状态响应或管理列表。
+调试时检查 `GET /api/console-extensions/catalog` 和 `/api/v1/extensions/:id/operations/:operation`。前者返回允许的贡献和 generation。后者使用 `X-Mothership-Generation`，写入还校验 Origin。优先从 SDK 调用，避免遗漏账号绑定。确认密钥只进入配置 PUT 请求，不出现在状态响应或管理列表。
 
 ## 目录和知识库策略
 

@@ -46,8 +46,6 @@ test("新入口不允许降级配置写入或替换资源页的权限", () => {
   expect(() => check({ pages: [{ ...work, group: "resources" }] })).toThrow("导航");
   expect(() => check({ slots: [{ ...page, at: "unknown" }] })).toThrow();
   for (const access of ["authenticated", "organization", "organizationAdmin"] as const) {
-    expect(() => pack({ ...base, contributes: { operations: [{ key: "save", access, method: "PUT", output: z.strictObject({}) }] } },
-      "export function activate(){}")).toThrow("PUT");
     expect(() => pack({ ...base, contributes: { pages: [{ ...page, access }], resources: [{ ...resource, pageKey: page.key }] } },
       "export function activate(){}", web)).toThrow("导航");
   }
@@ -62,4 +60,13 @@ test("挂载点共用顺序、图标、受众与附加权限，不能通过清�
     for (const invalid of [{ order: 0.5 }, { icon: "external" }, { access: "guest" }, { knowledgeId: "other" }])
       expect(() => check({ slots: [{ ...slot, ...invalid }] })).toThrow();
   }
+});
+
+test("配置由宿主管理，拒绝自定义 PUT 和字段延迟生效", () => {
+  const legacy = { key: "save", method: "PUT" as const, output: z.strictObject({}) };
+  // @ts-expect-error 已移除自定义 PUT 操作
+  expect(() => pack({ ...base, contributes: { operations: [legacy] } }, "export function activate(){}")).toThrow("operations");
+  // @ts-expect-error 只支持保存后生效
+  expect(() => pack({ ...base, config: { name: { title: "名称", type: "string", apply: "restart" } },
+    contributes: { pages: [page] } }, undefined, web)).toThrow("config");
 });

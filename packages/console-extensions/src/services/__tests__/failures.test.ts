@@ -423,7 +423,7 @@ test("流式操作满载在 SSE 前返回限流错误，释放重启计数和未
     for (let i = 0; i < 32; i++) worker.channel.stream({
       kind: "operation", key: "read", requestId: crypto.randomUUID(), input: {}, actor: { userId: actor.userId }, stream: true,
     }, held.signal, () => ({
-      authorize: async () => {}, config: { read: async () => ({ revision: 0, values: {}, pending: [], configured: [] }) },
+      authorize: async () => {}, config: { read: async () => ({ revision: 0, values: {}, configured: [] }) },
       secrets: { get: async () => undefined },
     }));
     await expect(call()).rejects.toMatchObject({ status: 429, code: "EXTENSION_CALL_LIMIT" });

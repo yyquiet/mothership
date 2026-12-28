@@ -1564,11 +1564,8 @@ test.skipIf(!url)("组织和个人配置在预检、确认和等待切版时均�
       shared: { title: "组织", type: "number", scope: "organization", max },
       limit: { title: "平台", type: "number", max },
     },
-    contributes: { pages: [{ key: "home", title: "限额", access: "authenticated" }],
-      operations: [{ key: "raise", method: "PUT", output: z.strictObject({}) }] },
-  }, `export function activate() { return { handlers: {
-    async raise({config}) { await config.update(0, {limit:10}); return {}; }
-  } } }`, "export function register(){}");
+    contributes: { pages: [{ key: "home", title: "限额", access: "authenticated" }] },
+  }, undefined, "export function register(){}");
   await fixture.upload(build("1.0.0", 10));
   await fixture.host.close();
   fixture.host = await fixture.boot();
@@ -1601,7 +1598,7 @@ test.skipIf(!url)("组织和个人配置在预检、确认和等待切版时均�
   expect((await fixture.upload(candidate, 1)).status).toBe(200);
   expect((await save(team, 2, 10)).status).toBe(409);
   expect((await save("user", 0, 10)).status).toBe(409);
-  expect((await fixture.host.call(url + "/operations/raise", "PUT", {}, headers)).status).toBe(409);
+  expect((await fixture.host.call(url + "/configurations/platform", "PUT", { revision: 0, values: { limit: 10 } }, headers)).status).toBe(409);
   expect((await save(team, 2, 3)).data.revision).toBe(3);
   await fixture.host.close();
   fixture.host = await fixture.boot();
@@ -1618,22 +1615,25 @@ test.skipIf(!url)("任务和操作按调用绑定配置与密钥，同一修订�
     contributes: { pages: [{ key: "home", title: "轮换" }],
       schedules: [{ key: "daily", title: "轮换", cron: "0 8 * * *" }],
       operations: [
-        { key: "rotate", method: "PUT", output: z.strictObject({ consistent: z.boolean() }) },
+        { key: "ready", method: "GET", output: z.strictObject({}) },
+        { key: "finish", method: "POST", output: z.strictObject({}) },
+        { key: "rotate", method: "POST", output: z.strictObject({ consistent: z.boolean() }) },
         { key: "read", method: "GET", output: z.strictObject({ current: z.boolean() }) },
       ] },
   }, `export function activate(){
-    const started = Promise.withResolvers(), changed = Promise.withResolvers();
+    const started = Promise.withResolvers(), rotating = Promise.withResolvers(), changed = Promise.withResolvers();
     return { schedules: { async daily({config,secrets}) {
       const {values} = await config.read();
       started.resolve(); await changed.promise;
       if(values.endpoint !== 'old' || await secrets.get('token') !== 'previous') throw Error('混用修订');
     } }, handlers: {
       async rotate({config,secrets}) {
-        await started.promise;
         const {revision,values} = await config.read();
-        try { await config.update(revision,{endpoint:'new',token:'next'}); } finally { changed.resolve(); }
-        return {consistent:values.endpoint==='old' && await secrets.get('token')==='previous' && (await config.read()).revision===revision};
+        rotating.resolve(); await changed.promise;
+        return {consistent:values.endpoint==='old' && await secrets.get('token')==='previous' && revision===1};
       },
+      async ready(){await started.promise;await rotating.promise;return {}},
+      finish(){changed.resolve();return {}},
       async read({config,secrets}) {return {current:(await config.read()).values.endpoint==='new' && await secrets.get('token')==='next'}}
     }}
   }`, "export function register(){}");
@@ -1648,18 +1648,26 @@ test.skipIf(!url)("任务和操作按调用绑定配置与密钥，同一修订�
   const [provider] = await fixture.host.schedules();
   const [, rotation] = await Promise.all([
     provider.tasks[0].execute({ trigger: "scheduled", runId: crypto.randomUUID(), scheduledAt: new Date().toISOString(), signal: AbortSignal.timeout(3000) }),
-    fixture.host.call(path + "/operations/rotate", "PUT", {}, headers),
+    fixture.host.call(path + "/operations/rotate", "POST", {}, headers),
+    (async () => {
+      try {
+        expect((await fixture.host.call(path + "/operations/ready", "GET", undefined, headers)).status).toBe(200);
+        expect((await fixture.host.call(path + "/configurations/platform", "PUT", {
+          revision: 1, values: { endpoint: "new", token: "next" },
+        }, headers)).status).toBe(200);
+      } finally { await fixture.host.call(path + "/operations/finish", "POST", {}, headers); }
+    })(),
   ]);
   expect(rotation.data).toEqual({ consistent: true });
   expect((await fixture.host.call(path + "/operations/read", "GET", undefined, headers)).data).toEqual({ current: true });
 });
 
-test.skipIf(!url)("配置隔离、修订、密钥脱敏、混合生效和非法输出", async () => {
+test.skipIf(!url)("配置隔离、修订、密钥脱敏、即时生效和非法输出", async () => {
   await using fixture = await packageHost();
   const { session, team, permissions, boot, upload, catalog } = fixture;
   const scoped = pack(defineExtension({ key: "scoped", name: "配置", version: "1.0.0",
     config: {
-      region: { title: "区域", type: "select", options: ["a", "b"], default: "a", apply: "restart" },
+      region: { title: "区域", type: "select", options: ["a", "b"], default: "a" },
       token: { title: "密钥", type: "secret", required: true },
       size: { title: "大小", type: "number", min: 1 },
       flags: { title: "选项", type: "multiSelect", options: ["x", "y"] },
@@ -1670,14 +1678,14 @@ test.skipIf(!url)("配置隔离、修订、密钥脱敏、混合生效和非法�
     }, contributes: { pages: [{ key: "home", title: "配置", access: "authenticated" }], operations: [
       { key: "read", method: "GET", output: z.strictObject({ region: z.string(), size: z.number() }) },
       { key: "invalid", method: "GET", output: z.strictObject({ answer: z.string() }) },
-      { key: "change", method: "PUT", output: z.strictObject({}) },
+      { key: "change", method: "POST", output: z.strictObject({}) },
     ] },
   }), `export function activate(){return {handlers:{
     async read({config}){const {region,size}=(await config.read()).values;return {region,size}}, invalid(){return {answer:1}},
     async change({config}) {
-      const {values, revision} = await config.read();
+      const {values} = await config.read();
       values.flags.push("x"); values.defaults.push("x"); values.data.nested.value = 0;
-      await config.update(revision, {size: 4, region: "b"}); return {};
+      if ("update" in config) throw Error("unexpected config writer"); return {};
     }
   }}}`, "export function register(){}");
   const preview = await upload(scoped, 0, false);
@@ -1716,15 +1724,16 @@ test.skipIf(!url)("配置隔离、修订、密钥脱敏、混合生效和非法�
   expect((await form("platform", { size: 1 })).status).toBe(422);
   expect((await form("platform", { size: 2, region: "b", token: "opaque", flags: ["x"], data: { nested: { value: 1 } } })).status).toBe(200);
   expect((await form("platform", { size: 3 })).status).toBe(409);
-  expect((await fixture.host.call(configBase + "/operations/change", "PUT", {}, first)).status).toBe(200);
+  expect((await fixture.host.call(configBase + "/operations/change", "POST", {}, first)).status).toBe(200);
+  expect((await form("platform", { size: 4 }, 1)).status).toBe(200);
   const saved = await form("platform");
   expect(saved.data.values).toEqual({ size: 4, region: "b", flags: ["x"], defaults: ["y"], data: { nested: { value: 1 } } });
-  expect(saved.data.pending).toEqual(["region"]);
+  expect(saved.data).not.toHaveProperty("pending");
   expect(saved.text).not.toContain("opaque");
   const invalidOutput = (await fixture.host.call(configBase + "/operations/invalid", "GET", undefined, first)).error;
   expect(invalidOutput).toMatchObject({ code: "EXTENSION_CONTRACT_INVALID", details: { params: { location: "output.answer" } } });
   expect(invalidOutput.details.location).toBeUndefined();
-  expect((await fixture.host.call(configBase + "/operations/read", "GET", undefined, first)).data).toEqual({ region: "a", size: 4 });
+  expect((await fixture.host.call(configBase + "/operations/read", "GET", undefined, first)).data).toEqual({ region: "b", size: 4 });
   await fixture.host.close();
   fixture.host = await boot();
   expect((await form("user")).status).toBe(409);
@@ -1775,11 +1784,14 @@ test.skipIf(!url)(
     permissions["knowledge.read"] = "all";
     const headers = { "X-Mothership-Generation": item.generation };
     const write = (h = headers) =>
-      fixture.host.call(prefix + "/operations/settings", "PUT", { project: "demo", secretKey: "opaque", revision: 0 }, h);
+      fixture.host.call(prefix + "/configurations/platform", "PUT", { values: { project: "demo", secretKey: "opaque" }, revision: 0 }, h);
     const read = (generation: string) =>
       fixture.host.call(prefix + "/operations/status", "GET", undefined, { "X-Mothership-Generation": generation });
+    expect(item.pages[0].customSettings).toBe(true);
+    expect((await fixture.host.call(prefix + "/operations/settings", "PUT", {}, headers)).status).toBe(405);
     delete permissions["extension.configure"];
     expect((await write()).status).toBe(403);
+    expect((await read(item.generation)).data.configured).toBe(false);
     delete permissions["extension.read"];
     expect((await catalog()).data).toEqual([]);
     expect((await read(item.generation)).status).toBe(403);
@@ -1914,7 +1926,7 @@ test.skipIf(!url)("安装实例隔离文件，重复安装、升级、回退、�
     return pack({ name: key, key, version, capabilities: storage ? { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } } : undefined, contributes: {
       pages: [{ key: "home", title: "资料", access: "authenticated" }],
       operations: [
-        { key: "save", storage, method: "PUT", input: z.strictObject({ text: z.string() }), output: z.strictObject({}) },
+        { key: "save", storage, method: "POST", input: z.strictObject({ text: z.string() }), output: z.strictObject({}) },
         { key: "read", storage, method: "GET", access: "authenticated", output: z.strictObject({ text: z.string(), paths: z.string() }) },
         { key: "erase", storage, method: "GET", access: "authenticated", output: z.strictObject({}) },
       ] } }, `export function activate() {
@@ -1941,7 +1953,7 @@ test.skipIf(!url)("安装实例隔离文件，重复安装、升级、回退、�
   const op = (entry: CatalogItem, key: string, text?: string, session = member) =>
     request(app, `/api/v1/extensions/${entry.id}/operations/${key}`, {
       cookie: session, headers: { "X-Mothership-Generation": entry.generation },
-      ...(text !== undefined && { method: "PUT", body: { text } }),
+      ...(text !== undefined && { method: "POST", body: { text } }),
     });
   const read = async (entry: CatalogItem) => (await (await op(entry, "read")).json()).data;
   const select = async (revision: number, digest: string | null) =>
@@ -1999,7 +2011,7 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
       { key: "search", method: "POST", access: "authenticated", input: z.strictObject({ query: z.string() }), output: z.strictObject({ matched: z.boolean() }) },
       { key: "team", method: "GET", access: "organization", output: z.strictObject({ organizationId: z.string(), memberId: z.string() }) },
       { key: "publish", method: "POST", access: "organizationAdmin", output: z.strictObject({ organizationId: z.string() }) },
-      { key: "settings", method: "PUT", output: z.strictObject({}) },
+      { key: "settings", method: "POST", requires: ["extension.configure"], output: z.strictObject({}) },
       { key: "config", method: "GET", access: "authenticated", output: z.strictObject({}) },
       { key: "secret", method: "GET", access: "organization", output: z.strictObject({}) },
       { key: "update", method: "POST", access: "authenticated", output: z.strictObject({}) },
@@ -2010,7 +2022,7 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
     team: ({actor}) => ({organizationId: actor.organizationId, memberId: actor.memberId}),
     publish: ({actor}) => ({organizationId: actor.organizationId}), settings: () => ({}),
     config: async ({config}) => { await config.read(); return {}; }, secret: async ({secrets}) => { await secrets.get("token"); return {}; },
-    update: async ({config}) => { await config.update(0, {}); return {}; }
+    update: ({config}) => { if ("update" in config) throw Error(); return {}; }
   } }; }`;
   const web = await Bun.file(new URL("navigation/web.mjs", examples)).text();
   async function upload(bytes: Uint8Array) {
@@ -2063,7 +2075,7 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
   expect(admin.slots.map(s => s.key)).toEqual(["help", "staff"]);
   expect((await (await call("publish", org, {})).json()).data).toEqual({ organizationId: scope.organizationId });
   expect((await call("publish", other, {})).status).toBe(403);
-  expect((await call("settings", org, {}, "PUT")).status).toBe(403);
+  expect((await call("settings", org, {}, "POST")).status).toBe(403);
   expect((await request(identity.plugin, `/api/organizations/${scope.organizationId}`, { cookie, method: "PATCH", body: { active: false } })).status).toBe(200);
   expect((await call("publish", org, {})).status).toBe(403);
   expect((await call("team", org)).status).toBe(403);
@@ -2081,11 +2093,11 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
   expect(personal.pages.map(page => page.key)).toEqual(["home"]);
   expect(personal.groups).toEqual([]);
   expect((await request(runtime, `/api/v1/extensions/${personal.id}/assets/${personal.digest}`, { cookie: personalCookie })).status).toBe(200);
-  expect((await request(runtime, operations + "settings", { cookie: personalCookie, headers, body: {}, method: "PUT" })).status).toBe(403);
+  expect((await request(runtime, operations + "settings", { cookie: personalCookie, headers, body: {}, method: "POST" })).status).toBe(403);
   expect((await request(runtime, operations + "publish" + other, { cookie: personalCookie, headers, body: {} })).status).toBe(403);
   expect((await call("config")).status).toBe(403);
-  expect((await call("update", "", {})).status).toBe(403);
-  expect((await call("settings", "", {}, "PUT")).status).toBe(403);
+  expect((await call("update", "", {})).status).toBe(200);
+  expect((await call("settings", "", {}, "POST")).status).toBe(403);
   const body = { query: "首页" };
   expect((await (await request(runtime, operations + "search", { cookie: personalCookie, headers, body })).json()).data).toEqual({ matched: true });
   expect((await call("search", "", { ...body, memberId: scope.memberId })).status).toBe(422);

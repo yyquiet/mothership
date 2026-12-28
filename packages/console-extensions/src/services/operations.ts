@@ -24,7 +24,6 @@ export function organizationEntry(item: Entry) {
 
 /** 入口与操作分别判定；未声明范围时默认使用平台权限。 */
 export function permitted(actor: ExtensionActor, item: Entry) {
-  if (item.method === "PUT" && !can(actor, "extension.configure")) return false;
   if (item.at && !slotDefinitions[item.at].permissions.every(action => can(actor, action))) return false;
   if (organizationEntry(item)) {
     const member = actor.member;
@@ -178,12 +177,6 @@ export async function invoke(
     secrets: { get: async name => (await config()).get(name) },
     config: {
       read: async () => (await config()).read(),
-      async update(expected, patch) {
-        if (op.method !== "PUT") throw new ExtensionError(403, "只读操作", "EXTENSION_CONFIG_READ_ONLY");
-        const target = await config();
-        active.throwIfAborted();
-        return target.update(expected, patch, active);
-      },
     },
   });
   // 在具有额外能力的处理器产生副作用前复核当前身份和代次。

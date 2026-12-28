@@ -101,7 +101,7 @@ class Execution {
         send({ type: "result", id, value: undefined });
       } else {
         const result = await api.handlers![call.key]({ ...capabilities, actor: Object.freeze(call.actor), input: call.input,
-          config: { read, update: (revision, patch) => request("update", revision, patch) } });
+          config: { read } });
         if (!call.stream) send({ type: "result", id, value: result });
         else {
           const source = result as AsyncIterable<unknown>;

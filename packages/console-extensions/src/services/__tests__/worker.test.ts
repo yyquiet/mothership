@@ -137,7 +137,7 @@ test("业务异常和请求超时不重启进程，错误不透传私密内容",
   } finally { await instance.close(); }
 });
 
-const config = { revision: 1, values: {}, pending: [], configured: [] };
+const config = { revision: 1, values: {}, configured: [] };
 const access = (): Access => ({
   authorize: async () => {},
   config: { read: async () => config }, secrets: { get: async () => undefined },
@@ -334,7 +334,7 @@ test("流按需推进，调用完成后旧代理失效，重新读取时执行�
   let allowed = true;
   const bind = (): Access => ({
     authorize: async () => { if (!allowed) throw Error("denied"); },
-    config: { read: async () => ({ revision: 1, values: {}, pending: [], configured: [] }) },
+    config: { read: async () => ({ revision: 1, values: {}, configured: [] }) },
     secrets: { get: async () => undefined },
   });
   try {

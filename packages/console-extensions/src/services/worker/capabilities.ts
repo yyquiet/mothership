@@ -5,7 +5,7 @@ import { ExtensionError } from "../../types";
 export type Access = Pick<Invocation, "storage" | "models"> & {
   resourceStorage?: ResourceStorage;
   secrets?: Invocation["secrets"];
-  config?: Pick<Invocation["config"], "read"> & Partial<Pick<Invocation["config"], "update">>;
+  config?: Invocation["config"];
   rpc?: { methods: Record<string, string[]>; call(alias: string, method: string, input: unknown, timeout?: number): Promise<Record<string, unknown>> };
   authorize(): Promise<void>;
   denied?(code: string): Promise<void>;
@@ -87,9 +87,6 @@ export class Capabilities {
       return this.access.rpc.call(first, second, args[2], args[3]);
     if (args.length === 0 && method === "config" && config) return config.read();
     if (args.length === 2) {
-      if (method === "update" && config?.update && typeof first === "number" && Number.isSafeInteger(first) && first >= 0 &&
-        second && typeof second === "object" && Object.getPrototypeOf(second) === Object.prototype)
-        return config.update(first, second as Record<string, unknown>);
       if (method === "upload" && storage?.createUploadTicket && typeof first === "string" && typeof second === "number")
         return storage.createUploadTicket(first, second);
       if (method === "write" && storage && typeof first === "string" && (typeof second === "string" || second instanceof Uint8Array))

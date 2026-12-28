@@ -43,7 +43,7 @@ const inspector = { id: "inspector", key: "inspector", generation: "one", digest
   pages: [{ key: "observability", title: "独立页面" }],
   slots: [{ at: "knowledge.detail.tabs", key: "observability", title: "诊断", icon: "ReadOutlined", order: 0 }] };
 const item = { id: "install", generation: "one", key: "acme", digest: "sha", slots: [], configScopes: ["platform"],
-  operations: [{ key: "progress", method: "POST", stream: true }, { key: "status", method: "GET" }, { key: "reset", method: "PUT" }],
+  operations: [{ key: "progress", method: "POST", stream: true }, { key: "status", method: "GET" }, { key: "reset", method: "POST" }],
   groups: [{ key: "observability", title: "可观测性", order: 300, icon: "LineChartOutlined" }],
   pages: [{ key: "settings", title: "日志查询", group: "observability" },
     { key: "audit", title: "审计日志", group: null }, { key: "custom", title: "替换页", resourceType: "acme.report" }] };
@@ -118,7 +118,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
         worker: stopped ? undefined : health, desired: stopped ? null : item.digest, running: item.digest,
         revision: 1, configRevision: 0, failure: null, uninstalled: false, cleanupPending: false, bindings: 0,
         history: [{ manifest: navigation, digest: item.digest, available: true }] }],
-      builtins: [], storage: true, safe: false, serviceRevision: 0,
+      builtins: [], storage: true, safe: false,
       restart: { pending: false, mode: restartMode, bootId: String(restarts), snapshot: "test" },
     });
   }
@@ -143,11 +143,11 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
         return failure(422, "EXTENSION_CONFIG_INVALID", "Invalid settings", { params: { location: "config.data" } });
       return success({ revision: 8 });
     }
-    return success({ fields: { data: { type: "json", title: "参数", apply: "immediate", scope: "platform" } },
-      values: { data: { note } }, revision: 7, configured: ["data"], pending: [] });
+    return success({ fields: { data: { type: "json", title: "参数", scope: "platform" } },
+      values: { data: { note } }, revision: 7, configured: ["data"] });
   }
   if (path === "/api/v1/extensions/install/operations/status" && request.method === "GET" && !request.body) return success({ ready: true });
-  if (path === "/api/v1/extensions/install/operations/reset" && request.method === "PUT" && (await request.text()) === "{}")
+  if (path === "/api/v1/extensions/install/operations/reset" && request.method === "POST" && (await request.text()) === "{}")
     return success({ reset: true });
   if (path === "/api/v1/extensions/install/operations/progress/stream") {
     if (request.method !== "POST" || request.headers.get("X-Mothership-Generation") !== "one" || (await request.json()).query !== "日志")

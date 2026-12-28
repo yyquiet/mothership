@@ -173,8 +173,5 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     )
     .post(`${path}/stream`, async ({ request, params, body }) =>
       runtime.call(() => principal(request), request, params.id, params.operation, body, true),
-    )
-    .put(path, async ({ request, params, body }) =>
-      manage.write(async () => runtime.call(() => principal(request), request, params.id, params.operation, body)),
     );
 }

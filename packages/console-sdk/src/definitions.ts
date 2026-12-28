@@ -7,7 +7,7 @@ export const label = z.string().trim().min(1).max(120);
 export const version = z.string().max(64).refine(v => valid(v) === v);
 const purpose = z.string().trim().min(1).max(500);
 const scope = z.enum(["platform", "organization", "user"]);
-const common = { title: label, scope: scope.default("platform"), apply: z.enum(["immediate", "restart"]).default("immediate"), required: z.boolean().optional() };
+const common = { title: label, scope: scope.default("platform"), required: z.boolean().optional() };
 const options = z.array(label).min(1).max(100).refine(values => new Set(values).size === values.length);
 export const configField = z.discriminatedUnion("type", [
   z.strictObject({ ...common, type: z.literal("secret") }),

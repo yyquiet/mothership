@@ -92,10 +92,7 @@ export function addedStoragePermissions(previous: Manifest | undefined, next: Ma
 /** 逐入口比较实际代理范围。服务别名不变时仍检查契约和新增方法。 */
 export function expandedOperations(previous: Manifest | undefined, next: Manifest) {
   const before = previous ? entryScopes(previous) : {};
-  const updates = new Set(previous?.operations.filter(op => op.method === "PUT").map(op => op.key));
   const scopes = entryScopes(next);
-  for (const op of next.operations)
-    if (op.method === "PUT" && !updates.has(op.key)) scopes["operations." + op.key].push("config.update");
   return Object.entries(scopes).flatMap(([entry, scope]) => {
     const old = before[entry] ?? [];
     const added = scope.filter(key => {

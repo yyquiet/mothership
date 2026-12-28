@@ -52,7 +52,7 @@ export const manifestSchema = z.strictObject({
   operations: z
     .array(
       z.strictObject({ key, title: label.optional(), models, services: aliases, storage, transfers: z.literal(true).optional(),
-        method: z.enum(["GET", "POST", "PUT"]), requires: permissions, contract: label, access, stream: z.literal(true).optional() }),
+        method: z.enum(["GET", "POST"]), requires: permissions, contract: label, access, stream: z.literal(true).optional() }),
     )
     .max(64)
     .default([]),
@@ -60,7 +60,7 @@ export const manifestSchema = z.strictObject({
     .array(z.strictObject({ key, title: label, ...ordering }))
     .max(32)
     .optional(),
-  pages: z.array(view.extend({ ...navigation, area: z.enum(["work", "manage"]).optional(), access })).max(32).default([]),
+  pages: z.array(view.extend({ ...navigation, customSettings: z.literal(true).optional(), area: z.enum(["work", "manage"]).optional(), access })).max(32).default([]),
   slots: z.array(view.extend({ at: z.enum(slotPoints), ...ordering, access })).max(16).default([]),
   directory: z.boolean().optional(),
   knowledgePolicy: z.boolean().optional(),
@@ -181,7 +181,6 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     const path = `operations.${op.key}`;
     if (op.transfers && !op.storage) throw new ContractError(path + ".storage", "文件传输须指定文件空间");
     if (op.stream && op.method !== "POST") throw new ContractError(path + ".stream", "流式操作仅支持 POST", "SDK_STREAM_METHOD");
-    if (op.method === "PUT" && (op.access ?? "platform") !== "platform") throw new ContractError(path + ".access", "PUT 配置操作仅支持平台权限", "SDK_PUT_ACCESS");
     if (op.contract !== "operations." + op.key) throw new ContractError(path + ".contract", "操作契约引用不匹配");
   }
   const used = new Set<string>();

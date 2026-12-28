@@ -192,8 +192,6 @@
   "invalidJson": "Enter valid JSON.",
   "jsonTooLong": "Compact JSON must not exceed 8192 characters.",
   "settingsSaved": "Settings saved.",
-  "pendingValue": "Saved, restart pending",
-  "restartField": "Applies on restart",
   "entryFiles": "Entry files",
   "interfaces": "Interface contracts",
   "rebuildRequired": "Legacy format. Rebuild required.",
