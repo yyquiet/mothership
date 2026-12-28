@@ -36,8 +36,8 @@ export const directoryRelation = pgTable("directory_relations", {
   index("directory_relation_user").on(t.userId),
 ]);
 
-/** A null policy is a deliberate unbind. A null digest retains an invalidated binding and denies access. */
-export type DirectoryPolicy = Pick<DirectorySubject, "kind" | "externalId"> & { sourceId: string; digest: string | null };
+/** A null policy is a deliberate unbind. Unavailable sources must never cascade away a binding. */
+export type DirectoryPolicy = Pick<DirectorySubject, "kind" | "externalId"> & { sourceId: string; digest: string };
 export const resourcePolicy = pgTable("resource_policies", {
   id: uuid().primaryKey().defaultRandom(),
   resourceId: uuid("resource_id").notNull(),

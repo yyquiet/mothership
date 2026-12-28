@@ -131,7 +131,7 @@ test.skipIf(!url)("从 0007 逐步升级，新增运行清理状态时保留 000
   }
 });
 
-test.skipIf(!url)("目录解耦迁移保留有效绑定和历史审计，不恢复旧修订已失效的快照或策略", async () => {
+test.skipIf(!url)("0015 删除目录配置修订列和策略修订字段，保留绑定、空策略与审计", async () => {
   const admin = openDatabase(url!);
   const previous = await mkdtemp(join(tmpdir(), "mothership-from-0014-"));
   try {
@@ -142,24 +142,19 @@ test.skipIf(!url)("目录解耦迁移保留有效绑定和历史审计，不恢�
     for (const { tag } of entries) await copyFile(join(migrationsFolder, tag + ".sql"), join(previous, tag + ".sql"));
     await using database = await temporaryDatabase(url!, admin.client, previous);
     const { db } = database;
-    const id = crypto.randomUUID(), stale = crypto.randomUUID(), digest = "a".repeat(64);
-    await db.execute(sql`insert into directory_sources
-      (id,name,digest,generation,config_revision,active,knowledge_policy,snapshot_digest,snapshot_config,revision)
-      values (${id},'current',${digest},'1','2',true,true,${digest},'2',9),
-             (${stale},'stale',${digest},'1','2',true,true,${digest},'1',9)`);
-    const condition = { sourceId: id, digest, kind: "group", externalId: "sales" };
+    const condition = { sourceId: crypto.randomUUID(), digest: "a".repeat(64), kind: "group", externalId: "sales" };
     const policy = JSON.stringify({ ...condition, configRevision: "2" });
     await db.execute(sql`insert into resource_policies (resource_id,revision,policy) values
-      (gen_random_uuid(),1,${policy}::jsonb), (gen_random_uuid(),2,${JSON.stringify({ ...condition, configRevision: "1" })}::jsonb),
-      (gen_random_uuid(),3,null)`);
+      (gen_random_uuid(),1,${policy}::jsonb), (gen_random_uuid(),2,null)`);
     await db.execute(sql`insert into directory_policy_events (actor_id, resource_id, operation, revision, candidate, fingerprint)
       values ('admin',gen_random_uuid(),'apply',1,${policy}::jsonb,'approved')`);
     await migrate(db, { migrationsFolder });
     await migrate(db, { migrationsFolder });
     const policies = await db.execute(sql`select policy from resource_policies order by revision`);
-    expect(policies.map(row => row.policy)).toEqual([condition, { ...condition, digest: null }, null]);
-    const sources = await db.execute(sql`select snapshot_digest, revision from directory_sources order by name`);
-    expect([...sources]).toEqual([{ snapshot_digest: digest, revision: 9 }, { snapshot_digest: null, revision: 9 }]);
+    expect(policies.map(row => row.policy)).toEqual([condition, null]);
+    const columns = await db.execute(sql`select column_name from information_schema.columns
+      where table_schema = 'public' and table_name = 'directory_sources' and column_name in ('config_revision', 'snapshot_config')`);
+    expect(columns).toHaveLength(0);
     expect((await db.execute(sql`select candidate from directory_policy_events`))[0].candidate).toEqual(JSON.parse(policy));
   } finally {
     await admin.client.end();

@@ -103,7 +103,7 @@ export type KnowledgeSearchResult = { results: KnowledgeSearchHit[] };
 /** A condition narrows existing use grants to one subject in one installed source. */
 export type KnowledgeGroupCondition = { sourceId: string; kind: "group" | "department"; externalId: string };
 /** The host resolves the current provider digest during preview. */
-export type KnowledgeGroupChoice = KnowledgeGroupCondition & { name: string; sourceName: string; digest: string | null };
+export type KnowledgeGroupChoice = KnowledgeGroupCondition & { name: string; sourceName: string; digest: string };
 /** An unavailable binding is retained and distinguishable from an unbound library. */
 export type KnowledgeGroupState = {
   revision: number;
