@@ -9,7 +9,7 @@ import { activationFailure, publicLoadFailure, type LoadFailure } from "../../er
 import type { Row } from "../../repositories/installations";
 import type { Dependencies } from "../../types";
 import { createRuntime } from "../runtime";
-import { inspect, readArchive, saveArchive } from "../archive";
+import { inspect, readArchive, saveArchive, verifyOrRepairArchive } from "../archive";
 import { crc32 } from "node:zlib";
 import { invoke } from "../operations";
 
@@ -437,4 +437,33 @@ test("流式操作满载在 SSE 前返回限流错误，释放重启计数和未
     await worker.close();
     await host.close();
   }
+});
+
+test("回读核对写入结果，既有对象只在缺失或损坏时修复，存储故障不覆盖", async () => {
+  const bytes = pack({ name: "Sample", key: "fixture", version: "1.0.0", contributes: { directory: true } });
+  const { digest } = inspect(bytes);
+  let writes = 0;
+  let state: "missing" | "unavailable" | "corrupt" | "ok" = "missing";
+  const store = {
+    async read() {
+      if (state === "missing" || state === "unavailable") throw new ObjectStoreError(state, "private");
+      const data = state === "ok" ? bytes : bytes.slice(1);
+      return { body: new Response(Buffer.from(data)).body!, metadata: { size: bytes.length, contentType: "application/zip" } };
+    },
+    async put() { writes++; state = "ok"; },
+  } as unknown as Dependencies["objectStore"];
+  const verify = () => verifyOrRepairArchive(store, bytes, digest);
+  await verify();
+  await verify();
+  expect(writes).toBe(1);
+  state = "corrupt";
+  await verify();
+  expect(writes).toBe(2);
+  state = "unavailable";
+  await expect(verify()).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_VERIFICATION_FAILED" });
+  expect(writes).toBe(2);
+  state = "corrupt";
+  const bad = { ...store!, put: async () => ({ size: bytes.length, contentType: "application/zip" }) };
+  await expect(saveArchive(bad, bytes, digest)).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
+  await expect(verifyOrRepairArchive(bad, bytes, digest)).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_REPAIR_FAILED" });
 });
