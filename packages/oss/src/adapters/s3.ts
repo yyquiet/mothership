@@ -1,5 +1,6 @@
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { Readable } from 'node:stream';
+import { finished } from 'node:stream/promises';
 
 import { ObjectStoreError, type ObjectHead, type ObjectStore, type S3Config } from '../types';
 
@@ -87,7 +88,7 @@ function responseStream(body: unknown): ReadableStream<Uint8Array> {
 
 /** Counts bytes while keeping at most the final chunk pending for end-of-stream validation. */
 function checkedBody(source: ReadableStream<Uint8Array>, size: number, signal: AbortSignal | undefined,
-  mode: 'upload' | 'download') {
+  mode: 'upload' | 'download', upstream?: Readable) {
   const lengthError = () => new ObjectStoreError(
     mode === 'upload' ? 'invalid' : 'unavailable',
     mode === 'upload' ? 'Upload length differs from its declared size' : 'Object length differs from its metadata',
@@ -103,10 +104,15 @@ function checkedBody(source: ReadableStream<Uint8Array>, size: number, signal: A
   let sent = 0;
   let last: Uint8Array | undefined;
 
+  const released = Promise.withResolvers<void>();
   function release(cancel: boolean): void {
     active = false;
     signal?.removeEventListener('abort', abort);
-    if (cancel) void reader.cancel().catch(() => {});
+    // Readable.toWeb may finish cancel() before the Node stream completes destroy().
+    if (cancel) {
+      const closed = upstream && finished(upstream, { cleanup: true, writable: false });
+      released.resolve(Promise.allSettled([reader.cancel(), closed]).then(() => {}));
+    } else released.resolve();
     reader.releaseLock();
   }
 
@@ -167,11 +173,13 @@ function checkedBody(source: ReadableStream<Uint8Array>, size: number, signal: A
 
     cancel() {
       if (active) release(true);
+      return released.promise;
     },
   }, { highWaterMark: 0 });
 
   return {
     stream,
+    released: released.promise,
     get complete() { return complete; },
     get failure() { return failure; },
     stop() {
@@ -264,7 +272,8 @@ export function createS3ObjectStore(config: S3Config, transport?: Transport): Ob
       const body = responseStream(result.Body);
       try {
         const metadata = responseHead(result);
-        return { body: checkedBody(body, metadata.size, signal, 'download').stream, metadata };
+        const checked = checkedBody(body, metadata.size, signal, 'download', result.Body instanceof Readable ? result.Body : undefined);
+        return { body: checked.stream, metadata, released: checked.released };
       } catch (error) {
         discardBody(body);
         throw error;

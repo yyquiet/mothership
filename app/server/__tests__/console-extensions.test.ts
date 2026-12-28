@@ -1103,6 +1103,139 @@ test.skipIf(!url)("文件票据：初次或最终身份复核期间撤权，不�
   expect(await (await download(link)).text()).toBe("old");
 });
 
+test.skipIf(!url)("传输清理：停用取消未读及半读下载，等待慢上传和对象回收", async () => {
+  await using f = await packageHost();
+  const { upload, put, get, download } = await transferHost(f);
+  await put((await upload(3)).data.url, "old");
+  const link = (await get("download")).data.url;
+  let canceled = 0;
+  const store = f.objectStore;
+  store.read = async () => ({ metadata: { size: 3, contentType: "application/octet-stream" },
+    body: new ReadableStream({ pull(out) { out.enqueue(Uint8Array.of(1)); }, cancel() { canceled++; } }),
+  });
+  const unread = await download(link);
+  const reader = (await download(link)).body!.getReader();
+  expect((await reader.read()).done).toBe(false);
+  const next = (await upload(3)).data.url;
+  const ready = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>();
+  const write = store.put;
+  let key = "";
+  store.put = async (name, body, options) => {
+    const result = await write(name, body, options);
+    key = name;
+    ready.resolve(options.signal!);
+    await release.promise;
+    return result;
+  };
+  const pending = put(next, "new");
+  const signal = await ready.promise;
+  const status = async () => (await f.host.call(base)).data.items[0];
+  try {
+    expect((await f.host.call(base + "/archives/selection", "PUT", { revision: 1, digest: null })).status).toBe(200);
+    expect(signal.aborted).toBe(true);
+    expect(canceled).toBe(2);
+    await expect(unread.text()).rejects.toThrow();
+    await expect(reader.read()).rejects.toThrow();
+    expect((await status()).runtimeCleanup).toBeDefined();
+  } finally { release.resolve(); }
+  expect((await pending).status).toBe(403);
+  expect(await store.head(key)).toBeNull();
+  const deadline = performance.now() + 2000;
+  while ((await status()).runtimeCleanup && performance.now() < deadline) await Bun.sleep(10);
+  expect((await status()).runtimeCleanup).toBeUndefined();
+});
+
+test.skipIf(!url)("传输清理：受控重启等待下载结束，断连、取消、EOF、失败均释放计数", async () => {
+  await using f = await packageHost();
+  const { upload, put, get, download } = await transferHost(f);
+  f.host.dependencies.restart = () => {};
+  f.permissions["extension.restart"] = "all";
+  await put((await upload(3)).data.url, "old");
+  const link = (await get("download")).data.url;
+  const { bootId, snapshot } = (await f.host.call(base)).data.restart;
+  const attempt = () => f.host.call(base + "/restart", "POST", { requestId: crypto.randomUUID(), bootId, snapshot });
+  const disconnected = new AbortController();
+  const response = await f.host.handle(new Request(origin + link, { signal: disconnected.signal }));
+  expect(await attempt()).toMatchObject({ status: 409, error: { code: "EXTENSION_RESTART_CONFLICT" } });
+  disconnected.abort();
+  await expect(response.text()).rejects.toThrow();
+  await (await download(link)).body!.cancel();
+  expect(await (await download(link)).text()).toBe("old");
+  f.objectStore.read = async () => ({ metadata: { size: 3, contentType: "application/octet-stream" },
+    body: new ReadableStream({ pull() { throw Error("stream failed"); } }) });
+  await expect((await download(link)).text()).rejects.toThrow();
+  expect((await attempt()).status).toBe(200);
+});
+
+test.skipIf(!url)("传输清理：冲突对象删除失败由停用重试，正常版本仍然可读", async () => {
+  await using f = await packageHost();
+  const { upload, put, get } = await transferHost(f);
+  const failed = (await upload(3)).data.url;
+  await put((await upload(3)).data.url, "old");
+  const remove = f.objectStore.delete;
+  const keys: string[] = [];
+  f.objectStore.delete = async (key, signal) => {
+    if (!signal) throw Error("missing deadline");
+    keys.push(key);
+    if (keys.length === 1) {
+      await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+      signal.throwIfAborted();
+    }
+    return remove(key);
+  };
+  expect((await put(failed, "new")).status).toBe(409);
+  expect((await get("legacy")).data.value).toBe("old");
+  expect(keys).toHaveLength(1);
+  expect(await f.objectStore.head(keys[0])).not.toBeNull();
+  expect((await f.host.call(base + "/archives/selection", "PUT", { revision: 1, digest: null })).status).toBe(200);
+  const deadline = performance.now() + 2000;
+  while (await f.objectStore.head(keys[0]) && performance.now() < deadline) await Bun.sleep(10);
+  expect(await f.objectStore.head(keys[0])).toBeNull();
+  expect(keys).toEqual([keys[0], keys[0]]);
+});
+
+test.skipIf(!url)("传输清理：慢读取期间同名对象被替换，交付前拒绝旧票", async () => {
+  await using f = await packageHost();
+  const { upload, put, get, download } = await transferHost(f);
+  await put((await upload(3)).data.url, "old");
+  const link = (await get("download")).data.url;
+  const next = (await upload(3)).data.url;
+  const read = f.objectStore.read;
+  f.objectStore.read = async (...args) => {
+    f.objectStore.read = read;
+    const result = await read(...args);
+    expect((await put(next, "new")).status).toBe(200);
+    return result;
+  };
+  expect((await download(link)).status).toBe(403);
+  expect(await (await download((await get("download")).data.url)).text()).toBe("new");
+});
+
+test.skipIf(!url)("传输清理：索引回滚回收临时对象，提交回执丢失保留生效对象", async () => {
+  await using f = await packageHost();
+  const { upload, put, get } = await transferHost(f);
+  const write = f.objectStore.put;
+  for (const committed of [false, true]) {
+    const next = (await upload(3)).data.url;
+    let key = "";
+    f.objectStore.put = async (name, body, options) => {
+      key = name;
+      const result = await write(name, body, options);
+      const transaction = f.db.transaction.bind(f.db);
+      f.db.transaction = async (...args) => {
+        f.db.transaction = transaction;
+        if (committed) await transaction(...args);
+        throw Error("transaction interrupted");
+      };
+      return result;
+    };
+    expect((await put(next, "new")).ok).toBe(false);
+    expect(!!await f.objectStore.head(key)).toBe(committed);
+    f.objectStore.put = write;
+  }
+  expect((await get("legacy")).data.value).toBe("new");
+});
+
 test.skipIf(!url)("文件票据：先提交者生效，迟到上传不覆盖新文件、不复活已删除文件并清理临时对象", async () => {
   await using f = await packageHost();
   const { upload, put, get, remove } = await transferHost(f);
@@ -1427,7 +1560,22 @@ test.skipIf(!url)("MCP 文件票据：绑定工作台、组织成员、Agent 和
   expect((await download(restored, "A")).status).toBe(403);
   await change(version.root, `/versions/${version.id}/restore`, {}, "POST");
   const active = await issue("A");
+  const read = f.objectStore.read;
+  f.objectStore.read = async () => { throw new ObjectStoreError("unavailable", "offline"); };
+  expect((await download(active, "A")).status).toBe(503);
+  f.objectStore.read = read;
+  const unread = await download(active, "A");
+  const started = Promise.withResolvers<void>();
+  f.objectStore.read = async (_, signal) => {
+    started.resolve();
+    await new Promise(resolve => signal!.addEventListener("abort", resolve, { once: true }));
+    throw new ObjectStoreError("unavailable", "canceled");
+  };
+  const slow = download(active, "A");
+  await started.promise;
   expect((await f.host.call(`${base}/${type.packageKey}/selection`, "PUT", { digest: null, revision: 1 })).status).toBe(200);
+  expect((await slow).status).toBe(403);
+  await expect(unread.text()).rejects.toThrow();
   expect((await download(active, "A")).status).toBe(403);
 }, 30_000);
 

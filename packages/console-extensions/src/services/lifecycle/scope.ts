@@ -12,7 +12,9 @@ export class GenerationScope {
 
   own(kind: Resource, run: Release["run"]) {
     this.signal.throwIfAborted();
-    this.releases.add({ kind, run });
+    const release = { kind, run };
+    this.releases.add(release);
+    return () => { this.releases.delete(release); };
   }
 
   /** 同步撤销入口，再并行等待。超时的释放仍在执行，重试只等待它，不能再启动一份。 */

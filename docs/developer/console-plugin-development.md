@@ -143,6 +143,8 @@ async function prepare({ storage, input }) {
 
 上传票据绑定申请时的文件版本。同一路径的两次上传如果基于同一版本，只有先提交的会生效。申请后文件被创建、覆盖或删除，旧票据提交时返回 `409 EXTENSION_FILE_VERSION_CONFLICT`。请先核对当前文件，再决定是否重新申请上传，不要自动重试。普通 `storage.write()` 覆盖语义不变。
 
+请求断连或扩展停用会取消在途传输。上传中断后先核实当前文件，索引可能已经提交。下载应读到结束，放弃时取消响应体或中止请求。下载尚未结束时，受控重启会返回冲突。
+
 有读权限的操作和任务可用 `storage.stat(path)` 获取字节数 `{ size }`，文件缺失返回 `null`。只有声明 `transfers: true` 的操作可用 `storage.createDownloadTicket(path)` 申请下载。申请下载需要读权限，申请上传需要写权限且操作不能是 GET。定时任务不签票。
 
 ### MCP 资源的只读文件

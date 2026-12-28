@@ -275,7 +275,7 @@ export function createRuntime(deps: Dependencies) {
             const { subject, transfer } = tickets.resolve(token, request.method, item.id, item.generation);
             if (subject.kind !== "resource" || subject.key !== r.key || subject.binding !== binding || transfer.method !== "GET" || !deps.objectStore)
               throw invalidTicket();
-            const response = await transferFile(deps.objectStore, repo.files, item, transfer, request, async () => {
+            const response = await transferFile(deps.objectStore, repo.files, item, transfer, request, item.scope, manage.trackStream, async () => {
               await authorize();
               tickets.resolve(token, request.method, item.id, item.generation);
             });
@@ -516,7 +516,7 @@ export function createRuntime(deps: Dependencies) {
       };
       await authorize();
       if (transfer.method === "PUT") tickets.consume(token, ticket);
-      return transferFile(deps.objectStore, repo.files, row, transfer, request, async () => {
+      return transferFile(deps.objectStore, repo.files, row, transfer, request, item.scope, manage.trackStream, async () => {
         await authorize();
         if (transfer.method === "GET") tickets.resolve(token, request.method, id, item.generation);
       });

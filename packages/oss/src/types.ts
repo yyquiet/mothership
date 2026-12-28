@@ -20,7 +20,11 @@ export interface ObjectStore {
   put(key: string, body: Uint8Array | ReadableStream<Uint8Array>, options: {
     size: number; contentType: string; signal?: AbortSignal;
   }): Promise<ObjectHead>;
-  read(key: string, signal?: AbortSignal): Promise<{ body: ReadableStream<Uint8Array>; metadata: ObjectHead }>;
+  read(key: string, signal?: AbortSignal): Promise<{
+    body: ReadableStream<Uint8Array>; metadata: ObjectHead;
+    /** Stream errors can precede completion of asynchronous transport cancellation. */
+    released?: Promise<void>;
+  }>;
   head(key: string, signal?: AbortSignal): Promise<ObjectHead | null>;
   /** 按前缀逐页读取对象键。调用方提供授权范围，不能传入空前缀。 */
   list(prefix: string, signal?: AbortSignal): AsyncIterable<string>;
