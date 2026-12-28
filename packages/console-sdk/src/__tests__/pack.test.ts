@@ -406,3 +406,23 @@ test("仅由提供方使用的服务别名也参与引用检查", () => {
   expect(() => build()).toThrow("services.consumes.upstream");
   expect(() => build(["upstream"], "brand.index")).toThrow("服务不能调用自身");
 });
+
+test("资源表单数量和文案在构建与上传时一致检查，保留合法描述原文", () => {
+  const fields = Object.fromEntries(Array.from({ length: 16 }, (_, i) => ["field" + i, "标题"]));
+  const resource = { key: "report", title: "报表", description: " 报表查询 ", tool: "query", protocol: 1, fields, inputs: fields };
+  const build = (extra: object) => pack({ ...base, contributes: { resources: [{ ...resource, ...extra }] } }, server);
+  const bytes = build({});
+  expect(unpack(bytes).manifest.resources[0]).toEqual(resource);
+  const files = unzipSync(bytes);
+  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+  const tooMany = { ...fields, last: "末项" };
+  for (const extra of [{ fields: tooMany }, { inputs: tooMany }, { title: "报\n表" }, { description: "  " },
+    { description: "a\0b" }, { inputs: { q: "a\tb" } }, { fields: { name: "a\rb" } }]) {
+    const error = expect.objectContaining({ code: "SDK_TOOL_INVALID" });
+    expect(() => build(extra)).toThrow(error);
+    raw.resources = [{ ...resource, ...extra }];
+    const changed = zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 });
+    expect(() => unpack(changed)).toThrow(error);
+  }
+  expect(() => build({ inputs: { "bad-key": "非法" } })).toThrow(expect.objectContaining({ code: "SDK_MANIFEST_INVALID" }));
+});

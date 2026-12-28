@@ -41,11 +41,14 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     expect(JSON.stringify(invalid)).not.toContain("private");
     // 改写 SDK 的首个无压缩条目，保持两处 CRC 一致，单独测试清单拒绝原因。
     for (const [original, replacement, code, expectedParams] of [
+      ['"description":"demo"', '"description":"    "', "EXTENSION_TOOL_INVALID", undefined],
       ['"format":2', '"format":1', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
       ['"name":"Sample"', '"host":"secret"', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
       ['"fixture"', '"INVALID"', "EXTENSION_CONTRACT_INVALID", { location: "manifest.json" }],
     ] as const) {
-      const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", version: "1.0.0", contributes: { directory: true } }));
+      const resource = { key: "report", title: "Report", description: "demo", tool: "query", protocol: 1, fields: {}, inputs: {} };
+      const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", version: "1.0.0",
+        contributes: { resources: [resource] } }, "export function activate(){}"));
       const offset = bytes.indexOf(original);
       expect(offset).toBeGreaterThan(0);
       bytes.write(replacement, offset);

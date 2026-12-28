@@ -142,6 +142,12 @@ export function isSupportedManifest(manifest: Manifest): boolean {
   }
 }
 
+// 文案检查不改写原始描述，避免合法 ZIP 的摘要发生变化。
+function validResourceText(value: string) {
+  // oxlint-disable-next-line no-control-regex -- 资源文案不允许 C0 控制字符。
+  return /^[^\u0000-\u001f]+$/.test(value.trim());
+}
+
 /** 打包与加载应用完全相同的声明、能力与入口约束。 */
 export function validateManifest(input: unknown, server?: string, web?: string): Manifest {
   if (!input || typeof input !== "object" || !("format" in input) || input.format !== 2)
@@ -199,6 +205,11 @@ export function validateManifest(input: unknown, server?: string, web?: string):
   for (const offer of Object.values(m.services?.provides ?? {}))
     for (const alias of offer.services ?? []) used.add(alias);
   for (const resource of m.resources) {
+    if (!validResourceText(resource.title) || !validResourceText(resource.description) ||
+      [resource.fields, resource.inputs].some(form => {
+        const labels = Object.values(form);
+        return labels.length > 16 || !labels.every(validResourceText);
+      })) throw new ContractError("resources." + resource.key, "Invalid resource tool declaration", "SDK_TOOL_INVALID");
     if (!resource.storage) continue;
     const { space } = resource.storage;
     const path = `resources.${resource.key}.storage`;

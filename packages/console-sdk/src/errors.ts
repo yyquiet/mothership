@@ -13,6 +13,7 @@ const diagnostics = {
   SDK_STREAM_METHOD: "Use POST for streaming operations.",
   SDK_DUPLICATE_KEY: "Duplicate declaration key.",
   SDK_DIRECTORY_REQUIRED: "The policy requires a directory source.",
+  SDK_TOOL_INVALID: "Check resource text and the 16-field limit for each form.",
   SDK_GET_INPUT: "GET operations do not accept input.",
   SDK_PUT_ACCESS: "PUT configuration operations require platform access.",
   SDK_ENTRY_MISMATCH: "The entry files do not match the manifest.",

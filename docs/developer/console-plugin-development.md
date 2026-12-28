@@ -324,7 +324,7 @@ TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/consol
 
 ## 只读资源与 Agent
 
-[报表工具](../../examples/console-extensions/enterprise/server.mjs) 的 `resources.report({protocol,definition,input,signal})` 收到已授权发布版本的协议号、定义、用户输入和取消信号。`fields` 定义管理员表单，`inputs` 定义调用参数，键对应必填字符串，值是界面标签。两者各最多 16 项。tool 是 MCP 名称，description 描述用途。返回纯文本，最多 65536 字符，10 秒超时。修改工具语义要提升 protocol。
+[报表工具](../../examples/console-extensions/enterprise/server.mjs) 的 `resources.report({protocol,definition,input,signal})` 收到已授权发布版本的协议号、定义、用户输入和取消信号。`fields` 定义管理员表单，`inputs` 定义调用参数，键对应必填字符串，值是界面标签。两者各最多 16 项。构建和导入都会检查表单数量，标题、描述和字段标签去掉首尾空白后必须非空且不含控制字符。tool 是 MCP 名称，description 描述用途。返回纯文本，最多 65536 字符，10 秒超时。修改工具语义要提升 protocol。
 
 工具列表和调用沿用发布时的名称和参数。换包、回选和重装不比较业务协议。扩展自行处理旧数据，示例只接受 `protocol === 1`，其他版本在调用时失败。表单标签可以调整。变更字段键、输入键、工具名或协议号后，旧草稿需按新表单编辑保存，旧版本不能直接复制为草稿。
 

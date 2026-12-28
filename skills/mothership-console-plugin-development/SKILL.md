@@ -40,7 +40,7 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 - **API**。`contributes.operations` 使用严格 Zod 对象声明输入输出，GET 不传输入。`server.mjs` 命名导出 `activate({installationId})`，返回 `{handlers:{键:函数},resources:{键:函数},dispose?}`，只保留用到的项。激活期不写业务数据。使用 SDK 的 `/server` 与 `/web` 类型入口核对签名。
 - **配置**。`config` 按字段声明 title、type、scope。平台、组织、用户独立，secret 不回显。handler 接收 `{actor,input,config,secrets,signal}`。`await config.read()` 返回 revision、values、configured。同一次调用的配置和密钥使用同一修订。服务端只读。自定义页面设置 `customSettings: true`，通过 Web `await config.update(scope, revision, patch)` 保存，下一次调用即生效。服务端按实际归属声明并用 `await secrets.get(key)` 读取密钥：平台操作和定时任务仅读平台密钥，`authenticated` 仅读当前用户密钥，`organization` 和 `organizationAdmin` 仅读当前组织密钥。不为跨范围访问把用户或组织密钥提升到平台；密钥不得进入清单、日志、响应或工具参数。`requires` 只能收紧对应范围内的动作，不能替代资源授权。
 - **目录与范围**。声明 `"directory":true`，需要约束知识库再加 `"knowledgePolicy":true`。此包不声明 config。管理员在「组织与访问 → 企业目录」导入完整快照，显式映射用户、组织、部门与组，使用递增 revision 和 expiresAt。在知识库授权与引用中预览并确认策略。策略只能收窄已有 ACL。组织关系与角色由平台管理。
-- **只读资源**。例如 `"resources":[{"key":"report","title":"报表","protocol":1,"fields":{"title":"标题"},"inputs":{"period":"周期"},"tool":"report","description":"生成报表"}]`。在 `resources.report({definition,input,signal})` 中用冻结的 definition 和本次 input 返回文本。限制为每类一个只读工具、每张表单最多 16 个必填字符串、10 秒、65536 字符。工具语义变化要更新 protocol。验证直接调用与 Agent 分别使用当前和固定版本。
+- **只读资源**。例如 `"resources":[{"key":"report","title":"报表","protocol":1,"fields":{"title":"标题"},"inputs":{"period":"周期"},"tool":"report","description":"生成报表"}]`。在 `resources.report({protocol,definition,input,signal})` 中用冻结的 definition 和本次 input 返回文本。限制为每类一个只读工具、每张表单最多 16 个必填字符串、10 秒、65536 字符。构建时检查表单数量、标题、字段标签与描述，文案去掉首尾空白后必须非空且不含控制字符。工具语义变化要更新 protocol。验证直接调用与 Agent 分别使用当前和固定版本。
 
 ## 验证和交付
 

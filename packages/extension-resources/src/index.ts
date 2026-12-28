@@ -3,7 +3,7 @@ import { createResourceService } from "./services/resources";
 import { createResourceRuntime } from "./services/runtime";
 import type { ExtensionResourceDependencies } from "./types";
 
-export { resourceDeclarationSchema, type ResourceRegistration, type ResourceRegistry, type ExtensionResourceDependencies } from "./types";
+export type { ResourceRegistration, ResourceRegistry, ExtensionResourceDependencies } from "./types";
 export type { ResourceDeclaration, ResourceProtocol, ResourceType, ResourceDraft, ResourceDefinition } from "../contracts";
 
 /** Registers shared publication routes and exposes only scoped readers and direct execution to other modules. */
