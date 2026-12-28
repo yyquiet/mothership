@@ -127,7 +127,6 @@
   "confirmDirectoryRestrictions": "Confirm directory restrictions",
   "removeDirectoryRestrictions": "Remove directory restrictions",
   "artifact": "Artifact",
-  "configRevision": "· Config revision",
   "onlyChangesForActiveMembersAre": "Only changes for active members are shown. Library activation and version status apply independently.",
   "losingAccess": "Losing access",
   "gainingAccess": "Gaining access",

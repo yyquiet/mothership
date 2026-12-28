@@ -30,9 +30,9 @@ export function createKnowledgeGroupPolicy(deps: KnowledgeDependencies,
     const sources = await repository.sources();
     const options = sources.flatMap(({ source, available }) => !available || !source.knowledgePolicy ? [] :
       source.subjects.map(item => ({ ...item, sourceId: source.id, sourceName: source.name,
-        configRevision: source.configRevision, digest: source.digest })));
+        digest: source.digest })));
     const live = previous && options.find(option => same(option, previous)
-      && option.digest === previous.digest && option.configRevision === previous.configRevision);
+      && option.digest === previous.digest);
     if (!proposal) {
       const policy = live || (previous && { ...previous, name: previous.externalId,
         sourceName: sources.find(row => row.source.id === previous.sourceId)?.source.name ?? previous.sourceId });
@@ -42,7 +42,7 @@ export function createKnowledgeGroupPolicy(deps: KnowledgeDependencies,
     const selected = proposal.policy && options.find(option => same(option, proposal.policy!));
     if (proposal.policy && !selected) throw changed();
     const candidate: DirectoryPolicy | null = selected ? {
-      sourceId: selected.sourceId, digest: selected.digest, configRevision: selected.configRevision,
+      sourceId: selected.sourceId, digest: selected.digest,
       kind: selected.kind, externalId: selected.externalId,
     } : null;
     if (!deps.dependencyReferences) throw new KnowledgeError(503, "无法核对 Agent 与插件引用", "knowledge_references_unavailable");
@@ -60,7 +60,7 @@ export function createKnowledgeGroupPolicy(deps: KnowledgeDependencies,
       if (!was && next) gained.push(member);
     }
     const relevant = sources.filter(({ source }) => source.id === previous?.sourceId || source.id === candidate?.sourceId)
-      .map(({ source, available }) => [source.id, source.revision, source.generation, source.digest, source.configRevision, available, source.knowledgePolicy]);
+      .map(({ source, available }) => [source.id, source.revision, source.generation, source.digest, available, source.knowledgePolicy]);
     const fingerprint = createHash("sha256").update(JSON.stringify([entry.revision, revision, previous, candidate,
       relevant, references, audience, lost, gained])).digest("hex");
     const event = { actorId: actor.userId, resourceId, previous, candidate, fingerprint };

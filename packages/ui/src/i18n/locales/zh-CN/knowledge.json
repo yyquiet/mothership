@@ -127,7 +127,6 @@
   "confirmDirectoryRestrictions": "确认修改企业目录限制",
   "removeDirectoryRestrictions": "解除目录限制",
   "artifact": "制品",
-  "configRevision": "· 配置修订",
   "onlyChangesForActiveMembersAre": "以下仅列当前有效成员的授权变化，知识库启停和版本状态仍独立生效。",
   "losingAccess": "失去访问",
   "gainingAccess": "新增访问",

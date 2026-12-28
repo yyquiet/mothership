@@ -1310,6 +1310,39 @@ async function resourceDownloads(f: Awaited<ReturnType<typeof packageHost>>) {
   return { ...enterprise, bindings, resources, app, api, publish, change };
 }
 
+test.skipIf(!url)("目录插件修改普通配置后重启保留快照，停用提交时立即撤销目录", async () => {
+  await using f = await packageHost();
+  const { identity, cookie, request } = await enterpriseFixture(f.db);
+  const app = createApp(identity.plugin);
+  const directory = "/api/enterprise-directories";
+  const state = async () => (await (await request(app, directory, { cookie })).json()).data[0];
+  const restart = async () => { await f.host.close(); f.host = await f.boot(); };
+  const result = await f.upload(pack({ key: "mixed-directory", version: "1.0.0", name: "目录与报表",
+    config: { title: { type: "string", title: "报表标题" } }, contributes: { directory: true, knowledgePolicy: true } }));
+  expect(result.status, result.text).toBe(200);
+  const { id, revision } = result.data;
+  await restart();
+  const { generation } = await state();
+  const snapshot = { revision: 1, expiresAt: new Date(Date.now() + 60000).toISOString(), users: [], groups: [], departments: [] };
+  const upload = () => request(app, directory + "/" + id + "/snapshot", {
+    method: "PUT", cookie, body: { generation, snapshot },
+  });
+  expect((await upload()).status).toBe(200);
+  const config = "/api/v1/extensions/" + id + "/configurations/platform";
+  const save = () => f.host.call(config, "PUT", { revision: 0, values: { title: "周报" } }, { "X-Mothership-Generation": generation });
+  expect((await Promise.all([save(), save()])).map(r => r.status).sort()).toEqual([200, 409]);
+  expect(await state()).toMatchObject({ available: true, generation, revision: 1 });
+  await restart();
+  const after = await state();
+  expect(after).toMatchObject({ available: true, revision: 1 });
+  expect(after.generation).not.toBe(generation);
+  expect((await upload()).status).toBe(409);
+  expect((await f.host.call(config, "GET", undefined, { "X-Mothership-Generation": after.generation })).data)
+    .toMatchObject({ revision: 1, values: { title: "周报" } });
+  expect((await f.host.call(base + "/mixed-directory/selection", "PUT", { digest: null, revision })).status).toBe(200);
+  expect(await state()).toMatchObject({ active: false, available: false });
+});
+
 test.skipIf(!url)("重新启用恢复最后成功运行的包，忽略未生效的换版和卸载前的记录", async () => {
   await using f = await packageHost();
   const bundle = (version: string) => pack({ key: "resume", name: "便签", version, contributes: {
