@@ -475,3 +475,8 @@ test("回读核对写入结果，既有对象只在缺失或损坏时修复，�
   await expect(saveArchive(bad, bytes, digest)).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
   await expect(verifyOrRepairArchive(bad, bytes, digest)).rejects.toMatchObject({ code: "EXTENSION_ARCHIVE_REPAIR_FAILED" });
 });
+
+test("已移除的 PUT 配置诊断仍可在历史加载记录中展示", () => {
+  const code = "EXTENSION_SDK_PUT_ACCESS";
+  expect(publicLoadFailure({ code })).toEqual({ code });
+});

@@ -426,3 +426,11 @@ test("资源表单数量和文案在构建与上传时一致检查，保留合�
   }
   expect(() => build({ inputs: { "bad-key": "非法" } })).toThrow(expect.objectContaining({ code: "SDK_MANIFEST_INVALID" }));
 });
+
+test("旧 PUT 操作由当前清单拒绝，不进入专用权限分支", () => {
+  const legacy = { ...ask.contributes.operations[0], method: "PUT" as const };
+  expect(() => pack({ ...base, contributes: {
+    // @ts-expect-error PUT 配置入口已移除
+    operations: [legacy],
+  } }, server)).toThrow(expect.objectContaining({ code: "SDK_MANIFEST_INVALID" }));
+});
