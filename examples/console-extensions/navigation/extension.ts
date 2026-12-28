@@ -1,10 +1,10 @@
 import { defineExtension } from "@mothership/console-sdk";
 
 export default defineExtension({
-  key: "acme-observability", name: "导航示例", version: "1.1.1", author: "Mothership examples",
+  key: "acme-observability", name: "导航示例", version: "1.1.2", author: "Mothership examples",
   entry: { web: "web.mjs" },
   description: "在工作区、管理区和账号菜单增加入口。",
-  changelog: "增加工作区快捷操作和个人偏好。",
+  changelog: "按当前 SDK 重新构建，保存个人和团队配置后立即生效。",
   config: {
     shortcut: { type: "string", title: "快捷操作名称", scope: "user" },
     team: { type: "boolean", title: "显示团队提示", scope: "organization", default: true },
@@ -13,7 +13,7 @@ export default defineExtension({
     "en-US": {
       name: "Navigation example", description: "Adds workspace, administration and account menu entries.",
       "groups.tools": "Tools", "pages.shortcuts": "Shortcuts", "slots.help": "Navigation help",
-      changelog: "Added workspace shortcuts and personal settings.",
+      changelog: "Rebuilt for the current SDK. Personal and team settings take effect on save.",
       "groups.observability": "Observability", "pages.team": "Team", "pages.settings": "Team settings",
       "pages.overview": "Overview", "pages.audit": "Audit log", "pages.sources": "Data sources", "slots.profile": "Account help",
       "config.shortcut": "Shortcut name", "config.team": "Show team hints",
