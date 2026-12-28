@@ -1,4 +1,4 @@
-import { entryScopes, storageSpace } from "@mothership/console-sdk/web";
+import { entryScopes } from "@mothership/console-sdk/web";
 import { translate } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import type { Manifest } from "@mothership/console-sdk";
@@ -56,7 +56,7 @@ export function addedStoragePermissions(previous: Manifest | undefined, next: Ma
     const result = new Map<string, { space: string; permissions: FilePermission[] }>();
     if (!m) return result;
     for (const area of ["operations", "schedules"] as const) for (const entry of m[area] ?? []) {
-      const space = storageSpace(entry.storage);
+      const space = entry.storage?.space;
       if (!space) continue;
       const permissions = m.capabilities?.storage?.[space]?.permissions ?? [];
       const allowed: FilePermission[] = "method" in entry && entry.method === "GET" ? permissions.filter(p => p === "read") : [...permissions];

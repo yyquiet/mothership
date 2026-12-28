@@ -205,7 +205,7 @@ export function Review({ current, candidate }: Change) {
         {m.description && <p>{extensionText(m.locales, currentLanguage(), "description", m.description)}</p>}
         {m.changelog && <p>{extensionText(m.locales, currentLanguage(), "changelog", m.changelog)}</p>}
         <div>{t("extensions.entryFiles")}{t("common.colon")}{Object.values(m.entry).join(", ") || t("common.none")}</div>
-        {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")}){v.purpose && " · " + v.purpose}</div>)}
+        {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")})</div>)}
         {!!Object.keys(m.services?.consumes ?? {}).length && <Alert type="warning" showIcon title={t("extensions.automaticBackgroundAccess")} />}
         {Object.entries(m.services?.consumes ?? {}).map(([alias, s]) =>
           <div key={alias}>{alias} · {s.contract} ({s.methods.join(", ")})</div>)}

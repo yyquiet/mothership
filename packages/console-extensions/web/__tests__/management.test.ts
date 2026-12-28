@@ -71,10 +71,10 @@ test("show explicit group moves, removed entries, fallback and top-level placeme
 test("同一文件空间升级提示新增写入和删除权限，不误报顺序变化、收窄或只读入口", () => {
   const manifest = (permissions: ("read" | "write" | "delete")[]) => unpack(pack({
     key: "docs", name: "文档", version: "1.0.0",
-    capabilities: { storage: { docs: { purpose: "文档", permissions } } },
+    capabilities: { storage: { docs: { permissions } } },
     contributes: {
-      operations: [{ key: "list", method: "GET", storage: "docs", output: z.strictObject({}) }],
-      schedules: [{ key: "index", title: "更新", cron: "0 2 * * *", storage: "docs" }],
+      operations: [{ key: "list", method: "GET", storage: { space: "docs" }, output: z.strictObject({}) }],
+      schedules: [{ key: "index", title: "更新", cron: "0 2 * * *", storage: { space: "docs" } }],
     },
   }, "export function activate(){}")).manifest;
   const old = manifest(["read"]), next = manifest(["read", "write", "delete"]);
@@ -85,18 +85,18 @@ test("同一文件空间升级提示新增写入和删除权限，不误报顺�
 
 test("按操作比较 GET 转写入、换空间和流式转普通操作，不把同名任务算作扩权", () => {
   const output = z.strictObject({});
-  const space = { purpose: "文档", permissions: ["read", "write", "delete"] as ("read" | "write" | "delete")[] };
+  const space = { permissions: ["read", "write", "delete"] as ("read" | "write" | "delete")[] };
   const manifest = (after: boolean) => unpack(pack({
     key: "reports", name: "报告", version: "1.0.0",
     capabilities: { storage: { docs: space, logs: space } },
     services: { consumes: { search: { contract: "docs.search", methods: { find: { output } } } } },
     contributes: {
       operations: [
-        { key: "report", method: after ? "POST" : "GET", models: after ? true : undefined, services: ["search"], storage: "docs", output },
-        { key: "query", method: "POST", ...(!after && { stream: true as const }), models: true as const, services: after ? ["search"] : undefined, storage: after ? "logs" : "docs", output },
-        { key: "read", method: "GET", storage: "docs", services: ["search"], output },
+        { key: "report", method: after ? "POST" : "GET", models: after ? true : undefined, services: ["search"], storage: { space: "docs" }, output },
+        { key: "query", method: "POST", ...(!after && { stream: true as const }), models: true as const, services: after ? ["search"] : undefined, storage: { space: after ? "logs" : "docs" }, output },
+        { key: "read", method: "GET", storage: { space: "docs" }, services: ["search"], output },
       ],
-      schedules: [{ key: "report", cron: "0 6 * * *", models: true as const, services: ["search"], storage: "docs", title: "日报" }],
+      schedules: [{ key: "report", cron: "0 6 * * *", models: true as const, services: ["search"], storage: { space: "docs" }, title: "日报" }],
     },
   }, "export function activate(){}")).manifest;
   const old = manifest(false), next = manifest(true);

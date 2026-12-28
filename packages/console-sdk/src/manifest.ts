@@ -1,13 +1,12 @@
 import { SdkError } from "./errors";
 import { Cron } from "croner";
-import { storageSpace } from "./entries";
 import { z } from "zod";
 import { key, label, version, aliases, definitions, checkDefinitions } from "./definitions";
 import { ContractError, safeField as field } from "./schema";
 
 const slotPoints = ["knowledge.detail.tabs", "header.actions", "account.menu"] as const;
 const models = z.literal(true).optional();
-const storage = z.union([key, z.strictObject({ space: key, optional: z.literal(true) })]).optional();
+const storage = z.strictObject({ space: key, optional: z.literal(true).optional() }).optional();
 const permissions = z
   .array(z.string().regex(/^[a-zA-Z]+\.[a-zA-Z]+$/))
   .max(32)
@@ -174,7 +173,7 @@ export function validateManifest(input: unknown, server?: string, web?: string):
   if (m.capabilities?.storage && !m.schedules && !m.operations.length && !m.resources.some(r => r.storage))
     throw new ContractError("capabilities.storage", "文件需要服务端操作、定时任务或只读资源", "SDK_STORAGE_REQUIRED");
   for (const item of [...m.operations, ...(m.schedules ?? [])]) {
-    const space = storageSpace(item.storage);
+    const space = item.storage?.space;
     if (space && !Object.hasOwn(m.capabilities?.storage ?? {}, space)) throw new ContractError(item.key + ".storage", "未声明文件空间");
   }
   for (const op of m.operations) {

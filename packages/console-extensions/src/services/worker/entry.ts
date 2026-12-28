@@ -53,10 +53,9 @@ class Execution {
     const request = this.request.bind(this);
     const files: Invocation["storage"] = storage ? {
       read: path => request("read", path), readBytes: path => request("readBytes", path),
-      exists: path => request("exists", path), list: (dir = "") => request("list", dir),
+      stat: path => request("stat", path), list: (dir = "") => request("list", dir),
       write: (path, data) => request("write", path, data), delete: path => request("delete", path),
       ...(message.transfers && {
-        stat: path => request("stat", path),
         createUploadTicket: (path, size) => request("upload", path, size),
         createDownloadTicket: path => request("download", path),
       }),

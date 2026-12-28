@@ -45,7 +45,7 @@ docker compose --env-file deploy/private/compose.env -f compose.yaml restart mot
 
 **破坏性变更**　格式 1 和含 `host` 的格式 2 ZIP 都无法安装、重选或启动。预检和启动会报告 `EXTENSION_SDK_ARCHIVE_FORMAT`。历史安装和授权可查看，旧授权可撤销。无需卸载或清理数据。
 
-1. 按[入口和依赖](../developer/console-plugin-development.md#入口和依赖)移除旧字段，把服务别名和模型调用范围写在实际入口上。旧 `dependencies`、消费方 `optional` 等声明会被严格校验拒绝。移除配置字段 apply，改用页面 config.update 保存。保存后新调用立即读取新值，确认插件无需依赖重启生效。保留安装键、配置类型和资源协议，递增插件自身版本。
+1. 按[入口和依赖](../developer/console-plugin-development.md#入口和依赖)移除旧字段，把服务别名和模型调用范围写在实际入口上。旧 `dependencies`、消费方 `optional` 等声明会被严格校验拒绝。文件空间删除 `purpose`，用 `storage: { space: "docs" }` 绑定，用 `stat(path)` 判断存在。移除配置字段 `apply`，改用页面 `config.update` 保存。保存后新调用立即读取新值，确认插件无需依赖重启生效。保留安装键、配置类型和资源协议，递增插件自身版本。
 2. 从目标部署的仓库根目录执行 `bun run extension:pack <扩展目录> <输出路径.zip>`。在测试副本核对预检、权限和摘要。确认后重启，再检查代次、模型授权、文件和任务。旧包不会自动回退。
 3. 回退控制层时按[成套恢复步骤](#文件索引升级与控制层降级)同时恢复镜像、数据库、对象和密钥。仅在当前契约内换包可直接选用可用的历史版本。
 

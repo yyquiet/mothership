@@ -5,7 +5,7 @@ import { ContractError, safeField } from "./schema";
 export const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).refine(k => !Object.hasOwn(Object.prototype, k));
 export const label = z.string().trim().min(1).max(120);
 export const version = z.string().max(64).refine(v => valid(v) === v);
-const purpose = z.string().trim().min(1).max(500);
+const description = z.string().trim().min(1).max(500);
 const scope = z.enum(["platform", "organization", "user"]);
 const common = { title: label, scope: scope.default("platform"), required: z.boolean().optional() };
 const options = z.array(label).min(1).max(100).refine(values => new Set(values).size === values.length);
@@ -32,7 +32,7 @@ export function accepts(field: ConfigField, value: unknown) {
   }
 }
 export const aliases = z.array(key).min(1).max(64).refine(v => new Set(v).size === v.length).optional();
-const space = z.strictObject({ purpose: purpose.optional(), permissions: z.array(z.enum(["read", "write", "delete"])).min(1).max(3).refine(v => new Set(v).size === v.length) });
+const space = z.strictObject({ permissions: z.array(z.enum(["read", "write", "delete"])).min(1).max(3).refine(v => new Set(v).size === v.length) });
 const service = z.strictObject({ contract: z.string().regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/).max(128),
   methods: z.array(safeField).min(1).max(64).refine(v => new Set(v).size === v.length) });
 const securedService = service.extend({
@@ -44,7 +44,7 @@ const provider = securedService.extend({ services: aliases });
 
 export const definitions = {
   name: label,
-  description: purpose.optional(),
+  description: description.optional(),
   changelog: z.string().max(65536).optional(),
   locales: z.record(z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]+)*$/), z.record(z.string().regex(/^[\w.-]{1,150}$/), z.string().max(4096))).optional(),
   config: z.record(safeField, configField).default({}),

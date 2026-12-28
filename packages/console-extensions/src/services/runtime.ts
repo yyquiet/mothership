@@ -291,11 +291,11 @@ export function createRuntime(deps: Dependencies) {
             const result = await item.worker!.channel.request({ kind: "resource", key: r.key, definition, input },
               AbortSignal.any([signal, item.scope.signal]), storage && workspace ? active => {
                 const issue = tickets.issuer({ kind: "resource", id: item.id, generation: item.generation, key: r.key, ...workspace });
-                const files = storageFor(deps.objectStore, repo.files, item, active, false, item.manifest, storage.space, issue)!;
+                const files = storageFor(deps.objectStore, repo.files, item, active, false, item.manifest, storage, issue)!;
                 // 只暴露已核验空间的只读操作，不注册通用读写代理。
                 return { authorize, resourceStorage: {
                   list: files.list, read: files.read, readBytes: files.readBytes,
-                  stat: files.stat!, createDownloadTicket: files.createDownloadTicket!,
+                  stat: files.stat, createDownloadTicket: files.createDownloadTicket!,
                 } };
               } : undefined);
             if (typeof result !== "string") throw new ExtensionError(502, "资源返回格式无效", "EXTENSION_OUTPUT_INVALID");

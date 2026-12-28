@@ -10,7 +10,7 @@ const page = { ...base, contributes: { pages: [{ key: "settings", title: "Sample
 const server = 'throw Error("静态检查不能执行入口"); export function activate(){}';
 const web = "export function register(){}";
 const models = { chat: { name: "问答", purpose: "摘要", type: "chat" as const, stream: false } };
-const storage = { docs: { purpose: "文档", permissions: ["read" as const] } };
+const storage = { docs: { permissions: ["read" as const] } };
 const ask = defineExtension({ ...base, contributes: { operations: [
   { key: "ask", method: "POST", input: z.strictObject({ query: z.string().min(1), limit: z.int().min(1).optional() }),
     output: z.strictObject({ hits: z.array(z.strictObject({ label: z.enum(["a", "b"]).nullable() })).max(2) }) },
@@ -28,9 +28,9 @@ test("模型能力按入口声明一次，独立于输出方式和文件空间",
         { key: "live", method: "POST", stream: true, models: true as const, output },
         { key: "search", method: "POST", models: true as const, output },
         { key: "progress", method: "POST", stream: true, output },
-        { key: "upload", method: "POST", storage: "docs", transfers: true, output },
+        { key: "upload", method: "POST", storage: { space: "docs" }, transfers: true, output },
       ],
-      schedules: [{ key: "daily", title: "日报", cron: "0 8 * * *", storage: "docs" }],
+      schedules: [{ key: "daily", title: "日报", cron: "0 8 * * *", storage: { space: "docs" } }],
     },
   });
   const m = unpack(pack(spec, "export function activate(){}")).manifest;
@@ -39,7 +39,7 @@ test("模型能力按入口声明一次，独立于输出方式和文件空间",
   expect(m.capabilities).not.toHaveProperty("scheduler");
   expect(m.operations[1]?.models).toBe(true);
   expect(m.operations[3]?.models).toBeUndefined();
-  expect(m.schedules?.[0]?.storage).toBe("docs");
+  expect(m.schedules?.[0]?.storage).toEqual({ space: "docs" });
   const entries = entryScopes(m);
   expect(entries["operations.search"]).toEqual(["models"]);
   expect(entries["schedules.daily"]).toEqual(["storage.docs"]);
@@ -274,7 +274,7 @@ test("流式操作和模型限 POST，文件授权校验到空间", () => {
     const op = { ...ask.contributes.operations[1], method };
     expect(() => pack({ ...base, contributes: { operations: [op] } }, server)).toThrow("POST");
   }
-  const op = { ...ask.contributes.operations[0], storage: "missing" };
+  const op = { ...ask.contributes.operations[0], storage: { space: "missing" } };
   expect(() => pack({ ...base, capabilities: { storage }, contributes: { operations: [op] } }, server)).toThrow("ask.storage");
 });
 
@@ -284,8 +284,12 @@ test("普通操作须显式声明传输和存储空间才能签票", () => {
   const operation = { ...ask.contributes.operations[0], transfers: true as const };
   expect(() => pack({ ...base, contributes: { operations: [operation] } }, server)).toThrow("ask.storage");
   const bundle = { ...base, capabilities: { storage },
-    contributes: { operations: [{ ...operation, storage: "docs" }] } };
+    contributes: { operations: [{ ...operation, storage: { space: "docs" } }] } };
   expect(unpack(pack(bundle, server)).manifest.operations[0].transfers).toBe(true);
+  // @ts-expect-error 已移除字符串绑定
+  expect(() => pack({ ...bundle, contributes: { operations: [{ ...operation, storage: "docs" }] } }, server)).toThrow();
+  // @ts-expect-error 文件空间不再声明用途
+  expect(() => pack({ ...bundle, capabilities: { storage: { docs: { ...storage.docs, purpose: "旧用途" } } } }, server)).toThrow();
 });
 
 // 显式标注数组类型会拓宽资源键，处理器仍须拿到同一个只读空间接口。
@@ -309,7 +313,7 @@ const _catalog: Activate<typeof catalog> = () => ({ resources: {
 test("只读空间要求明确可读授权，拒绝单文件和混合声明", () => {
   const [search] = catalog.contributes.resources;
   expect(unpack(pack(catalog, server)).manifest.resources[0].storage).toEqual(search.storage);
-  expect(() => pack({ ...catalog, capabilities: { storage: { docs: { purpose: "写入", permissions: ["write"] } } } }, server))
+  expect(() => pack({ ...catalog, capabilities: { storage: { docs: { permissions: ["write"] } } } }, server))
     .toThrow("search.storage");
   const other = { ...search, storage: { space: "other", readAll: true as const } };
   expect(() => pack({ ...catalog, contributes: { resources: [other] } }, server)).toThrow("search.storage");
@@ -333,7 +337,7 @@ test("文件空间不重复声明，可选空间仍须存在", () => {
 });
 
 test("任务可独立申请模型和存储，拒绝缺失声明、秒级计划、重名及越界声明", () => {
-  const task = { key: "daily", title: "日报", models: true as const, cron: "0 8 * * 1-5", storage: "docs" };
+  const task = { key: "daily", title: "日报", models: true as const, cron: "0 8 * * 1-5", storage: { space: "docs" } };
   const data = { ...base, capabilities: { storage }, contributes: { schedules: [task] } };
   expect(unpack(pack(data, server)).manifest.schedules).toEqual([task]);
   expect(() => pack(data)).toThrow("入口");

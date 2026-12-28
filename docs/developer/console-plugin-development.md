@@ -84,7 +84,7 @@ POST 操作和任务可以声明 `models: true`。权限和预算在实际调用
 
 ```ts
 const schedules = [{ key: "daily-summary", title: "生成每日摘要", cron: "0 8 * * *",
-  timeoutSeconds: 600, enabled: false, storage: "default" }];
+  timeoutSeconds: 600, enabled: false, storage: { space: "default" } }];
 ```
 
 ```js
@@ -108,7 +108,7 @@ export function activate() {
 
 ## 扩展文件存储
 
-在 `capabilities.storage` 按空间键声明可选的 `purpose` 和必填的 `permissions`（read、write、delete），操作或任务用 `storage: "docs"` 选择必选空间，或用 `storage: { space: "docs", optional: true }` 选择可选空间。没有存储后端时，可选入口可继续执行，处理器需先检查 `storage`。各空间只读取已提交索引指向的文件。宿主不向页面提供对象存储地址或凭据。GET 只能读；写入和删除使用 POST。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
+在 `capabilities.storage` 按空间键声明 `permissions`（read、write、delete），操作或任务用 `storage: { space: "docs" }` 选择必选空间，或用 `storage: { space: "docs", optional: true }` 选择可选空间。没有存储后端时，可选入口可继续执行，处理器需先检查 `storage`。各空间只读取已提交索引指向的文件。宿主不向页面提供对象存储地址或凭据。GET 只能读；写入和删除使用 POST。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
 
 ```js
 // 管理操作中保存文本和二进制。写入同名文件会覆盖原内容。
@@ -117,7 +117,7 @@ await storage.write("index/v2/data.bin", new Uint8Array([1, 2]));
 const text = await storage.read("docs/指南.md");
 const bytes = await storage.readBytes("index/v2/data.bin");
 const paths = await storage.list("docs/"); // ["docs/指南.md"]
-if (await storage.exists("index/v1/data.bin")) await storage.delete("index/v1/data.bin");
+if ((await storage.stat("index/v1/data.bin")) !== null) await storage.delete("index/v1/data.bin");
 ```
 
 - `read` 按 UTF-8 解码，`readBytes` 返回 `Uint8Array`，文件不存在时两者都返回 `null`。重复删除不报错。`list()` 递归列出全部文件，指定目录时末尾 `/` 可省略。返回相对于安装根的完整路径。
@@ -131,7 +131,7 @@ if (await storage.exists("index/v1/data.bin")) await storage.delete("index/v1/da
 
 ```ts
 const ticket = z.strictObject({ url: z.string(), size: z.int(), expiresAt: z.int() });
-const upload = { key: "upload", method: "POST", storage: "docs", transfers: true,
+const upload = { key: "upload", method: "POST", storage: { space: "docs" }, transfers: true,
   requires: ["extension.manage"], input: z.strictObject({ size: z.int().min(1) }), output: ticket };
 // 服务端 handlers.upload：先检查业务条件，由扩展选择路径。
 async function prepare({ storage, input }) {
@@ -143,7 +143,7 @@ async function prepare({ storage, input }) {
 
 上传票据绑定申请时的文件版本。同一路径的两次上传如果基于同一版本，只有先提交的会生效。申请后文件被创建、覆盖或删除，旧票据提交时返回 `409 EXTENSION_FILE_VERSION_CONFLICT`。请先核对当前文件，再决定是否重新申请上传，不要自动重试。普通 `storage.write()` 覆盖语义不变。
 
-声明 `transfers: true` 的操作还可用 `storage.stat(path)` 获取 `{ size }` 或 `null`，用 `storage.createDownloadTicket(path)` 申请下载。申请下载需要读权限，申请上传需要写权限且操作不能是 GET。定时任务不签票。
+有读权限的操作和任务可用 `storage.stat(path)` 获取字节数 `{ size }`，文件缺失返回 `null`。只有声明 `transfers: true` 的操作可用 `storage.createDownloadTicket(path)` 申请下载。申请下载需要读权限，申请上传需要写权限且操作不能是 GET。定时任务不签票。
 
 ### MCP 资源的只读文件
 

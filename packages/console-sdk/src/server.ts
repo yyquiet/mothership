@@ -14,14 +14,14 @@ export interface ExtensionStorage {
   /** 按 UTF-8 读取；文件不存在时返回 null。 */
   read(path: string): Promise<string | null>;
   readBytes(path: string): Promise<Uint8Array | null>;
-  exists(path: string): Promise<boolean>;
+  /** 有读权限时可用。文件不存在时返回 null。 */
+  stat(path: string): Promise<{ size: number } | null>;
   /** 递归列出目录内相对于安装根的文件路径；省略目录表示整个空间。 */
   list(directory?: string): Promise<string[]>;
   /** 写入或覆盖，单文件不超过 16 MiB。GET 操作不能写入或删除。 */
   write(path: string, data: string | Uint8Array): Promise<void>;
   delete(path: string): Promise<void>;
   /** 仅声明 transfers 的操作可用。上传还要求非 GET 和写权限，下载要求读权限。 */
-  stat?(path: string): Promise<{ size: number } | null>;
   createUploadTicket?(path: string, size: number): Promise<FileTicket>;
   createDownloadTicket?(path: string): Promise<FileTicket>;
 }

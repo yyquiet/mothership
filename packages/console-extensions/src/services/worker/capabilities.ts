@@ -104,14 +104,13 @@ export class Capabilities {
     }
     if (typeof first !== "string") throw denied();
     if (method === "secret" && secrets) return secrets.get(first);
-    if (method === "exists" && storage) return storage.exists(first);
     if (method === "delete" && storage) return storage.delete(first);
     // 只合并安全的读操作；即使 Worker 伪造 IPC 消息，也不能用资源代理申请上传、写入或删除。
     const readable = this.access.resourceStorage ?? storage;
     if (!readable) throw denied();
-    if (method === "stat" && readable.stat) return readable.stat(first);
     if (method === "download" && readable.createDownloadTicket) return readable.createDownloadTicket(first);
     switch (method) {
+      case "stat": return readable.stat(first);
       case "read": return readable.read(first);
       case "readBytes": return readable.readBytes(first);
       case "list": return readable.list(first);

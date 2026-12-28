@@ -4,7 +4,7 @@ import { storageFor } from "../storage";
 import { fileTickets } from "../file-tickets";
 
 // 通过真实 S3 适配器的传输边界验证大小、取消和错误分类，不写入运行环境。
-function storageFixture() {
+function storageFixture(failHead = false) {
   const objects = new Map<string, Uint8Array>();
   const controller = new AbortController();
   const store = createS3ObjectStore({ endpoint: new URL("http://localhost:1"), region: "test", bucket: "test",
@@ -20,6 +20,7 @@ function storageFixture() {
         objects.set(input.Key, input.Body);
         return success;
       }
+      if (failHead && command.constructor.name === "HeadObjectCommand") throw new Error("unavailable");
       const bytes = objects.get(input.Key);
       if (!bytes) throw { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } };
       const Body = new ReadableStream({ start(output) { output.enqueue(bytes); output.close(); } });
@@ -45,10 +46,16 @@ function storageFixture() {
   const row = { id, generation: crypto.randomUUID() };
   const open = (space: string, permissions: ("read" | "write" | "delete")[]) =>
     storageFor(store, files, row, controller.signal, true, {
-      capabilities: { storage: { [space]: { permissions, purpose: "文件" } } },
-    }, space)!;
+      capabilities: { storage: { [space]: { permissions } } },
+    }, { space })!;
   return { controller, open, id, index, objects, storage: open("default", ["read", "write", "delete"]) };
 }
+
+test("对象存储故障不能伪装成文件缺失", async () => {
+  const { storage } = storageFixture(true);
+  await storage.write("file", "test");
+  await expect(storage.stat("file")).rejects.toThrow();
+});
 
 test.each(["default", "docs"])("%s 只读写已提交索引，不读取、列举或回收同路径对象", async (space) => {
   const { open, id, index, objects } = storageFixture();
@@ -58,14 +65,14 @@ test.each(["default", "docs"])("%s 只读写已提交索引，不读取、列举
   const objectId = crypto.randomUUID();
   objects.set(key, Buffer.from("未收录"));
   expect(await files.read(path)).toBeNull();
-  expect(await files.exists(path)).toBe(false);
+  expect(await files.stat(path)).toBeNull();
   expect(await files.list()).toEqual([]);
   await files.delete(path);
   expect(objects.has(key)).toBe(true);
   index.set(key, objectId);
   objects.set(`console-extension-blobs/${id}/${objectId}`, Buffer.from("原文"));
   expect(await files.read(path)).toBe("原文");
-  expect(await files.exists(path)).toBe(true);
+  expect(await files.stat(path)).toEqual({ size: 6 });
   expect(await files.list("目录")).toEqual([path]);
   await files.write(path, "更新");
   expect(index.get(key)).not.toBe(objectId);
@@ -88,6 +95,10 @@ test("同安装内文件空间独立，读写删除分别授权", async () => {
   expect(await storage.read("shared")).toBe("默认");
   await expect(files.delete("shared")).rejects.toMatchObject({ status: 403, code: "EXTENSION_FILE_ACCESS_DENIED" });
   const writeOnly = open("docs", ["write"]);
+  expect(files.createDownloadTicket).toBeUndefined();
+  expect(files.createUploadTicket).toBeUndefined();
+  await expect(files.stat("../secret")).rejects.toMatchObject({ status: 422 });
+  await expect(writeOnly.stat("shared")).rejects.toMatchObject({ status: 403, code: "EXTENSION_FILE_ACCESS_DENIED" });
   await expect(writeOnly.read("shared")).rejects.toMatchObject({ status: 403, code: "EXTENSION_FILE_ACCESS_DENIED" });
   await expect(writeOnly.list()).rejects.toMatchObject({ status: 403, code: "EXTENSION_FILE_ACCESS_DENIED" });
   expect(await files.read("shared")).toBe("文档");
@@ -102,7 +113,7 @@ test("二进制、空文件与缺失文件有不同语义，越界写入不能�
   expect(await storage.read(path)).toBeNull();
   await storage.write(path, "");
   expect(await storage.read(path)).toBe("");
-  expect(await storage.exists(path)).toBe(true);
+  expect(await storage.stat(path)).toEqual({ size: 0 });
   await storage.write(path, "中文");
   const limit = 16 * 1024 * 1024;
   await expect(storage.write(path, "界".repeat(Math.ceil(limit / 3)))).rejects.toMatchObject({ status: 413, code: "EXTENSION_FILE_SIZE_LIMIT", params: { maxBytes: limit } });
@@ -118,7 +129,7 @@ test("二进制、空文件与缺失文件有不同语义，越界写入不能�
   await expect(storage.read(path)).rejects.toMatchObject({ status: 422, code: "EXTENSION_FILE_ENCODING_INVALID" });
   await storage.delete(path);
   await storage.delete(path);
-  expect(await storage.exists(path)).toBe(false);
+  expect(await storage.stat(path)).toBeNull();
   expect(await storage.readBytes(path)).toBeNull();
 });
 

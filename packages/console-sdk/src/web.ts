@@ -1,5 +1,5 @@
 import type * as React from "react";
-export { entryScopes, storageSpace } from "./entries";
+export { entryScopes } from "./entries";
 import type { ConfigScope, Manifest } from "./index";
 import type { Extension, InputOf, OperationOf, OutputOf } from "./declaration";
 

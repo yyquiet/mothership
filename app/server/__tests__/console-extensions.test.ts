@@ -160,8 +160,8 @@ test.skipIf(!url)("便签独立读写，问候服务缺失、运行中停用和�
     contributes: {
       pages: [{ key: "notes", title: "便签" }],
       operations: [
-        { key: "read", method: "GET", storage: "notes", output },
-        { key: "save", method: "POST", storage: "notes", input: output, output },
+        { key: "read", method: "GET", storage: { space: "notes" }, output },
+        { key: "save", method: "POST", storage: { space: "notes" }, input: output, output },
         { key: "hello", method: "POST", services: ["greeting"], output },
       ],
     },
@@ -537,11 +537,11 @@ test.skipIf(!url)("最后一次 RPC 返回后撤销会话、操作权限、成�
   }, actor => !!actor?.member);
   await using fixture = await packageHost([source]);
   const bytes = pack({ key: "reader", name: "阅读", version: "1.0.0",
-    capabilities: { storage: { default: { purpose: "读取标记", permissions: ["read"] } } },
+    capabilities: { storage: { default: { permissions: ["read"] } } },
     services: { consumes: { docs } }, contributes: { operations: [
-      { key: "read", services: ["docs"], method: "GET", access: "organizationAdmin", storage: "default", ...read },
+      { key: "read", services: ["docs"], method: "GET", access: "organizationAdmin", storage: { space: "default" }, ...read },
     ] } }, `export function activate(){return {handlers:{async read({services,storage}){
-      const result=await services.docs.read({});await storage.exists('marker');return result;
+      const result=await services.docs.read({});await storage.stat('marker');return result;
     }}}}`);
   const { id } = (await fixture.upload(bytes)).data;
   await fixture.host.close();
@@ -599,10 +599,10 @@ test.skipIf(!url)("普通 HTTP 交付前复核嵌套 RPC 的每份资源与原�
       catch {return {value:'restricted'}}
     }}}}}`);
   const reader = pack({ key: "reader", name: "阅读", version: "1.0.0", services: { consumes: { summary } },
-    capabilities: { storage: { default: { purpose: "读取标记", permissions: ["read"] } } },
-    contributes: { operations: [{ key: "read", services: ["summary"], method: "GET", storage: "default", output }] } },
+    capabilities: { storage: { default: { permissions: ["read"] } } },
+    contributes: { operations: [{ key: "read", services: ["summary"], method: "GET", storage: { space: "default" }, output }] } },
     `export function activate(){return {handlers:{async read({services,storage}){
-      const result=await services.summary.get({});await storage.exists('marker');return result;
+      const result=await services.summary.get({});await storage.stat('marker');return result;
     }}}}`);
   const installed = await fixture.upload(middle);
   expect(installed.status).toBe(200);
@@ -651,10 +651,10 @@ test.skipIf(!url)("HTTP 最后一跳 ACL 复核期间停用已复核的可选提
     services: { provides: { docs } } }, `export function activate(){return {services:{docs:{read:()=>({value:'private-result'})}}}}`);
   const reader = pack({ key: "reader", name: "阅读", version: "1.0.0",
     services: { consumes: { docs, audit } },
-    capabilities: { storage: { default: { purpose: "读取标记", permissions: ["read"] } } },
-    contributes: { operations: [{ key: "read", services: ["docs", "audit"], method: "GET", storage: "default", output }] } },
+    capabilities: { storage: { default: { permissions: ["read"] } } },
+    contributes: { operations: [{ key: "read", services: ["docs", "audit"], method: "GET", storage: { space: "default" }, output }] } },
     `export function activate(){return {handlers:{async read({services,storage}){
-      const result=await services.docs.read({});await services.audit.read({});await storage.exists('marker');return result;
+      const result=await services.docs.read({});await services.audit.read({});await storage.stat('marker');return result;
     }}}}`);
   expect((await fixture.upload(provider)).status).toBe(200);
   const { id } = (await fixture.upload(reader)).data;
@@ -818,10 +818,10 @@ test.skipIf(!url)("停用已落库但宿主尚未对账时，保留页面、品�
 test.skipIf(!url)("SSE 首段后能力回调遇到会话过期，即使 Worker 捕获也按原请求审计", async () => {
   await using f = await packageHost();
   const bytes = pack({ key: "feed", name: "进度", version: "1.0.0",
-    capabilities: { storage: { default: { purpose: "标记", permissions: ["read"] } } }, contributes: { operations: [
-      { key: "watch", storage: "default", stream: true, method: "POST", output: z.strictObject({ ok: z.boolean() }) },
+    capabilities: { storage: { default: { permissions: ["read"] } } }, contributes: { operations: [
+      { key: "watch", storage: { space: "default" }, stream: true, method: "POST", output: z.strictObject({ ok: z.boolean() }) },
     ] } }, `export function activate(){return {handlers:{async *watch({storage,config}){
-      yield {ok:true};await storage.exists('marker');try{await config.read()}catch{return}yield {ok:false};
+      yield {ok:true};await storage.stat('marker');try{await config.read()}catch{return}yield {ok:false};
     }}}}`);
   const { id } = (await f.upload(bytes)).data;
   await f.host.close();
@@ -962,15 +962,15 @@ function transferStore() {
 
 async function transferHost(f: Awaited<ReturnType<typeof packageHost>>, models?: Parameters<typeof createConsoleExtensions>[0]["models"]) {
   const ticket = z.strictObject({ url: z.string(), size: z.int(), expiresAt: z.int() });
-  const files = { storage: "docs", transfers: true as const, output: ticket };
+  const files = { storage: { space: "docs" }, transfers: true as const, output: ticket };
   const result = await f.upload(pack({ key: "archives", name: "下载", version: "1.0.0",
-    capabilities: { storage: { docs: { permissions: ["read", "write", "delete"], purpose: "归档" } } },
+    capabilities: { storage: { docs: { permissions: ["read", "write", "delete"] } } },
     contributes: {
       operations: [
         { ...files, key: "upload", method: "POST", models: models ? true : undefined, requires: ["extension.manage"], input: z.strictObject({ size: z.int() }) },
         { ...files, key: "download", method: "GET", access: "organizationAdmin" },
         { ...files, key: "bad", method: "GET" },
-        { key: "remove", storage: "docs", method: "POST", output: z.strictObject({}) },
+        { key: "remove", storage: { space: "docs" }, method: "POST", output: z.strictObject({}) },
         { ...files, key: "legacy", method: "GET", transfers: undefined, output: z.strictObject({ value: z.string() }) },
       ],
       resources: [{ key: "file", title: "文件", protocol: 1, fields: { path: "路径" }, inputs: { query: "查询" },
@@ -1186,7 +1186,7 @@ test.skipIf(!url)("换包不能借原资源授权增加或切换文件空间，�
   const resource = (key: string, space?: string) => ({ key, title: key, tool: key, description: key, protocol: 1,
     fields: {}, inputs: {}, ...(space && { storage: { space, readAll: true as const } }) });
   const bundle = (version: string, ...items: ReturnType<typeof resource>[]) => pack({ key: "scope", name: "权限", version,
-    capabilities: { storage: { docs: { purpose: "公开", permissions: ["read"] }, internal: { purpose: "内部", permissions: ["read"] } } },
+    capabilities: { storage: { docs: { permissions: ["read"] }, internal: { permissions: ["read"] } } },
     contributes: { resources: items } },
     `export function activate(){return {resources:{${items.map(item => `${item.key}:({storage})=>storage?'files':'none'`).join(",")}}}}`);
   const plain = resource("plain"), docs = resource("docs", "docs"), internal = resource("internal", "internal");
@@ -1249,11 +1249,11 @@ test.skipIf(!url)("换包不能借原资源授权增加或切换文件空间，�
 test.skipIf(!url)("MCP 只读空间：一个工具按目录查询、分别签票，表单、其他工作台和撤权后不能取文件", async () => {
   await using f = await packageHost();
   const result = await f.upload(pack({ key: "library", name: "组件库", version: "1.0.0",
-    capabilities: { storage: { components: { permissions: ["read", "write", "delete"], purpose: "组件" },
-      internal: { permissions: ["read", "write"], purpose: "内部文件" } } },
+    capabilities: { storage: { components: { permissions: ["read", "write", "delete"] },
+      internal: { permissions: ["read", "write"] } } },
     contributes: {
       operations: ["components", "internal"].map(space => ({ key: space,
-        method: "POST" as const, storage: space, output: z.strictObject({}) })),
+        method: "POST" as const, storage: { space }, output: z.strictObject({}) })),
       resources: [{ key: "catalog", title: "组件", protocol: 1, fields: {}, inputs: { name: "名称" },
         tool: "lookup", description: "查询组件", storage: { space: "components", readAll: true } }],
     } }, `export function activate(){return {handlers:{
@@ -1379,13 +1379,13 @@ test.skipIf(!url)("MCP 文件票据：绑定工作台、组织成员、Agent 和
 
 async function fileOperations(f: Awaited<ReturnType<typeof packageHost>>) {
   const bytes = pack({ key: "late", name: "文件", version: "1.0.0",
-    capabilities: { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } },
-    contributes: { operations: [{ key: "file", method: "POST", storage: "default", input: z.strictObject({ action: z.string() }),
+    capabilities: { storage: { default: { permissions: ["read", "write", "delete"] } } },
+    contributes: { operations: [{ key: "file", method: "POST", storage: { space: "default" }, input: z.strictObject({ action: z.string() }),
       output: z.strictObject({ value: z.string(), exists: z.boolean(), paths: z.string() }) }] } },
     `export function activate(){return {handlers:{async file({storage,input:{action}}){
       if(action==='delete') await storage.delete('x');
       else if(action!=='read') await storage.write('x',action);
-      return {value:await storage.read('x')??'missing',exists:await storage.exists('x'),paths:(await storage.list()).join(',')};
+      return {value:await storage.read('x')??'missing',exists:(await storage.stat('x'))!==null,paths:(await storage.list()).join(',')};
     }}}}`);
   const { id } = (await f.upload(bytes)).data;
   const legacy = `console-extension-data/${id}/x`;
@@ -1922,8 +1922,8 @@ test.skipIf(!url)("安装实例隔离文件，重复安装、升级、回退、�
     return (await (await request(app, base + "/catalog", { cookie: member })).json()).data as CatalogItem[];
   }
   function build(key: string, version = "1.0.0", requires = ["storage"]) {
-    const storage = requires.length ? "default" : undefined;
-    return pack({ name: key, key, version, capabilities: storage ? { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } } : undefined, contributes: {
+    const storage = requires.length ? { space: "default" } : undefined;
+    return pack({ name: key, key, version, capabilities: storage ? { storage: { default: { permissions: ["read", "write", "delete"] } } } : undefined, contributes: {
       pages: [{ key: "home", title: "资料", access: "authenticated" }],
       operations: [
         { key: "save", storage, method: "POST", input: z.strictObject({ text: z.string() }), output: z.strictObject({}) },
@@ -2121,7 +2121,7 @@ test.skipIf(!url)("同名入口各自声明，Worker 只获得当前操作的能
         { ...operation, key, models: true as const },
         { ...operation, key: "live" },
         { ...operation, key: "progress", stream: true },
-        { ...operation, key: "files", storage: "docs" },
+        { ...operation, key: "files", storage: { space: "docs" } },
         { ...operation, key: "optional", storage: { space: "docs", optional: true } },
       ],
     } }, `const run = ({models,storage}) => ({mode: models?.chat && models.stream ? "both" : "none", files: !!storage});
@@ -2305,8 +2305,8 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const taskModelId = crypto.randomUUID();
   const streamModelId = crypto.randomUUID();
   const bytes = pack({ name: "对话", key: "chat-test", version: "1.0.0",
-    capabilities: { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } }, contributes: {
-    schedules: [{ key: "daily", storage: "default", title: "每日摘要", models: true as const, cron: "0 2 * * *" }, { key: "first", title: "只读首段", models: true as const, cron: "0 3 * * *" }],
+    capabilities: { storage: { default: { permissions: ["read", "write", "delete"] } } }, contributes: {
+    schedules: [{ key: "daily", storage: { space: "default" }, title: "每日摘要", models: true as const, cron: "0 2 * * *" }, { key: "first", title: "只读首段", models: true as const, cron: "0 3 * * *" }],
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }], operations: [
       { key: "ask", models: true as const, method: "POST", access: "authenticated", input: z.strictObject({ id: z.string(), extra: z.boolean() }), output: z.strictObject({ content: z.string() }) },
       { key: "live", models: true as const, method: "POST", stream: true, access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) },
@@ -2323,6 +2323,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
       await storage.write("summary","pending");
       const {content}=await models.chat({modelId:"${taskModelId}",messages:[{role:"user",content:"每日摘要"}]});
       await storage.write("summary",content);
+      if (storage.createDownloadTicket || storage.createUploadTicket || !(await storage.stat("summary"))) throw Error("invalid task storage");
     }, async first({models}) {
       for await (const part of models.stream({modelId:"${streamModelId}",messages:[{role:"user",content:"预览"}]})) {
         if (part.content !== "你") throw Error("首段不符");

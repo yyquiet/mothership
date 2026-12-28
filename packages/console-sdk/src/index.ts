@@ -2,7 +2,7 @@ import { z } from "zod";
 export { z };
 
 export { compileServices } from "./declaration";
-export { entryScopes, storageSpace } from "./entries";
+export { entryScopes } from "./entries";
 export { isSupportedManifest, validateGroupSet, type Manifest } from "./manifest";
 export { defineExtension, type Contracts, type Extension } from "./declaration";
 export { accepts, type ConfigField, type ConfigScope } from "./definitions";
