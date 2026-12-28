@@ -1,8 +1,8 @@
 import { parse, type AnyNode } from "acorn";
 import { simple } from "acorn-walk";
 import { strToU8, zipSync } from "fflate";
-import { validateManifest } from "./manifest";
-import { compileDeclaration, parseContracts, type Extension } from "./declaration";
+import { validateManifest, type Manifest } from "./manifest";
+import { compileDeclaration, parseContracts, type Contracts, type Extension } from "./declaration";
 import { ContractError } from "./schema";
 import { readStoredZip } from "./stored-zip";
 
@@ -46,11 +46,22 @@ function checkEntry(entry: "server.mjs" | "web.mjs", code: string) {
   }
 }
 
+/** 方法约束在清单合法后检查，保留清单错误的诊断优先级。 */
+function checkGetInputs(manifest: Manifest, contracts: Contracts) {
+  for (const op of manifest.operations) {
+    if (op.method !== "GET") continue;
+    const { input } = contracts.operations[op.key]!;
+    if (Object.keys(input.properties).length)
+      throw new ContractError(op.contract, "GET 不接受输入", "SDK_GET_INPUT");
+  }
+}
+
 /** Build deterministic stored ZIPs, with no dependency installation or extraction step. */
 export function pack(input: Extension, server?: string, web?: string) {
   const source = compileDeclaration(input, server, web);
   const manifest = validateManifest(source.manifest, server, web);
-  const contracts = parseContracts(manifest, source.contracts);
+  const { contracts } = source;
+  checkGetInputs(manifest, contracts);
   const files: Record<string, Uint8Array> = {
     "manifest.json": strToU8(JSON.stringify(manifest)),
     "contracts.json": strToU8(JSON.stringify(contracts)),
@@ -93,5 +104,6 @@ export function unpack(bytes: Uint8Array) {
   const server = entry("server"), web = entry("web");
   const manifest = validateManifest(raw, server, web);
   const contracts = parseContracts(manifest, json("contracts.json"));
+  checkGetInputs(manifest, contracts);
   return { manifest, contracts, server, web };
 }

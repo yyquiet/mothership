@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { strToU8, unzipSync, zipSync } from "fflate";
-import { type Extension, defineExtension, entryScopes, maxBytes, mismatch, pack, unpack, z } from "../index";
+import { type Extension, compileServices, defineExtension, entryScopes, maxBytes, mismatch, pack, unpack, z } from "../index";
 import type { Activate, BackgroundClients, Clients, Handlers, ScheduleInvocation, TypedServices } from "../server";
 import type { Register, WebHost } from "../web";
 
@@ -363,4 +363,31 @@ test("pack CLI prints stable English errors across locales without printing reje
       expect(result.stderr.toString()).toBe("[SDK_ARCHIVE_FORMAT] Rebuild the archive with the SDK.\n");
     }
   } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("内置登记与打包均要求方法输入输出为严格对象，只有省略输入才能默认空对象", () => {
+  const output = z.strictObject({});
+  for (const method of [{ output: z.string() }, { input: z.array(z.string()), output }, { input: null, output }]) {
+    const services = { provides: { echo: { contract: "brand.echo", methods: { say: method } } } } as unknown as Extension["services"];
+    const error = expect.objectContaining({ code: "SDK_MANIFEST_INVALID" });
+    expect(() => compileServices(services)).toThrow(error);
+    expect(() => pack({ ...base, contributes: {}, services }, server)).toThrow(error);
+  }
+  const empty = compileServices({ provides: { echo: { contract: "brand.echo", methods: { say: { output } } } } });
+  expect(empty.signatures.echo.say.input).toEqual(empty.signatures.echo.say.output);
+});
+
+test("构建和外部归档均拒绝带字段的 GET，上传不能用同数量错键替代声明", () => {
+  const op = ask.contributes.operations[0];
+  const error = expect.objectContaining({ code: "SDK_GET_INPUT" });
+  expect(() => pack({ ...base, contributes: { operations: [{ ...op, method: "GET" }] } }, server)).toThrow(error);
+  const files = unzipSync(pack(ask, server));
+  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+  raw.operations[0].method = "GET";
+  const replace = (name: string, data: unknown) => unpack(zipSync({ ...files, [name]: strToU8(JSON.stringify(data)) }, { level: 0 }));
+  expect(() => replace("manifest.json", raw)).toThrow(error);
+  const contracts = JSON.parse(new TextDecoder().decode(files["contracts.json"]));
+  contracts.operations.other = contracts.operations.ask;
+  delete contracts.operations.ask;
+  expect(() => replace("contracts.json", contracts)).toThrow("operations.ask");
 });
