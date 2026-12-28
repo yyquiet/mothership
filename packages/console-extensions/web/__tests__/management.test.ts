@@ -83,7 +83,7 @@ test("同一文件空间升级提示新增写入和删除权限，不误报顺�
   expect(addedStoragePermissions(next, old)).toEqual([]);
 });
 
-test("声明不变时按操作比较 GET 转写入、换空间和流式转普通操作，不把同名任务算作扩权", () => {
+test("按操作比较 GET 转写入、换空间和流式转普通操作，不把同名任务算作扩权", () => {
   const output = z.strictObject({});
   const space = { purpose: "文档", permissions: ["read", "write", "delete"] as ("read" | "write" | "delete")[] };
   const manifest = (after: boolean) => unpack(pack({
@@ -92,11 +92,11 @@ test("声明不变时按操作比较 GET 转写入、换空间和流式转普通
     services: { consumes: { search: { contract: "docs.search", methods: { find: { output } } } } },
     contributes: {
       operations: [
-        { key: "report", method: after ? "POST" : "GET", dependencies: { required: ["models.chat", "services.search"] }, storage: "docs", output },
-        { key: "query", method: "POST", ...(!after && { stream: true as const }), dependencies: { required: ["models.chat", "services.search"] }, storage: after ? "logs" : "docs", output },
-        { key: "read", method: "GET", storage: "docs", dependencies: { required: ["models.chat", "services.search"] }, output },
+        { key: "report", method: after ? "POST" : "GET", models: after ? "chat" : undefined, services: ["search"], storage: "docs", output },
+        { key: "query", method: "POST", ...(!after && { stream: true as const }), models: "chat", services: after ? ["search"] : undefined, storage: after ? "logs" : "docs", output },
+        { key: "read", method: "GET", storage: "docs", services: ["search"], output },
       ],
-      schedules: [{ key: "report", cron: "0 6 * * *", dependencies: { required: ["models.chat", "services.search"] }, storage: "docs", title: "日报" }],
+      schedules: [{ key: "report", cron: "0 6 * * *", models: "chat", services: ["search"], storage: "docs", title: "日报" }],
     },
   }, "export function activate(){}")).manifest;
   const old = manifest(false), next = manifest(true);

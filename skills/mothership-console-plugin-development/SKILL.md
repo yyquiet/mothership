@@ -13,7 +13,7 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 ## 从主仓构建
 
-使用目标部署对应的主仓。参照 examples/console-extensions，在 extension.ts 中从 @mothership/console-sdk 导入 defineExtension 和 z，默认导出声明。稳定包键、名称、版本、entry 和 contributes 分开声明。不安装独立 SDK 或 CLI，不手写交付 JSON。旧包移除 host、features、feature 以及模型和调度用途表，递增插件版本并重新构建。页面通过 useText() 跟随宿主语言。页面用 useEntryState("operations.preview") 读取可见入口状态。
+使用目标部署对应的主仓。参照 examples/console-extensions，在 extension.ts 中从 @mothership/console-sdk 导入 defineExtension 和 z，默认导出声明。稳定包键、名称、版本、entry 和 contributes 分开声明。不安装独立 SDK 或 CLI，不手写交付 JSON。旧包移除 host、features、feature 以及模型和调度用途表，递增插件版本并重新构建。页面通过 useText() 跟随宿主语言。移除 `useEntryState` 和 `dependencies`，用 `api.canCall` 核对操作权限。局部失败时保留输入，提示用户自行重试。
 
 在构建机按锁文件安装可内联的纯 JS 依赖。Web 和 Server 分别构建为单文件 ESM，宿主不会安装依赖。JSX 和 Hooks 使用 `register` 提供的 React。拒绝残留导入、动态加载、原生模块和额外产物。按[打包 npm 依赖](../../docs/developer/console-plugin-development.md#打包-npm-依赖)排查。预检后用同一份原始 ZIP 确认，改动时间戳也会改变摘要。
 
@@ -30,10 +30,10 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 - **品牌**。`appearance` 可用 `name`、`title`、`loginHeading`、`loginCopy`、`logo`、`favicon` 和 `loginBackground`。图片只用 PNG data URL。`preset` 选 forest、ocean 或 plum，也可只填 `primary` 六位十六进制色。品牌全实例公开，保留明暗偏好。
 - **页面与挂载项**。`web.mjs` 命名导出 `register({React,ui,api})`，返回 `{pages:{键:组件},slots:{键:组件}}`。用宿主 React.createElement 和 ui 的 Button、Input、Alert、Space、Card、Typography、Form。根据 `api.canCall(key)` 显示写入口，调用 `api.call(key,input?,signal?)`。后台仍须验证权限，不信任页面传入的账号、组织和资源归属。
-- **流式操作**。只给 POST 声明 `stream:true`，服务端用异步生成器逐段返回符合 `output` 的对象，页面用 `for await (const part of api.stream(key,input,signal))` 消费。限时 5 分钟，空闲 60 秒断开，累计数据帧上限 4 MiB。不重放失败请求。自定义进度无需模型。按 POST 操作或任务选择 `models.chat` 或包含普通调用的 `models.stream`。实际调用仍需安装授权和预算。
-- **入口依赖**。账号权限用 `requires`。模型与服务按入口填写 `dependencies.required` 或 `dependencies.optional`，例如 `["services.greeting"]`。空间和调度由绑定推导。页面、挂载项和资源不获得服务或模型代理。
+- **流式操作**。只给 POST 声明 `stream:true`，服务端用异步生成器逐段返回符合 `output` 的对象，页面用 `for await (const part of api.stream(key,input,signal))` 消费。限时 5 分钟，空闲 60 秒断开，累计数据帧上限 4 MiB。不重放失败请求。自定义进度无需模型。按 POST 操作或任务声明 `models: "chat"` 或包含普通调用的 `models: "stream"`。实际调用仍需安装授权和预算。
+- **入口范围**。账号权限用 `requires`。在 `services.consumes` 按别名声明 `{ contract, methods }`，仅在普通操作、任务和服务提供方用 `services: ["greeting"]` 选择代理。移除消费方 `optional`、`access`、`requires` 和 `background`。调用前先判空，按需处理失联。页面、挂载项和资源不声明服务或模型。
 - **跨扩展服务**。提供方在自身命名空间声明唯一契约，消费方复用所需方法签名，不填写服务版本或替代实现。后台方法由提供方显式开放，使用安装身份。用户服务从 `actor.userId` 取身份。
-- **定时任务**。直接声明 `contributes.schedules`，在 `activate()` 返回同键 `schedules` 处理器，不私建定时器。任务无用户身份，配置只读，模型和文件仍需包声明与授权。响应 `signal` 并等待全部操作退出。参见[任务契约](../../docs/developer/console-plugin-development.md#定时任务)。
+- **定时任务**。直接声明 `contributes.schedules`，在 `activate()` 返回同键 `schedules` 处理器，不私建定时器。任务无用户身份，配置只读，模型和文件仍需包声明与授权。需要模型结果时先调用成功再写入。已写入的数据不会回滚，插件负责幂等和补偿。响应 `signal` 并等待全部操作退出。参见[任务契约](../../docs/developer/console-plugin-development.md#定时任务)。
 - **文件存储**。在 `capabilities.storage` 分空间声明权限，用 `storage: "docs"` 或可选的 `storage: { space: "docs", optional: true }` 指定空间后服务端操作可用 `storage.read/readBytes/exists/list`，POST 和 PUT 还可用 `write/delete`。普通读写单文件最多 16 MiB。操作显式声明 `transfers: true` 后可申请上传和下载票据，由宿主处理最大 256 MiB 的上传。票据不是授权，下载须携带原入口的有效身份。版本切换和重装不回滚文件；自行维护数据格式兼容和用户、组织间的访问控制。
 - **MCP 文件**。仅支持 `storage: { space, readAll: true }`，必须声明读权限。用 `list(directory?)` 筛选、`createDownloadTicket(path)` 逐个签票。不同受众的数据分空间存放；已有草稿或历史版本的资源键不能更改文件范围，改用新键并独立授权。禁止写入、删除和上传；未声明文件空间或使用表单入口均不提供文件代理。见[只读文件](../../docs/developer/console-plugin-development.md#mcp-资源的只读文件)。
 - **运行时**。每个含服务端入口的安装独占一个常驻 Bun 子进程。宿主按调用授权，不继承宿主密钥；不得跨调用缓存凭据、代理和用户数据。所有异步操作在返回前等待完成并响应取消。进程异常会自动恢复，不重放请求。不是文件或网络沙箱，只安装可信代码。

@@ -23,7 +23,7 @@ type Subject = {
   /** 同一任务的每一跳共享；超时只终止结果交付，不代表处理器已经退出。 */
   descendants?: Set<Promise<unknown>>;
 };
-export type ServiceScope = (signal: AbortSignal, subject: Subject, allowed: ReadonlySet<string>) => Rpc | undefined;
+export type ServiceScope = (signal: AbortSignal, subject: Subject, allowed: readonly string[]) => Rpc | undefined;
 type Provider = { generation: string; worker?: ExtensionWorker; scope: { signal: AbortSignal } };
 export type BuiltinServices<S extends Definition = Definition> = ServiceNode & {
   declaration: S;
@@ -33,7 +33,7 @@ export type BuiltinServices<S extends Definition = Definition> = ServiceNode & {
 
 /** 由内置模块持有资源归属与 ACL 判定。未列出的方法、内部对象和数据库连接均不能通过代理访问。 */
 export function exposeServices<const S extends Definition>(key: string, declaration: S,
-  handlers: TypedServices<Declared<S>, true>, authorize: BuiltinServices["authorize"]): BuiltinServices<S> {
+  handlers: TypedServices<Declared<S>>, authorize: BuiltinServices["authorize"]): BuiltinServices<S> {
   const { signatures, services } = compileServices(declaration);
   for (const [alias, offer] of Object.entries(services?.provides ?? {})) {
     const table = (handlers as BuiltinServices["handlers"])[alias];
@@ -64,8 +64,6 @@ function serviceAuthorization(route: Route, method: string, builtin: BuiltinServ
     if (generationSignal?.aborted) throw unavailable();
     if (actor) {
       if (!permitted(actor, { access: offer.access, requires: offer.requires ?? [] })) throw denied();
-      const { access, requires } = route.request;
-      if ((access || requires?.length) && !permitted(actor, { access, requires: requires ?? [] })) throw denied();
     }
   }
   async function authorize(actor: ExtensionActor | null) {
@@ -76,47 +74,28 @@ function serviceAuthorization(route: Route, method: string, builtin: BuiltinServ
   return { authorize, permission };
 }
 
-/** 只在一次同步投影内共享结果。启动时已阻塞环路；可选边不传播故障，恢复无需重建路由。 */
-export function serviceAvailability(plan: Plan, live: ReadonlyMap<string, Provider>) {
-  let cache: Map<string, boolean> | undefined;
-  function available(id: string): boolean {
-    if (plan.blocked.has(id)) return false;
-    if (!id.startsWith("builtin:")) {
-      const item = live.get(id);
-      if (!item || item.scope.signal.aborted || item.worker?.health !== "running") return false;
-    }
-    const routes = plan.routes.get(id);
-    if (!routes?.size) return true;
-    const known = cache?.get(id);
-    if (known !== undefined) return known;
-    let healthy = true;
-    for (const route of routes.values()) {
-      if (!route.optional && !available(route.node.id)) { healthy = false; break; }
-    }
-    (cache ??= new Map()).set(id, healthy);
-    return healthy;
-  }
-  return available;
+/** 只检查实际调用两端，其他提供方的故障由处理器自行处理。 */
+export function providerReady(live: ReadonlyMap<string, Provider>, id: string) {
+  if (id.startsWith("builtin:")) return true;
+  const item = live.get(id);
+  return !!item && !item.scope.signal.aborted && item.worker?.health === "running";
 }
 
 /** 只使用启动事务发布的路由。调用树继承原始主体、请求编号和上游整个生命周期，不能由 IPC 指定目标。 */
 export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins: BuiltinServices[],
   active: (id: string, generation: string) => Promise<boolean>, identity: Dependencies["identity"],
-  checkProvider?: (id: string, alias: string, subject: Subject, signal: AbortSignal) =>
-    Promise<{ capabilities: ReadonlySet<string>; denied: (code: string) => Promise<void> }>) {
+  record?: (id: string, alias: string, subject: Subject) => ((code: string) => Promise<void>) | undefined) {
   const lifetime = new AbortController();
   const busy = new Map<string, number>();
   function bind(id: string, parent: AbortSignal, subject: Subject, chain: string[] = [],
-    verify: () => Promise<ExtensionActor | null> = subject.refresh, capabilities?: ReadonlySet<string>): Rpc | undefined {
+    verify: () => Promise<ExtensionActor | null> = subject.refresh, aliases?: readonly string[]): Rpc | undefined {
     const routes = plan.routes.get(id);
     if (!routes?.size) return;
     const methods: Record<string, string[]> = Object.create(null);
-    const available = serviceAvailability(plan, live);
     for (const [alias, route] of routes) {
-      if (capabilities && !capabilities.has("services." + alias)) continue;
-      // 必选代理保留类型约定，调用时返回服务不可用；可选代理直接省略。
+      if (aliases && !aliases.includes(alias)) continue;
       const allowed = subject.actor.kind === "service" ? route.background : route.methods;
-      if (allowed.length && (!route.optional || available(route.node.id))) methods[alias] = allowed;
+      if (allowed.length && providerReady(live, route.node.id)) methods[alias] = allowed;
     }
     return { methods, async call(alias, method, input, timeout) {
       const route = routes.get(alias);
@@ -132,10 +111,8 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       const data = (id.startsWith("builtin:") ? structuredClone(input) : input) as Record<string, unknown>;
       const builtin = builtins.find(b => b.id === node.id);
       const target = live.get(node.id);
-      // 存量代理不能复用绑定时的健康快照。两端共享本轮遍历，下一次检查重新读取。
       function requireReady() {
-        const ready = serviceAvailability(plan, live);
-        if (!ready(id) || !ready(node.id)) throw unavailable();
+        if (!providerReady(live, id) || !providerReady(live, node.id)) throw unavailable();
       }
       requireReady();
       const channel = target?.worker?.channel;
@@ -155,17 +132,14 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
         await authorization.authorize(actor);
         if (target && live.get(node.id) !== target) throw unavailable();
         if (signal.aborted) throw cancelled();
-        // 等待鉴权或下游结果期间，任意必选节点都可能失联。
+        // 等待鉴权或下游结果期间，调用双方都可能失联。
         requireReady();
         return actor;
       };
       const invoke = async () => {
         await check();
         // 服务处理器使用自己的声明，不能沿用上游操作或其他服务持有的能力。
-        const delegated = target && checkProvider ? await checkProvider(node.id, route.alias, subject, signal) : undefined;
-        // 等待提供方依赖时，上游身份和原模块资源 ACL 都可能失效。
-        if (delegated && route.offer.dependencies) await check();
-        const nested = (child: AbortSignal) => bind(node.id, child, subject, [...chain, id], check, delegated?.capabilities);
+        const nested = (child: AbortSignal) => bind(node.id, child, subject, [...chain, id], check, route.offer.services ?? []);
         if (signal.aborted) throw cancelled();
         // Worker 的 bind 在取得调用槽后、发送前执行；被通道拒绝的请求不消耗额度。
         const delivery = subject.delivery;
@@ -182,7 +156,7 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
           result = await channel.request({ kind: "service", key: route.alias, method, actor: subject.actor,
             input: data, requestId: subject.requestId }, signal, child => {
             reserve();
-            return { rpc: nested(child), denied: delegated?.denied, authorize: async () => { await check(); } };
+            return { rpc: nested(child), denied: record?.(node.id, route.alias, subject), authorize: async () => { await check(); } };
           });
         } else {
           reserve();
@@ -224,7 +198,7 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
     close: () => lifetime.abort(),
     scope: (id: string): ServiceScope => (signal, subject, allowed) => bind(id, signal, subject, [], subject.refresh, allowed),
     async clients<S extends Definition>(source: BuiltinServices<S>, request: Request, organizationId?: string) {
-      if (!builtins.includes(source) || !serviceAvailability(plan, live)(source.id) || lifetime.signal.aborted) throw unavailable();
+      if (!builtins.includes(source) || lifetime.signal.aborted) throw unavailable();
       const user = await identity.actor(request.headers);
       if (!user) throw denied();
       const member = organizationId ? await identity.membership(organizationId, user.userId) : null;

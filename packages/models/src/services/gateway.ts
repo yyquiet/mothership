@@ -53,7 +53,7 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
   const usage = createGatewayUsage(repository, client, management.directory, management.extensions);
   return {
     catalog, quotas, usage, runtime,
-    extensions: createExtensionModels(repository, client, management.extensions, !!deps.gateway),
+    extensions: createExtensionModels(repository, client, management.extensions),
     personalUsage: createPersonalModelUsage({ quota: quotas.allowance, report: (actor, query, personal, now) => usage.report(actor, query, personal, now) }),
     configured: !!deps.gateway,
     /** Lists active capabilities independently of the account's remaining invocation budget. */

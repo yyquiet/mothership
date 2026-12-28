@@ -1,6 +1,5 @@
 import type * as React from "react";
-import type { EntryState } from "./entries";
-export { entryDependencies, storageSpace, modelMode } from "./entries";
+export { entryScopes, storageSpace } from "./entries";
 import type { ConfigScope, Manifest } from "./index";
 import type { Extension, InputOf, OperationOf, OutputOf } from "./declaration";
 
@@ -25,8 +24,6 @@ export type ConfigurationView = {
 /** Components are supplied by the host to share its React runtime and theme. */
 type Host = {
   React: typeof React;
-  /** 仅返回当前账号可访问的入口状态，不暴露授权对象或预算。 */
-  useEntryState(key: string): EntryState;
   /** 随宿主语言更新，词典仅属于当前安装版本。 */
   useText(): (key: string, fallback: string) => string;
   config: {

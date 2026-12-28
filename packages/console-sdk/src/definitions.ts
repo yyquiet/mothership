@@ -31,8 +31,7 @@ export function accepts(field: ConfigField, value: unknown) {
     case "json": return z.json().safeParse(value).success && JSON.stringify(value).length <= 8192;
   }
 }
-const keys = z.array(label.regex(/^(models\.(chat|stream)|services\.[a-z][a-z0-9-]*)$/)).max(64).optional();
-export const dependencies = z.strictObject({ required: keys, optional: keys }).optional();
+export const aliases = z.array(key).min(1).max(64).refine(v => new Set(v).size === v.length).optional();
 const space = z.strictObject({ purpose: purpose.optional(), permissions: z.array(z.enum(["read", "write", "delete"])).min(1).max(3).refine(v => new Set(v).size === v.length) });
 const service = z.strictObject({ contract: z.string().regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/).max(128),
   methods: z.array(safeField).min(1).max(64).refine(v => new Set(v).size === v.length) });
@@ -41,8 +40,7 @@ const securedService = service.extend({
   requires: z.array(z.string().regex(/^[a-zA-Z]+\.[a-zA-Z]+$/)).max(32).optional(),
   background: z.array(safeField).max(64).optional(),
 });
-const consumer = securedService.extend({ optional: z.boolean().optional() });
-const provider = securedService.extend({ dependencies });
+const provider = securedService.extend({ services: aliases });
 
 export const definitions = {
   name: label,
@@ -51,10 +49,10 @@ export const definitions = {
   locales: z.record(z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]+)*$/), z.record(z.string().regex(/^[\w.-]{1,150}$/), z.string().max(4096))).optional(),
   config: z.record(safeField, configField).default({}),
   capabilities: z.strictObject({ storage: z.record(key, space).optional() }).optional(),
-  services: z.strictObject({ provides: z.record(key, provider).optional(), consumes: z.record(key, consumer).optional() }).optional(),
+  services: z.strictObject({ provides: z.record(key, provider).optional(), consumes: z.record(key, service).optional() }).optional(),
 };
 
-/** 跨包提供方选择和循环由宿主服务绑定时检查。 */
+/** 跨包契约由宿主匹配，递归由实际调用链拦截。 */
 export function checkDefinitions(m: z.infer<z.ZodObject<typeof definitions>> & { key: string }) {
   for (const [id, field] of Object.entries(m.config)) {
     if ((field.type === "number" && (field.min ?? -Infinity) > (field.max ?? Infinity)) ||
@@ -73,12 +71,11 @@ export function checkServices(services: z.infer<typeof definitions.services>, ow
     if (s.background?.some(method => !s.methods.includes(method)) ||
       (s.background?.length && (s.requires?.length || s.access === "organization" || s.access === "organizationAdmin")))
       throw new ContractError("services.provides." + id, "Background calls cannot assume user or organization permissions");
+    for (const alias of s.services ?? []) if (!Object.hasOwn(services?.consumes ?? {}, alias))
+      throw new ContractError("services.provides." + id + ".services", "未声明消费服务");
     provided.add(family);
   }
   for (const [id, s] of Object.entries(services?.consumes ?? {})) {
-    if (s.background?.some(method => !s.methods.includes(method)) ||
-      (s.background?.length && (s.requires?.length || s.access === "organization" || s.access === "organizationAdmin")))
-      throw new ContractError("services.consumes." + id, "Background calls cannot assume user or organization permissions");
     if (Object.values(services?.provides ?? {}).some(p => p.contract === s.contract))
       throw new ContractError("services.consumes." + id, "服务不能调用自身");
   }

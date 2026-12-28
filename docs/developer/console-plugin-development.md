@@ -11,7 +11,7 @@ bun install --frozen-lockfile
 bun run extension:pack examples/console-extensions/navigation /tmp/navigation.zip
 ```
 
-在「管理 → 控制台扩展 → 扩展管理 → 企业扩展」手动上传，核对 SHA-256、入口、依赖、权限和接口。取消不写入；确认信任后按提示重启控制台，打开「工作 → 常用工具 → 快捷操作」。这是全部署变更，不是个人预览。修改后递增版本，重新构建上传，无需共享服务器目录或源码监听。旧包见[迁移与回退](../operations/console-extensions.md#入口与依赖)。
+在「管理 → 控制台扩展 → 扩展管理 → 企业扩展」手动上传，核对 SHA-256、入口、调用范围、权限和接口。取消不写入；确认信任后按提示重启控制台，打开「工作 → 常用工具 → 快捷操作」。这是全部署变更，不是个人预览。修改后递增版本，重新构建上传，无需共享服务器目录或源码监听。旧包见[迁移与回退](../operations/console-extensions.md#入口与依赖)。
 
 ## 声明与校验
 
@@ -28,7 +28,7 @@ export default defineExtension({
 - `key` 是安装标识对应的稳定包键，`version` 是包版本。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
 - `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。宿主通过 `entry.server` 识别服务端入口，统一在独立 Worker 中执行。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
 - 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.params.location` 只返回声明区段、文件或已声明的字段路径，不含输入值。
-- `requires` 声明账号权限。技术依赖写在各入口的 `dependencies.required` 或 `dependencies.optional` 中。省略表示没有额外依赖。
+- `requires` 声明账号权限。在实际调用的入口声明服务别名、模型和文件范围。
 - `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
 
 ### 打包 npm 依赖
@@ -41,25 +41,21 @@ export default defineExtension({
 
 ### 入口和依赖
 
-页面、挂载项、操作、任务、资源和服务提供方都可以声明直接依赖。下面的操作使用包内的 `services.consumes.greeting` 服务，模型不可用时仍能执行。
+消费方在包的 `services.consumes` 中按别名声明一次 `{ contract, methods }`。普通操作、任务或服务提供方通过 `services: ["greeting"]` 选择需要的代理。每个别名至少要有一个实际调用入口，流式操作不能使用服务。以下示例使用[问候语契约](../../examples/console-extensions/greeting/extension.ts)。
 
 ```ts
+const services = { consumes: { greeting: formatContract } };
 const preview = {
   key: "preview", method: "POST", access: "authenticated",
-  dependencies: { required: ["services.greeting"], optional: ["models.chat"] },
-  output: z.strictObject({ text: z.string() }),
-} as const;
+  services: ["greeting"], ...formatContract.methods.render,
+};
 ```
 
-模型可选 `models.chat` 或 `models.stream`，服务写作 `services.<消费别名>`。同一入口不能重复声明同一能力。多个入口可以复用普通 TypeScript 常量。空间由 `storage` 指定，任务自身表示需要调度。无需在依赖列表重复填写。
+只有声明了范围的入口会获得代理。缺少服务、签名不符或提供方失联时，代理可能为空。[调用方示例](../../examples/console-extensions/greeting-client/server.ts)返回原始输入作为后备。服务也可能在调用中失联，需处理调用失败。服务调用最多经过 8 跳，同一安装不能在调用链中重复出现。
 
-包级必选服务缺失会阻止启动。若只有个别入口需要它，将消费服务设为 `optional: true`，再按入口选择必选或可选。页面、挂载项和资源上的模型或服务依赖只影响状态，不能获得调用代理。至少一个可调用的入口须声明该能力。
+POST 操作和任务可以声明 `models: "chat"` 或 `models: "stream"`。权限和预算在实际调用时核验，读取历史或不调用模型的分支仍可使用。页面、挂载项和资源均不能声明模型或服务。资源工具默认只接收资源定义、输入和取消信号，MCP 工具可另行声明[只读文件](#扩展文件存储)。
 
-入口状态仅供展示。服务已绑定且运行正常，不代表其内部依赖全部可用。操作和任务开始时只检查本地模型授权及预算配置，不预扣额度。实际请求仍可能因余额耗尽或下游拒绝而失败。依赖模型结果的写入应在调用成功后执行；可选能力失败时由处理器提供降级路径。
-
-资源工具默认只接收资源定义、输入和取消信号。MCP 工具可另行声明[只读文件](#扩展文件存储)。资源的服务依赖可用于判断服务是否可用，但不会给资源处理器提供服务代理。每个消费服务必须另有非流式操作、任务或服务提供方关联；只在资源上引用会被打包和加载检查拒绝。服务调用最多经过 8 跳，同一安装不能出现在同一调用链的不同位置。
-
-页面在组件内调用 `useEntryState("operations.ask")`，读取 `status`（`available`、`degraded`、`blocked`、`unconfirmed`）。`unconfirmed` 表示未能及时确认状态，不等于停用或已授权；保留入口，可由用户主动尝试。已查明的依赖受限或降级优先显示。只对账号可访问的页面、挂载点和操作返回状态；未暴露的入口按受限处理。`api.canCall(key)` 还检查操作权限。整页受限由宿主提示；局部功能由插件按状态禁用或提供降级路径。目录每分钟、窗口重新聚焦及调用失败时刷新，不自动重放请求。前端判断不能替代服务端授权。
+页面用 `api.canCall("preview")` 判断当前账号能否调用操作。具体业务功能的可用性由插件判断。调用失败时在对应区域显示提示并保留输入，用户可主动重试。宿主在窗口重新聚焦及调用失败时刷新目录，不自动重放请求。服务端仍逐次复核权限和代次。
 
 ## 错误与兼容
 
@@ -80,7 +76,7 @@ const preview = {
 
 参照 [greeting](../../examples/console-extensions/greeting/extension.ts) 和 [greeting-client](../../examples/console-extensions/greeting-client/extension.ts)。提供方用 `services.provides` 在自身键的命名空间下声明唯一契约，消费方通过 `services.consumes` 复用所需的方法签名。服务不填写版本或替代声明。安装后重启，宿主自动解析匹配的服务。用户服务从 `actor.userId` 获取当前用户。
 
-普通操作按 `services.别名.方法(input, { timeoutMs })` 调用。流式操作不提供服务代理。提供方用 `background` 明确允许后台调用的方法，后台只获得消费方声明范围内的交集，使用安装身份。不得依赖用户或组织权限。宿主会拒绝递归、错误输入输出和失效代次，取消和故障处理由调用方负责。
+普通操作先检查代理是否存在，再按 `services.别名.方法(input, { timeoutMs })` 调用。流式操作不提供服务代理。提供方用 `background` 明确允许后台调用的方法，后台只获得消费方声明范围内的交集，使用安装身份。不得依赖用户或组织权限。宿主会拒绝递归、错误输入输出和失效代次，取消和故障处理由调用方负责。
 
 ## 定时任务
 
@@ -106,6 +102,7 @@ export function activate() {
 - `cron` 为五段数字表达式（分、时、日、月、周），北京时间，最小间隔一分钟。默认启用，超时默认 600 秒，允许 1–3600 秒。稳定键在同一安装内唯一，改名不改键。管理员覆盖优先，未覆盖的字段随版本更新。
 - 卸载后重新安装时，重装包声明的所有任务均暂停自动调度，包括新任务。后续普通升级首次新增的任务仍按清单默认值生效。
 - 任务上下文含 `installationId`、`scheduleKey`、`runId`、`trigger`（`scheduled` 或 `manual`）、`scheduledAt` 和 `signal`，没有 `actor` 和业务输入。`await config.read()` 只读，`await secrets.get(key)` 只提供本包声明的秘密字段。声明 `models` 后使用与 POST 相同的受控模型和预算。计划不是用户授权，不能代替用户执行个人操作。
+- 需要模型结果时先调用模型，再提交结果。必须提前写入时，按业务键保存待处理状态，例如以报表日期为键。模型拒绝后由插件负责幂等更新、清理或补偿。暂停调度不打断已受理的任务。
 - 必须等待所有异步工作完成，把 `signal` 传给外部调用，循环中检查取消。取消后，调度器等任务和下游服务处理器结束或对应 Worker 退出后，才允许同一任务再次执行。不要私建计时器，不返回业务数据；已发生的写入不回滚。不同任务可能并行，按业务键保证幂等。不要依赖补跑。调度关闭时普通操作仍可使用。
 - 内置模块通过公开入口提供 `@mothership/scheduler` 的 `Provider`，`source` 取 `builtin`，`ownerId` 取稳定模块键，`owner` 和 `version` 用于展示。由应用在装配时将来源一起传给 `start`。不可停用的系统维护仍用宿主生命周期。
 
@@ -179,7 +176,7 @@ async function lookup({ storage, input }) {
 
 ## 服务端文本对话
 
-在实际调用的 POST 操作或任务上声明 `models.chat` 或 `models.stream`。后者同时提供普通调用和流式调用，不能再重复声明前者。操作使用 SSE 不会自动取得模型能力。平台管理员在「模型网关 → 模型接入 → 授权 → 指定扩展」选择安装实例，再到「扩展预算」设置正数月预算。模型 ID 是模型的 UUID，不是别名；由扩展自己的管理流程选择，不能让普通请求指定上游地址或密钥。
+在实际调用的 POST 操作或任务上声明 `models: "chat"` 或 `models: "stream"`。后者同时提供普通调用和流式调用，不能再重复声明前者。操作使用 SSE 不会自动取得模型能力。平台管理员在「模型网关 → 模型接入 → 授权 → 指定扩展」选择安装实例，再到「扩展预算」设置正数月预算。模型 ID 是模型的 UUID，不是别名；由扩展自己的管理流程选择，不能让普通请求指定上游地址或密钥。
 
 ```js
 // 在服务端 handlers 中注册。modelId 来自扩展维护的受信任设置。
@@ -189,7 +186,7 @@ const createAsk = modelId => async function ask({ models, input }) {
 }
 ```
 
-只有声明能力的服务端 POST 处理器和定时任务收到 `models`。传入 1–32 条 `system`、`user` 或 `assistant` 纯文本消息，每条 1–8192 字符。`models.chat()` 返回完整文本，`models.stream()` 只返回文本增量。每次调用最多生成 2048 Tokens，累计 `content` 不超过 8192 字符。不接受额外参数、工具或自定义认证。操作结束、请求取消或超时后，不可复用调用能力。SDK 不保存对话；费用计入安装实例，已发往上游的请求仍可能计费。扩展服务端在独立 Bun 子进程中运行，不是安全沙箱，只安装可信代码。`models` 至少要声明一个用途，不需要时省略该字段。
+只有声明能力的服务端 POST 处理器和定时任务收到 `models`。传入 1–32 条 `system`、`user` 或 `assistant` 纯文本消息，每条 1–8192 字符。`models.chat()` 返回完整文本，`models.stream()` 只返回文本增量。每次调用最多生成 2048 Tokens，累计 `content` 不超过 8192 字符。不接受额外参数、工具或自定义认证。操作结束、请求取消或超时后，不可复用调用能力。SDK 不保存对话；费用计入安装实例，已发往上游的请求仍可能计费。扩展服务端在独立 Bun 子进程中运行，不是安全沙箱，只安装可信代码。不调用模型的入口省略该字段。
 
 ## 流式操作
 
@@ -335,4 +332,4 @@ TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/consol
 
 名称必填，最长 64 字符。title、loginHeading 最长 96 字符，loginCopy 最长 240 字符。preset 选 forest、ocean 或 plum，或单独指定 primary 为六位十六进制色值。logo、favicon 为 PNG data URL，各不超过 64 KiB 和 1024×1024，loginBackground 不超过 512 KiB 和 4096×4096。所有字段登录前可见。
 
-上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用并重启后 404。保留一份已验证的旧包和旧配置备份。旧包需移除 `host`、`features`、`feature`、`capabilities.models` 和 `capabilities.scheduler`，按[入口和依赖](#入口和依赖)调整源码。将 `useFeature` 换为 `useEntryState` 并传入完整入口键。保留包键，递增包版本并重新构建。见[安装与恢复](../operations/console-extensions.md#入口与依赖)。
+上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用并重启后 404。保留一份已验证的旧包和旧配置备份。旧包需移除 `host`、`features`、`feature`、`capabilities.models` 和 `capabilities.scheduler`，按[入口和依赖](#入口和依赖)调整源码。删除 `dependencies` 和消费方的 `optional`、`access`、`requires`、`background`。把用户权限移到操作或提供方，把后台方法名单放在提供方。移除 `useFeature` 和 `useEntryState`，用 `api.canCall` 检查操作权限，并由插件处理局部失败。保留包键，递增包版本并重新构建。见[安装与恢复](../operations/console-extensions.md#入口与依赖)。

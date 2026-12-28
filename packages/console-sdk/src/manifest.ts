@@ -1,18 +1,19 @@
 import { SdkError } from "./errors";
 import { Cron } from "croner";
-import { entryDependencies, storageSpace } from "./entries";
+import { storageSpace } from "./entries";
 import { z } from "zod";
-import { key, label, version, dependencies, definitions, checkDefinitions } from "./definitions";
+import { key, label, version, aliases, definitions, checkDefinitions } from "./definitions";
 import { ContractError, safeField as field } from "./schema";
 
 const slotPoints = ["knowledge.detail.tabs", "header.actions", "account.menu"] as const;
+const models = z.enum(["chat", "stream"]).optional();
 const storage = z.union([key, z.strictObject({ space: key, optional: z.literal(true) })]).optional();
 const permissions = z
   .array(z.string().regex(/^[a-zA-Z]+\.[a-zA-Z]+$/))
   .max(32)
   .default([]);
 const access = z.enum(["platform", "authenticated", "organization", "organizationAdmin"]).optional();
-const view = z.strictObject({ key, title: label, requires: permissions, dependencies });
+const view = z.strictObject({ key, title: label, requires: permissions });
 const icon = z.enum([
   "TeamOutlined",
   "ApartmentOutlined",
@@ -41,7 +42,7 @@ export const manifestSchema = z.strictObject({
   author: label.optional(),
   entry: z.strictObject({ server: z.literal("server.mjs").optional(), web: z.literal("web.mjs").optional() }),
   schedules: z.array(z.strictObject({
-    key, title: label, dependencies, storage, enabled: z.boolean().optional(), timeoutSeconds: z.int().min(1).max(3600).optional(),
+    key, title: label, models, services: aliases, storage, enabled: z.boolean().optional(), timeoutSeconds: z.int().min(1).max(3600).optional(),
     cron: z.string().trim().max(128).refine(pattern => {
       if (!/^[\d*/, -]+$/.test(pattern)) return false;
       try { return !!new Cron(pattern, { mode: "5-part", timezone: "Asia/Shanghai", domAndDow: false }).nextRun(); }
@@ -50,7 +51,7 @@ export const manifestSchema = z.strictObject({
   })).min(1).max(10).optional(),
   operations: z
     .array(
-      z.strictObject({ key, title: label.optional(), dependencies, storage, transfers: z.literal(true).optional(),
+      z.strictObject({ key, title: label.optional(), models, services: aliases, storage, transfers: z.literal(true).optional(),
         method: z.enum(["GET", "POST", "PUT"]), requires: permissions, contract: label, access, stream: z.literal(true).optional() }),
     )
     .max(64)
@@ -83,7 +84,6 @@ export const manifestSchema = z.strictObject({
         title: label,
         ...navigation,
         pageKey: key.optional(),
-        dependencies,
         storage: z.strictObject({ space: key, readAll: z.literal(true) }).optional(),
         protocol: z.int().positive(),
         fields: z.record(field, label),
@@ -184,40 +184,27 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     if (op.method === "PUT" && (op.access ?? "platform") !== "platform") throw new ContractError(path + ".access", "PUT 配置操作仅支持平台权限", "SDK_PUT_ACCESS");
     if (op.contract !== "operations." + op.key) throw new ContractError(path + ".contract", "操作契约引用不匹配");
   }
-  const graph = entryDependencies(m);
   const used = new Set<string>();
-  function executable(entry: string, models: boolean, services: boolean) {
-    for (const { key } of graph[entry]) {
-      if (models && key.startsWith("models.")) {
-        used.add(key);
-        if (key === "models.stream") used.add("models.chat");
-      }
-      if (services && key.startsWith("services.")) used.add(key);
+  function collect(path: string, services?: string[]) {
+    for (const alias of services ?? []) {
+      if (!Object.hasOwn(m.services?.consumes ?? {}, alias)) throw new ContractError(path + ".services", "未声明消费服务");
+      used.add(alias);
     }
   }
-  for (const op of m.operations) executable("operations." + op.key, op.method === "POST", !op.stream);
-  for (const task of m.schedules ?? []) executable("schedules." + task.key, true, true);
-  for (const alias of Object.keys(m.services?.provides ?? {})) executable("services." + alias, false, true);
-  for (const [entry, deps] of Object.entries(graph)) {
-    const seen = new Set<string>();
-    for (const { key } of deps) {
-      const path = entry + ".dependencies";
-      if (seen.has(key) || (key === "models.chat" && seen.has("models.stream")) || (key === "models.stream" && seen.has("models.chat")))
-        throw new ContractError(path, "依赖重复或冲突");
-      seen.add(key);
-      if (key === "models.chat" || key === "models.stream") {
-        if (!used.has(key)) throw new ContractError(path, "模型需要 POST 操作或定时任务", "SDK_MODELS_REQUIRED");
-      } else if (key.startsWith("services.") && (!Object.hasOwn(m.services?.consumes ?? {}, key.slice(9)) || !used.has(key)))
-        throw new ContractError(path, "需要已声明且有调用入口的消费服务");
-    }
+  for (const op of m.operations) {
+    if (op.models && op.method !== "POST") throw new ContractError("operations." + op.key + ".models", "模型需要 POST 操作或定时任务", "SDK_MODELS_REQUIRED");
+    if (op.stream && op.services) throw new ContractError("operations." + op.key + ".services", "流式操作不提供服务代理");
+    collect("operations." + op.key, op.services);
   }
+  for (const task of m.schedules ?? []) collect("schedules." + task.key, task.services);
+  for (const [alias, offer] of Object.entries(m.services?.provides ?? {})) collect("services." + alias, offer.services);
   for (const resource of m.resources) {
     if (!resource.storage) continue;
     const { space } = resource.storage;
     const path = `resources.${resource.key}.storage`;
     if (!m.capabilities?.storage?.[space]?.permissions.includes("read")) throw new ContractError(path, "资源需要可读文件空间");
   }
-  for (const alias of Object.keys(m.services?.consumes ?? {})) if (!used.has("services." + alias))
+  for (const alias of Object.keys(m.services?.consumes ?? {})) if (!used.has(alias))
     throw new ContractError("services.consumes." + alias, "请将消费服务关联到调用入口");
   if (m.knowledgePolicy && !m.directory) throw new ContractError("knowledgePolicy", "策略缺少目录来源", "SDK_DIRECTORY_REQUIRED");
   const needsServer = !!(m.operations.length || m.resources.length || m.schedules || Object.keys(m.services?.provides ?? {}).length);

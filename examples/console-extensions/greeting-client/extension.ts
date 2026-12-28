@@ -2,8 +2,8 @@ import { defineExtension } from "@mothership/console-sdk";
 import { formatContract } from "../greeting/extension";
 
 export default defineExtension({
-  key: "greeting-client", name: "问候语调用方", version: "1.0.2",
+  key: "greeting-client", name: "问候语调用方", version: "1.0.3",
   entry: { server: "server.ts" },
   services: { consumes: { greeting: formatContract } },
-  contributes: { operations: [{ key: "preview", dependencies: { required: ["services.greeting"] }, method: "POST", access: "authenticated", ...formatContract.methods.render }] },
+  contributes: { operations: [{ key: "preview", services: ["greeting"], method: "POST", access: "authenticated", ...formatContract.methods.render }] },
 });

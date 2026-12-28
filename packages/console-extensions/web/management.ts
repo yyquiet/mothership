@@ -1,4 +1,4 @@
-import { storageSpace } from "@mothership/console-sdk/web";
+import { entryScopes, storageSpace } from "@mothership/console-sdk/web";
 import { translate } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import type { Manifest } from "@mothership/console-sdk";
@@ -89,18 +89,26 @@ export function addedStoragePermissions(previous: Manifest | undefined, next: Ma
   return result;
 }
 
-/** 同名操作改变调用方式后，即便依赖声明不变，也可能首次得到模型、配置写入或跨包代理。 */
+/** 逐入口比较实际代理范围。服务别名不变时仍检查契约和新增方法。 */
 export function expandedOperations(previous: Manifest | undefined, next: Manifest) {
-  if (!previous) return [];
-  const before = new Map(previous.operations.map(op => [op.key, op]));
-  return next.operations.flatMap(op => {
-    const old = before.get(op.key);
-    if (!old) return [];
-    const added = [...(op.dependencies?.required ?? []), ...(op.dependencies?.optional ?? [])].filter(key =>
-      (key.startsWith("models.") && old.method !== "POST" && op.method === "POST") ||
-      (key.startsWith("services.") && old.stream && !op.stream));
-    if (old.method !== "PUT" && op.method === "PUT") added.push("config.update");
-    return added.length ? [{ entry: "operations." + op.key, added }] : [];
+  const before = previous ? entryScopes(previous) : {};
+  const updates = new Set(previous?.operations.filter(op => op.method === "PUT").map(op => op.key));
+  const scopes = entryScopes(next);
+  for (const op of next.operations)
+    if (op.method === "PUT" && !updates.has(op.key)) scopes["operations." + op.key].push("config.update");
+  return Object.entries(scopes).flatMap(([entry, scope]) => {
+    const old = before[entry] ?? [];
+    const added = scope.filter(key => {
+      if (key.startsWith("storage.")) return false; // 由 addedStoragePermissions 按动作比较。
+      if (key === "models.chat" && old.includes("models.stream")) return false;
+      if (!old.includes(key)) return true;
+      if (!key.startsWith("services.")) return false;
+      const alias = key.slice(9);
+      const prior = previous?.services?.consumes?.[alias];
+      const current = next.services!.consumes![alias];
+      return prior?.contract !== current.contract || current.methods.some(method => !prior.methods.includes(method));
+    });
+    return added.length ? [{ entry, added }] : [];
   });
 }
 

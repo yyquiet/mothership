@@ -1,4 +1,4 @@
-import { entryDependencies } from "@mothership/console-sdk/web";
+import { entryScopes } from "@mothership/console-sdk/web";
 import { useState } from "react";
 import { Alert, Button, Empty, Input, Select, Space, Spin, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
@@ -31,7 +31,7 @@ export function Audit({ api, item }: { api: BrowserApi; item: Installation }) {
   function label(key: string) {
     return t(`extensions.${Object.hasOwn(actions, key) ? actions[key as keyof typeof actions] : "auditUnknown"}`);
   }
-  const names = new Set(item.history.flatMap(h => h.manifest ? Object.keys(entryDependencies(h.manifest)) : []));
+  const names = new Set(item.history.flatMap(h => h.manifest ? Object.keys(entryScopes(h.manifest)) : []));
   const endpoint = path + "/" + item.id + "/events?" + new URLSearchParams({ ...filter, page: String(page) });
   const log = useQuery({ queryKey: [path, endpoint], retry: false,
     queryFn: ({ signal }) => api<{ items: AuditEntry[]; more: boolean }>(endpoint, "GET", undefined, signal) });
@@ -57,7 +57,7 @@ export function Audit({ api, item }: { api: BrowserApi; item: Installation }) {
         {d?.code && <FailureText failure={{ code: d.code, requestId: d.trace }}/>}
         {d?.reasons?.map(reason => <span key={reason}>{t(`extensions.${reason}`)}</span>)}
         {m && <details><summary>{t("extensions.entrySnapshot")}</summary>
-          <pre className="console-ext-schema">{JSON.stringify({ entries: entryDependencies(m), capabilities: m.capabilities, services: m.services }, null, 2)}</pre>
+          <pre className="console-ext-schema">{JSON.stringify({ entries: entryScopes(m), capabilities: m.capabilities, services: m.services }, null, 2)}</pre>
         </details>}
         {event.digest && <Typography.Paragraph copyable>{event.digest}</Typography.Paragraph>}
       </article>;

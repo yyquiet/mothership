@@ -1,4 +1,3 @@
-import { modelMode } from "@mothership/console-sdk";
 import { mismatch, type Contracts, type ConfigScope } from "@mothership/console-sdk";
 import { z } from "zod";
 import type { Manifest } from "@mothership/console-sdk";
@@ -70,8 +69,8 @@ const chatInput = z.strictObject({
 
 /** 用户调用与调度任务复用同一输入校验、预算归属、代次和撤销信号；模型生命周期单独计入重启等待。 */
 export function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal,
-  retain: (work: Promise<unknown>) => void, allowed: ReadonlySet<string>): Invocation["models"] {
-  if (!chat || !(allowed.has("models.chat") || allowed.has("models.stream"))) return;
+  retain: (work: Promise<unknown>) => void, mode: Manifest["operations"][number]["models"]): Invocation["models"] {
+  if (!chat || !mode) return;
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
     const parsed = chatInput.safeParse(input);
@@ -85,7 +84,7 @@ export function modelAccess(chat: Dependencies["models"], row: Row, signal: Abor
       try { return await chat.chat(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
     },
-    stream: allowed.has("models.stream") ? async function* (input) {
+    stream: mode === "stream" ? async function* (input) {
       const checked = parseChat(input);
       try { yield* chat.stream(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
@@ -110,7 +109,6 @@ export async function invoke(
   trackStream: ((signal: AbortSignal) => void) | undefined,
   installationSignal: AbortSignal,
   services?: ServiceScope,
-  check?: (signal: AbortSignal) => Promise<ReadonlySet<string>>,
   denied?: (code: string) => Promise<void>,
   issue?: IssueTicket,
 ) {
@@ -126,7 +124,7 @@ export async function invoke(
   const scope = member ? "organization" : op.access === "authenticated" ? "user" : "platform";
   if (!worker) throw unavailable();
   const channel = worker.channel;
-  const chat = op.method === "POST" && modelMode(op) ? deps.models : undefined;
+  const chat = op.method === "POST" && op.models ? deps.models : undefined;
   const lifetime = new AbortController();
   const signal = AbortSignal.any([request.signal, lifetime.signal, installationSignal, channel.signal,
     AbortSignal.timeout(trackStream ? 300_000 : chat ? 60_000 : 10_000)]);
@@ -143,7 +141,6 @@ export async function invoke(
       return value;
     } finally { signal.removeEventListener("abort", stop); }
   }
-  const capabilities = check ? await withinDeadline(() => check(signal)) : new Set<string>();
   const call = {
     kind: "operation" as const, key, requestId: requestIdFor(request), stream: !!trackStream,
     actor: { userId: actor.userId, ...(member && { organizationId: member.organizationId, memberId: member.id, generation: member.generation }) },
@@ -156,7 +153,7 @@ export async function invoke(
     if (!configurable) denyConfiguration();
     return snapshot ??= settings(repo, deps.secret, row, manifest, actor, scope);
   };
-  const delivery: ServiceDelivery | undefined = !trackStream && manifest.services?.consumes ? { checks: [], calls: 0, bytes: 0 } : undefined;
+  const delivery: ServiceDelivery | undefined = !trackStream && op.services ? { checks: [], calls: 0, bytes: 0 } : undefined;
   const verifyOperation = async () => {
     const current = await principal();
     if (signal.aborted) throw cancelled();
@@ -174,10 +171,10 @@ export async function invoke(
     denied,
     async authorize() { await verifyOperation(); },
     // SSE 不开放服务代理。不给 IPC 注册回调，即使伪造方法名也不能跨插件取数。
-    rpc: trackStream ? undefined : services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, delivery,
-      refresh: serviceActor }, capabilities),
+    rpc: trackStream || !op.services ? undefined : services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, delivery,
+      refresh: serviceActor }, op.services),
     storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage, op.transfers ? issue : undefined),
-    models: modelAccess(chat, row, active, retain, capabilities),
+    models: modelAccess(chat, row, active, retain, op.models),
     secrets: { get: async name => (await config()).get(name) },
     config: {
       read: async () => (await config()).read(),
@@ -189,8 +186,8 @@ export async function invoke(
       },
     },
   });
-  // 依赖检查期间可能撤权，不能只在处理器产生副作用后拦截结果。
-  if (op.dependencies || op.storage) await withinDeadline(verifyOperation);
+  // 在具有额外能力的处理器产生副作用前复核当前身份和代次。
+  if (op.services || op.models || op.storage) await withinDeadline(verifyOperation);
   if (trackStream) {
     trackStream(signal);
     try {

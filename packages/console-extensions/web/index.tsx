@@ -18,7 +18,6 @@ import { BuiltinRow, builtinName } from "./builtins";
 import { ActivationDiagnostic, ExtensionDetails, Impact, Review, type Change } from "./details";
 import { intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
 import { useRestart } from "./restart";
-import { EntryCounts, type Repairs } from "./entries";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
 
@@ -99,8 +98,7 @@ function rememberArchived(value: boolean) {
 }
 
 /** Review an immutable upload or a specific historical digest against the state the admin saw. */
-export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repair }: {
-  repair?: Repairs;
+export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   api: BrowserApi; userId: string; models?: (id: string) => React.ReactNode; openSchedules?: (installation: string) => void;
 }) {
   const t = useT();
@@ -359,7 +357,6 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
                           {i.desired !== i.running && t("extensions.target") + version(i, i.desired)}
                         </small>
                         <Contributions item={i} />
-                        <EntryCounts item={i} open={() => view(i.id, "entries")} />
                         {i.failure && <div><Typography.Text type="danger">
                           <ActivationDiagnostic item={i} />
                         </Typography.Text></div>}
@@ -433,7 +430,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repa
         </>
       )}
       {selected && detail && <ExtensionDetails key={selected.id} api={api} item={selected} initialTab={detail.tab}
-        refresh={() => void summary.refetch()} repair={repair} openSchedules={openSchedules} models={models?.(selected.id)}
+        refresh={() => void summary.refetch()} openSchedules={openSchedules} models={models?.(selected.id)}
         onClose={() => view()} choose={choose} disabled={disabled} />}
       {uninstall && (
         <Uninstall

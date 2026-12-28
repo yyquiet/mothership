@@ -297,7 +297,7 @@ test.skipIf(!url)(
     await restart();
     const [paused] = await plans();
     expect(paused).toMatchObject({ id: job.id, enabled: false, cron: override.cron, next: null });
-    expect((await list()).entryStates["schedules.check"]).toMatchObject({ status: "blocked", dependencies: [{ issues: ["schedulerOff"] }] });
+    expect((await list()).schedules.check).toBe(false);
     expect((await call(taskPath + "/run", "POST", { revision: paused.revision })).status).toBe(200);
     expect((await call(taskPath + "/run", "POST", { revision: upgraded.revision })).status).toBe(409);
     expect((await call(taskPath, "PUT", { revision: paused.revision, enabled: null, cron: null, timeoutSeconds: null })).status).toBe(200);

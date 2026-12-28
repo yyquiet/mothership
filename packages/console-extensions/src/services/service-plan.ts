@@ -6,12 +6,11 @@ import { loadError, loadFailure } from "../errors";
 export type ServiceNode = {
   id: string;
   key: string;
-  digest?: string;
   services: Manifest["services"];
   signatures: Contracts["services"];
 };
 type Offer = NonNullable<NonNullable<Manifest["services"]>["provides"]>[string];
-export type Route = { node: ServiceNode; alias: string; offer: Offer; request: NonNullable<NonNullable<Manifest["services"]>["consumes"]>[string]; methods: string[]; background: string[]; optional: boolean };
+export type Route = { node: ServiceNode; alias: string; offer: Offer; methods: string[]; background: string[] };
 export type Plan = ReturnType<typeof resolveServices>;
 
 // JSON Schema 的必填字段和枚举值是集合。只在比较时忽略顺序，不改写已签名归档。
@@ -36,15 +35,10 @@ function sameSchema(a: WireSchema, b: WireSchema): boolean {
   return isDeepStrictEqual(a, b);
 }
 
-/** 服务只按唯一契约定位。安装顺序、历史绑定和版本均不参与路由。 */
-export function resolveServices(nodes: ServiceNode[]) {
-  const routes = new Map<string, Map<string, Route>>();
-  const links: ServiceLink[] = [];
-  const offers = new Map<string, Pick<Route, "node" | "alias" | "offer">>();
-  const blocked = new Set<string>();
+/** 预检和确认只核对唯一提供方，不要求消费方或下游同时安装。 */
+export function serviceOffers<T extends Pick<ServiceNode, "id" | "services">>(nodes: T[]) {
+  const offers = new Map<string, { node: T; alias: string; offer: Offer }>();
   for (const node of nodes) {
-    if (routes.has(node.id)) throw loadError(409, "EXTENSION_SERVICE_CONFLICT");
-    routes.set(node.id, new Map());
     for (const [alias, offer] of Object.entries(node.services?.provides ?? {})) {
       if (offer.contract.startsWith("mothership.") && !node.id.startsWith("builtin:"))
         throw loadError(409, "EXTENSION_SERVICE_RESERVED");
@@ -52,12 +46,21 @@ export function resolveServices(nodes: ServiceNode[]) {
       offers.set(offer.contract, { node, alias, offer });
     }
   }
+  return offers;
+}
+
+/** 启动仅使用校验过的归档和内置声明，签名不匹配时保留诊断，不产生代理。 */
+export function resolveServices(nodes: ServiceNode[]) {
+  const routes = new Map<string, Map<string, Route>>();
+  const links: ServiceLink[] = [];
+  const offers = serviceOffers(nodes);
   for (const node of nodes) {
+    if (routes.has(node.id)) throw loadError(409, "EXTENSION_SERVICE_CONFLICT");
+    routes.set(node.id, new Map());
     for (const [alias, request] of Object.entries(node.services?.consumes ?? {})) {
       const { contract, methods } = request;
-      const optional = !!request.optional;
       const target = offers.get(contract);
-      const link: ServiceLink = { consumer: node.id, key: node.key, alias, contract, optional };
+      const link: ServiceLink = { consumer: node.id, alias, contract };
       links.push(link);
       if (!target) {
         link.diagnostic = loadFailure("EXTENSION_SERVICE_REQUIRED", { reason: "MISSING", contract });
@@ -76,65 +79,12 @@ export function resolveServices(nodes: ServiceNode[]) {
         }
         if (!link.diagnostic) {
           link.provider = target.node.id;
-          const userOnly = request.requires?.length || request.access?.startsWith("organization");
-          const background = userOnly ? [] : methods.filter(m => target.offer.background?.includes(m) && (!request.background || request.background.includes(m)));
-          routes.get(node.id)!.set(alias, { ...target, methods, optional, background, request });
+          const background = methods.filter(m => target.offer.background?.includes(m));
+          routes.get(node.id)!.set(alias, { ...target, methods, background });
         }
       }
-      if (link.diagnostic && !optional) blocked.add(node.id);
     }
   }
-  // 仅必选边参与启动顺序；可选回边由每次 RPC 的调用链检查拦截。
-  const order: string[] = [];
-  const path: string[] = [], visited = new Set<string>(), cycles: string[][] = [];
-  function visit(id: string) {
-    const index = path.indexOf(id);
-    if (index !== -1) {
-      const cycle = [...path.slice(index), id];
-      cycles.push(cycle);
-      for (const member of cycle) blocked.add(member);
-      return;
-    }
-    if (visited.has(id)) return;
-    visited.add(id);
-    path.push(id);
-    for (const edge of routes.get(id)!.values()) if (!edge.optional) visit(edge.node.id);
-    path.pop();
-    order.push(id);
-  }
-  for (const id of routes.keys()) visit(id);
-  propagate(links, blocked);
   const names = new Map(nodes.map(node => [node.id, node.key]));
-  return { routes, links, blocked, cycles, names, order };
-}
-
-/** 启动失败记录指向具体必选边，而不是把调用方自己写成缺失的服务。 */
-export function requiredFailure(plan: Plan, id: string) {
-  const link = plan.links.find(l => l.consumer === id && !l.optional && (l.diagnostic || (l.provider && plan.blocked.has(l.provider))));
-  const params = link ? link.diagnostic?.params ?? {
-    reason: "PROVIDER", contract: link.contract, services: plan.names.get(link.provider!),
-  } : { services: plan.names.get(id) };
-  return { link, failure: loadFailure("EXTENSION_SERVICE_REQUIRED", params) };
-}
-
-/** 按传递依赖阻止激活，已有独立服务和可选依赖不随之失效。 */
-export function propagate(links: ServiceLink[], blocked: Set<string>) {
-  let count;
-  do {
-    count = blocked.size;
-    for (const link of links) if (!link.optional && link.provider && blocked.has(link.provider)) blocked.add(link.consumer);
-  } while (blocked.size !== count);
-}
-
-export function validateChange(before: Plan, after: Plan) {
-  if (after.cycles.length) throw loadError(409, "EXTENSION_SERVICE_CYCLE", {
-    services: after.cycles[0].map(id => after.names.get(id)).join(" → "),
-  });
-  const affected = [...after.blocked].filter(id => before.routes.has(id) && !before.blocked.has(id));
-  if (affected.length) {
-    const { failure } = requiredFailure(after, affected[0]!);
-    if (failure.params?.reason && failure.params.reason !== "REMOVED")
-      throw loadError(409, "EXTENSION_SERVICE_REQUIRED", failure.params);
-    throw loadError(409, "EXTENSION_SERVICE_REQUIRED", { services: affected.map(id => after.names.get(id)).join(", ") });
-  }
+  return { routes, links, names };
 }

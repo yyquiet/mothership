@@ -1,8 +1,8 @@
-import { entryDependencies } from "@mothership/console-sdk/web";
+import { entryScopes } from "@mothership/console-sdk/web";
 import { currentLanguage, failureMessage, translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Space, Tabs, Tag, Typography } from "antd";
 import { Audit } from "./audit";
-import { Entries, EntryChanges, type Repairs } from "./entries";
+import { Entries, EntryChanges } from "./entries";
 import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import { Settings } from "./settings";
 import { declaresModels, extensionText, runtimeCleanupErrors, slotDefinitions, type Candidate, type Installation } from "../contracts";
@@ -61,8 +61,8 @@ export function Impact({ item }: { item: Installation }) {
 
 function ScheduleStatus({ item, name }: { item: Installation; name: string }) {
   const t = useT();
-  const scheduler = item.entryStates?.["schedules." + name]?.dependencies.find(dep => dep.key === "scheduler");
-  return scheduler && <Tag>{t(scheduler.issues.includes("schedulerOff") ? "common.disabled" : "common.enabled")}</Tag>;
+  const enabled = item.schedules?.[name];
+  return enabled !== undefined && <Tag>{t(enabled ? "common.enabled" : "common.disabled")}</Tag>;
 }
 
 /** Version history is informational after removal and never offers a deleted package for rollback. */
@@ -72,7 +72,6 @@ export function ExtensionDetails({
   onClose,
   models,
   openSchedules,
-  repair,
   initialTab,
   refresh,
   choose,
@@ -82,7 +81,6 @@ export function ExtensionDetails({
   item: Installation;
   models?: React.ReactNode;
   openSchedules?: (installation: string) => void;
-  repair?: Repairs;
   initialTab: string;
   refresh(): void;
   onClose(): void;
@@ -133,7 +131,7 @@ export function ExtensionDetails({
         {!destinations(manifest).size && <Typography.Text type="secondary">{t("extensions.noStandalonePagesOrTabs")}</Typography.Text>}
       </Space> },
         { key: "entries", label: t("extensions.entryTab"), children:
-          <Entries item={item} repair={repair} refresh={refresh} disabled={disabled} scheduling={!!openSchedules}/> },
+          <Entries item={item} refresh={refresh} disabled={disabled}/> },
         ...(item.canConfigure && item.generation && manifest && Object.values(manifest.config).some(f => f.scope === "platform") ? [{
           key: "config", label: t("extensions.configTab"), children:
             <Settings key={item.generation} api={api} target={{ id: item.id, generation: item.generation, locales: manifest.locales }} scopes={["platform"]} />,
@@ -187,7 +185,7 @@ export function Review({ current, candidate }: Change) {
   const manifest = localized(candidate?.manifest);
   const changes = navigationChanges(previous, manifest);
   function details(m: Candidate["manifest"]) {
-    const graph = entryDependencies(m);
+    const graph = entryScopes(m);
     const transfers = new Set(m.operations.filter(op => op.transfers).map(op => "operations." + op.key));
     const readAll = new Set(m.resources.filter(r => r.storage?.readAll).map(r => "resources." + r.key));
     const audiences = { authenticated: t("common.signedInAccounts"), organization: t("extensions.membersOfThisOrganization"),
@@ -208,17 +206,20 @@ export function Review({ current, candidate }: Change) {
         {m.changelog && <p>{extensionText(m.locales, currentLanguage(), "changelog", m.changelog)}</p>}
         <div>{t("extensions.entryFiles")}{t("common.colon")}{Object.values(m.entry).join(", ") || t("common.none")}</div>
         {Object.entries(m.capabilities?.storage ?? {}).map(([k, v]) => <div key={k}>{k} ({v.permissions.join(", ")}){v.purpose && " · " + v.purpose}</div>)}
+        {!!Object.keys(m.services?.consumes ?? {}).length && <Alert type="warning" showIcon title={t("extensions.automaticBackgroundAccess")} />}
+        {Object.entries(m.services?.consumes ?? {}).map(([alias, s]) =>
+          <div key={alias}>{alias} · {s.contract} ({s.methods.join(", ")})</div>)}
         {Object.values(m.services?.provides ?? {}).map(s => <div key={s.contract}>{s.contract}
           {!!s.background?.length && <Tag>{t("extensions.backgroundMethods")} · {s.background.join(", ")}</Tag>}</div>)}
         {Object.entries(graph).map(([key, deps]) => deps.length > 0 &&
           <div className="console-ext-break" key={key}>
-            {key} · {deps.map(d => <Tag key={d.key}>{d.key} · {t(d.optional ? "extensions.entryOptional" : "extensions.entryRequired")}</Tag>)}
+            {key} · {deps.map(d => <Tag key={d}>{d}</Tag>)}
             {transfers.has(key) && <Tag>{t("extensions.fileTransfers")}</Tag>}
             {readAll.has(key) && <Tag>{t("extensions.fileReadAll")}</Tag>}
           </div>)}
         {m === manifest && candidate?.contracts && (!!m.operations.length || m.services) &&
           <details className="console-ext-break"><summary>{t("extensions.interfaces")}</summary>
-            <pre className="console-ext-schema">{JSON.stringify({ ...candidate.contracts, services: m.services, entries: graph }, null, 2)}</pre>
+            <pre className="console-ext-schema">{JSON.stringify({ ...candidate.contracts, declarations: m.services, entries: graph }, null, 2)}</pre>
           </details>}
         {m.schedules?.map(task => <div key={task.key} className="console-ext-break">
           {t("extensions.backgroundTasks")}{t("common.labeledValue", { label: task.title, value: task.key })}· {task.cron} {t("extensions.beijingTime")} {task.timeoutSeconds ?? 600} {t("extensions.sec")}

@@ -1,5 +1,5 @@
 import { boolean, foreignKey, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
-import type { Contracts, Manifest } from "@mothership/console-sdk";
+import type { Manifest } from "@mothership/console-sdk";
 import type { LoadFailureRecord, RuntimeCleanup } from "../contracts";
 
 /** Installation identity survives package upgrades and deactivation. */
@@ -52,7 +52,6 @@ export const artifact = pgTable(
     digest: text().notNull().unique(),
     available: boolean().default(true).notNull(),
     manifest: jsonb().$type<Manifest>().notNull(),
-    serviceSignatures: jsonb("service_signatures").$type<Contracts["services"]>().notNull().default({}),
   },
   (table) => [unique().on(table.key, table.version)],
 );

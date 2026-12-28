@@ -26,7 +26,6 @@ export function createResourceRuntime(access: ResourceAccess, resources: ReturnT
         throw new McpError(ErrorCode.InvalidRequest, "Resource unavailable");
       return result;
     }
-    // 保留失联时原有的 403。由 MCP 解析请求，只有 tools/call 记录拒绝，工具发现不记为调用。
     const requestId = requestIdFor(request);
     const forbidden = () => Response.json({ error: "Resource unavailable" }, { status: 403, headers: { "X-Request-Id": requestId } });
     const first = await check().catch(() => null);
@@ -35,11 +34,11 @@ export function createResourceRuntime(access: ResourceAccess, resources: ReturnT
       binding: JSON.stringify([instance, initial.organizationId, initial.memberId, first.actorId, versionId, agent]) } : undefined;
     if (ticket) {
       const denied = () => new PublicationError(403, "文件凭证不可用", "EXTENSION_FILE_TICKET_INVALID");
-      if (!workspace || !first?.type.download || first.type.recordUnavailable) throw denied();
+      if (!workspace || !first?.type.download) throw denied();
       try {
         return await first.type.download(ticket, workspace.binding, request, async () => {
           const latest = await check();
-          if (latest.type.recordUnavailable || latest.actorId !== first.actorId || latest.type.generation !== first.type.generation) throw denied();
+          if (latest.actorId !== first.actorId || latest.type.generation !== first.type.generation) throw denied();
         });
       } catch (error) {
         if (error instanceof Error && "code" in error && error.code === "EXTENSION_FILE_TRANSFER_FAILED")
@@ -54,9 +53,7 @@ export function createResourceRuntime(access: ResourceAccess, resources: ReturnT
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true, maxRequestBodySize: 128 * 1024 });
     const unavailable = () => new McpError(ErrorCode.InternalError, "Resource unavailable or input invalid");
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      if (first.type.recordUnavailable) throw unavailable();
-      const { row, type } = await check().catch(() => { throw unavailable(); });
-      if (type.recordUnavailable) throw unavailable();
+      const { row } = await check().catch(() => { throw unavailable(); });
       const { inputs, tool, description } = row.version.definition;
       const properties = Object.fromEntries(Object.entries(inputs).map(([key, title]) =>
         [key, { type: "string", description: title, minLength: 1, maxLength: 2048 }]));
@@ -65,10 +62,6 @@ export function createResourceRuntime(access: ResourceAccess, resources: ReturnT
     });
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       try {
-        if (first.type.recordUnavailable) {
-          await first.type.recordUnavailable(first.actorId, requestId);
-          throw unavailable();
-        }
         const { text } = await resources.execute(check, params.arguments ?? {}, request.signal, requestId, params.name, workspace);
         return { content: [{ type: "text", text }] };
       } catch { throw unavailable(); }
@@ -76,7 +69,6 @@ export function createResourceRuntime(access: ResourceAccess, resources: ReturnT
     try {
       await server.connect(transport);
       const response = await transport.handleRequest(request);
-      if (first.type.recordUnavailable) return forbidden();
       response.headers.set("X-Request-Id", requestId);
       return response;
     } catch { return Response.json({ error: "Resource runtime unavailable" }, { status: 503, headers: { "X-Request-Id": requestId } }); }

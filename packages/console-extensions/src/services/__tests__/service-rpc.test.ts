@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { compileServices, pack, z, type Extension } from "@mothership/console-sdk";
-import { resolveServices, validateChange, type ServiceNode } from "../service-plan";
-import { entryCheck } from "../runtime";
-import { exposeServices, serviceAvailability, serviceRouter } from "../service-rpc";
+import { resolveServices, type ServiceNode } from "../service-plan";
+import { exposeServices, serviceRouter } from "../service-rpc";
 import { ExtensionWorker } from "../worker/supervisor";
 
 const method = { input: z.strictObject({ id: z.string() }), output: z.strictObject({ value: z.string() }) };
@@ -50,39 +49,29 @@ test("独立声明的嵌套对象和枚举顺序不影响兼容性，必填、�
     expect(link.diagnostic?.params?.reason).toBe("OUTPUT");
 });
 
-test("可选回边不参与启动排序，但运行时禁止跨服务递归", async () => {
+test("互相调用的服务可以启动，但运行时禁止跨服务递归", async () => {
   const left = { ...contract, access: "authenticated" as const, contract: "left.read" };
   const right = { ...left, contract: "right.read" };
-  const a = exposeServices("left", { provides: { read: left }, consumes: { other: right } },
-    { read: { get: ({ services, input }) => services.other.get(input) } }, () => true);
-  const b = exposeServices("right", { provides: { read: right }, consumes: { other: { ...left, optional: true } } },
+  const a = exposeServices("left", { provides: { read: { ...left, services: ["other"] } }, consumes: { other: { contract: right.contract, methods: right.methods } } },
+    { read: { get: ({ services, input }) => services.other!.get(input) } }, () => true);
+  const b = exposeServices("right", { provides: { read: { ...right, services: ["other"] } }, consumes: { other: { contract: left.contract, methods: left.methods } } },
     { read: { get: ({ services, input }) => services.other!.get(input) } }, () => true);
   const plan = resolveServices([a, b]);
-  expect(plan.cycles).toEqual([]);
-  expect(plan.order).toEqual([b.id, a.id]);
   const router = serviceRouter(plan, new Map(), [a, b], async () => true, identity);
   try {
     const api = await router.clients(a, new Request("http://localhost"));
-    await expect(api.other.get({ id: "doc" })).rejects.toMatchObject({ code: "EXTENSION_SERVICE_CYCLE" });
+    await expect(api.other!.get({ id: "doc" })).rejects.toMatchObject({ code: "EXTENSION_SERVICE_CYCLE" });
   } finally { router.close(); }
 });
 
-test("可选缺失不阻止启动；必选环展示完整链，传递阻止必选消费者", () => {
-  const a = node("a", { provides: { a: provide }, consumes: { other: { ...consume, contract: "other.search", optional: true } } });
-  const b = node("b", { provides: { b: { ...provide, contract: "other.search" } }, consumes: { docs: consume } });
-  const active = resolveServices([a, source]);
-  expect(active.blocked.size).toBe(0);
-  const required = node("a", { provides: { a: provide }, consumes: { other: { ...consume, contract: "other.search" } } });
-  const cycle = resolveServices([required, b, source]);
-  expect(cycle.blocked.has("report")).toBe(true);
-  expect(() => validateChange(active, cycle)).toThrow(expect.objectContaining({ code: "EXTENSION_SERVICE_CYCLE", params: { services: "a → b → a" } }));
+test("缺失的下游提供诊断", () => {
   expect(resolveServices([source]).links[0].diagnostic?.params?.reason).toBe("MISSING");
 });
 
 const actor = { userId: "user", name: "用户", email: "user@example.test", platformAdmin: false, permissions: {} };
 const identity = { actor: async () => actor, membership: async () => null };
 
-test("同一调用方的其他功能不能拿到必选服务代理或伪造调用", async () => {
+test("同一调用方的其他功能不能拿到其他服务代理或伪造调用", async () => {
   let calls = 0;
   const target = exposeServices("docs", { provides: { docs: provide } }, {
     docs: { get: () => ({ value: String(++calls) }) },
@@ -92,60 +81,42 @@ test("同一调用方的其他功能不能拿到必选服务代理或伪造调�
   const scope = router.scope(source.id);
   const subject = { actor: { kind: "user" as const, userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor };
   try {
-    const denied = scope(AbortSignal.timeout(3000), subject, new Set())!;
+    const denied = scope(AbortSignal.timeout(3000), subject, [])!;
     expect(denied.methods.lookup).toBeUndefined();
     await expect(denied.call("lookup", "get", { id: "doc" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
-    const allowed = scope(AbortSignal.timeout(3000), subject, new Set(["services.lookup"]))!;
+    const allowed = scope(AbortSignal.timeout(3000), subject, ["lookup"])!;
     expect(await allowed.call("lookup", "get", { id: "doc" })).toEqual({ value: "1" });
   } finally { router.close(); }
 });
 
-test("资源入口只因直接必选服务失效而隐藏", () => {
-  const enabled = entryCheck({
-    search: [{ key: "services.index", optional: true }],
-    rebuild: [{ key: "services.index", optional: false }],
-  }, () => false);
-  expect(enabled("search")).toBe(true);
-  expect(enabled("rebuild")).toBe(false);
-});
-
-test("必选下游熔断时撤下上游可选代理并拒绝存量代理，重连后恢复，故障不跨可选边传播", async () => {
+test("下游熔断时已持有的直接代理被拒绝，其他服务仍能调用，重连后恢复", async () => {
   const leaf = { ...contract, contract: "index.read" };
   const worker = new ExtensionWorker({ installationId: "index", handlers: ["exit"], resources: [], schedules: [], services: { index: ["get"] },
     source: `export function activate(){return {handlers:{exit(){process.exit(2)}},services:{index:{get:()=>({value:'ok'})}}}}` },
     "index@1", async () => true, { startup: 3000, heartbeat: 1000, shutdown: 500, window: 30000, delays: [] });
   const index = node("index", { provides: { index: leaf } });
-  const client = exposeServices("client", { consumes: { docs: { ...consume, optional: true } } }, {}, () => false);
+  const client = exposeServices("client", { consumes: { docs: consume, index: leaf } }, {}, () => false);
   const live = new Map([[index.id, { generation: "current", scope: new AbortController(), worker }]]);
-  const create = (optional: boolean) => {
-    const middle = exposeServices("middle", { provides: { docs: provide }, consumes: { index: { ...leaf, optional } } },
-      { docs: { get: () => ({ value: "middle" }) } }, () => true);
-    const plan = resolveServices([index, middle, client]);
-    const router = serviceRouter(plan, live, [middle, client], async () => true, identity);
-    const feature = () => entryCheck({ read: [{ key: "services.docs", optional: false }] },
-      () => serviceAvailability(plan, live)(middle.id))("read");
-    return { feature, clients: () => router.clients(client, new Request("http://localhost")), close: router.close };
-  };
-  const required = create(false), optional = create(true);
+  const middle = exposeServices("middle", { provides: { docs: { ...provide, services: ["index"] } }, consumes: { index: leaf } },
+    { docs: { get: ({ services }) => ({ value: services.index ? "connected" : "fallback" }) } }, () => true);
+  const router = serviceRouter(resolveServices([index, middle, client]), live, [middle, client], async () => true, identity);
+  const clients = () => router.clients(client, new Request("http://localhost"));
   try {
     await worker.start();
-    const held = (await required.clients()).docs!;
-    expect(await held.get({ id: "user" })).toEqual({ value: "middle" });
+    const held = await clients();
+    expect(await held.docs!.get({ id: "user" })).toEqual({ value: "connected" });
     await expect(worker.channel.request({ kind: "operation", key: "exit", actor: { userId: "user" }, input: {},
       stream: false, requestId: "crash" }, AbortSignal.timeout(3000))).rejects.toMatchObject({ code: "EXTENSION_WORKER_UNAVAILABLE" });
     expect(worker.health).toBe("tripped");
-    expect(required.feature()).toBe(false);
-    expect((await required.clients()).docs).toBeUndefined();
-    await expect(held.get({ id: "user" })).rejects.toMatchObject({ code: "EXTENSION_SERVICE_UNAVAILABLE" });
-    expect(optional.feature()).toBe(true);
-    expect(await (await optional.clients()).docs!.get({ id: "user" })).toEqual({ value: "middle" });
+    expect((await clients()).index).toBeUndefined();
+    await expect(held.index!.get({ id: "user" })).rejects.toMatchObject({ code: "EXTENSION_SERVICE_UNAVAILABLE" });
+    expect(await held.docs!.get({ id: "user" })).toEqual({ value: "fallback" });
     await worker.retry(async () => {});
-    expect(required.feature()).toBe(true);
-    expect(await (await required.clients()).docs!.get({ id: "user" })).toEqual({ value: "middle" });
-  } finally { required.close(); optional.close(); await worker.close(); }
+    expect(await (await clients()).docs!.get({ id: "user" })).toEqual({ value: "connected" });
+  } finally { router.close(); await worker.close(); }
 });
 
-test("Worker 已持有的代理在另一必选依赖失联时停止派发，恢复后复用；可选依赖不阻断", async () => {
+test("其他提供方在鉴权期间失联不影响本次派发", async () => {
   await using report = await runningReport();
   const index = node("index", { provides: { search: { ...provide, contract: "index.read" } } });
   const worker = new ExtensionWorker({ installationId: index.id, handlers: ["exit"], resources: [], schedules: [], services: { search: ["get"] },
@@ -156,33 +127,30 @@ test("Worker 已持有的代理在另一必选依赖失联时停止派发，恢�
   const target = exposeServices("docs", { provides: { docs: provide } }, {
     docs: { get: ({ input }) => { seen.push(input.id); return { value: input.id }; } },
   }, async (_actor, _alias, _method, input) => {
-    // 鉴权开始时健康，在允许执行之前令另一个必选提供方熔断。
+    // 鉴权开始时健康，在允许执行之前令另一个提供方熔断。
     if (input.id === "during" && worker.health === "running") {
       await expect(worker.channel.request({ kind: "operation", key: "exit", actor: { userId: actor.userId }, input: {},
         stream: false, requestId: "crash" }, AbortSignal.timeout(3000))).rejects.toMatchObject({ code: "EXTENSION_WORKER_UNAVAILABLE" });
     }
     return true;
   });
-  function create(optional: boolean) {
-    const caller = node(source.id, { consumes: { lookup: consume, index: { ...consume, contract: "index.read", optional } } });
+  function create() {
+    const caller = node(source.id, { consumes: { lookup: consume, index: { ...consume, contract: "index.read" } } });
     const router = serviceRouter(resolveServices([caller, index, target]), report.live, [target], async () => true, identity);
     const rpc = router.scope(caller.id)(AbortSignal.timeout(5000), {
       actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
-    }, new Set(["services.lookup"]))!;
+    }, ["lookup"])!;
     return { read: (id: string) => rpc.call("lookup", "get", { id }), close: router.close };
   }
   try {
     await worker.start();
-    const required = create(false), optional = create(true);
+    const caller = create();
     try {
-      await expect(required.read("during")).rejects.toMatchObject({ code: "EXTENSION_SERVICE_UNAVAILABLE" });
+      expect(await caller.read("during")).toEqual({ value: "during" });
       expect(worker.health).toBe("tripped");
-      await expect(required.read("after")).rejects.toMatchObject({ code: "EXTENSION_SERVICE_UNAVAILABLE" });
-      expect(await optional.read("optional")).toEqual({ value: "optional" });
-      await worker.retry(async () => {});
-      expect(await required.read("recovered")).toEqual({ value: "recovered" });
-      expect(seen).toEqual(["optional", "recovered"]);
-    } finally { required.close(); optional.close(); }
+      expect(await caller.read("after")).toEqual({ value: "after" });
+      expect(seen).toEqual(["during", "after"]);
+    } finally { caller.close(); }
   } finally { await worker.close(); }
 });
 
@@ -200,17 +168,17 @@ test("内置服务按原始账号检查资源 ACL，执行中撤权、取消、�
   const router = serviceRouter(resolveServices(modules), new Map(), modules, async () => true, identity);
   const controller = new AbortController();
   const clients = await router.clients(caller, new Request("http://localhost", { signal: controller.signal }));
-  await expect(clients.docs.get({ id: "other" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
-  const job = clients.docs.get({ id: "user" });
+  await expect(clients.docs!.get({ id: "other" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  const job = clients.docs!.get({ id: "user" });
   await started.promise;
-  const others = Promise.allSettled(Array.from({ length: 31 }, () => clients.docs.get({ id: "user" })));
-  await expect(clients.docs.get({ id: "user" })).rejects.toMatchObject({ code: "EXTENSION_CALL_LIMIT" });
+  const others = Promise.allSettled(Array.from({ length: 31 }, () => clients.docs!.get({ id: "user" })));
+  await expect(clients.docs!.get({ id: "user" })).rejects.toMatchObject({ code: "EXTENSION_CALL_LIMIT" });
   authorized = false;
   release.resolve();
   await expect(job).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
   for (const result of await others) expect(result).toMatchObject({ status: "rejected", reason: { code: "PERMISSION_DENIED" } });
   controller.abort();
-  await expect(clients.docs.get({ id: "user" })).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
+  await expect(clients.docs!.get({ id: "user" })).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
   router.close();
 });
 
@@ -252,7 +220,7 @@ test("内置调用方复用参数对象时，异步 ACL 和处理器始终使用
   try {
     const api = await router.clients(caller, new Request("http://localhost"));
     const input = { id: "owned" };
-    const result = api.docs.get(input);
+    const result = api.docs!.get(input);
     await Promise.race([authorized.promise, result.then(() => { throw Error("未执行授权"); })]);
     input.id = "other";
     release.resolve();
@@ -274,7 +242,7 @@ test("通道拒绝不扣最后一次派发额度，已经派发的失败调用�
     const rpc = router.scope(source.id)(AbortSignal.timeout(3000), {
       actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
       delivery: { calls: 255, bytes: 0, checks: [] },
-    }, new Set(["services.lookup"]))!;
+    }, ["lookup"])!;
     // 尚未读取的 SSE 已占用槽；取消时无需等待进程调度。
     for (let i = 0; i < 32; i++) worker.channel.stream({ kind: "operation", key: "hold", stream: true, input: {},
       requestId: crypto.randomUUID(), actor: { userId: actor.userId } }, slots.signal, () => ({ authorize: async () => {} }));
@@ -296,7 +264,7 @@ test("同一 HTTP 操作的并发调用共享复核额度，超限不执行处�
   const operation = () => router.scope(source.id)(new AbortController().signal, {
     actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
     delivery: { calls: 0, bytes: 0, checks: [] },
-  }, new Set(["services.lookup"]))!;
+  }, ["lookup"])!;
   try {
     const first = operation();
     const read = () => first.call("lookup", "get", { id: "doc" });
@@ -321,7 +289,7 @@ test("后台只获得提供方开放且消费方声明的方法，无需管理�
     const plan = resolveServices([source, target]);
     const router = serviceRouter(plan, report.live, [target], async () => true, identity);
     const bind = () => router.scope(source.id)(new AbortController().signal, { actor: { kind: "service", installationId: source.id },
-      requestId: "task", refresh: async () => null }, new Set(["services.lookup"]))!;
+      requestId: "task", refresh: async () => null }, ["lookup"])!;
     const scope = bind();
     const call = scope.call("lookup", "get", { id: "report" });
     await expect(call).resolves.toEqual({ value: "report" });

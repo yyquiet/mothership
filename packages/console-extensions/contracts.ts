@@ -1,15 +1,9 @@
-import { modelMode } from "@mothership/console-sdk/web";
 import type { FailureParams } from "@mothership/api/contracts";
-import type { ConfigScope, Contracts, EntryDependency, EntryState, EntryStatus, Manifest } from "@mothership/console-sdk";
+import type { ConfigScope, Contracts, Manifest } from "@mothership/console-sdk";
 
-export type ModelIssue = "modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable" | "spendUnconfirmed" | "modelStateUnconfirmed";
-export type EntryIssue = ModelIssue | "serviceMissing" | "serviceDown" | "backgroundDenied" | "schedulerOff" | "storageDown";
-export type EntryReport = {
-  status: EntryStatus;
-  dependencies: (EntryDependency & { issues: EntryIssue[] })[];
-};
 export type EventDetails = {
-  entries?: string[]; features?: string[]; entry?: string; code?: string; trace?: string; reasons?: EntryIssue[];
+  entries?: string[]; features?: string[]; entry?: string; code?: string; trace?: string; reasons?: ("modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable" |
+    "spendUnconfirmed" | "modelStateUnconfirmed" | "serviceMissing" | "serviceDown" | "backgroundDenied" | "schedulerOff" | "storageDown")[];
   modelId?: string; previous?: number; budget?: number; paused?: boolean; methods?: string[]; provider?: string | null;
 };
 export type AuditEntry = { id: string; action: string; actorId: string | null; at: string; digest: string | null; details: EventDetails | null };
@@ -17,17 +11,17 @@ export type AuditEntry = { id: string; action: string; actorId: string | null; a
 export type LoadFailureRecord = { code: string; params?: FailureParams };
 
 export type ServiceLink = {
-  consumer: string; key: string; alias: string; contract: string;
-  optional: boolean; provider?: string; diagnostic?: LoadFailureRecord;
+  consumer: string; alias: string; contract: string;
+  provider?: string; diagnostic?: LoadFailureRecord;
 };
-export type ServiceStatus = { contract: string; provider?: string; diagnostic?: LoadFailureRecord };
+export type ServiceStatus = { alias: string; contract: string; provider?: string; diagnostic?: LoadFailureRecord };
 
 export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID",
   "EXTENSION_WORKER_UNAVAILABLE", "EXTENSION_CALL_CANCELLED", "EXTENSION_CALL_FAILED"] as const;
 /** 仅识别具有实际模型调用能力的入口。新增授权还需由服务端校验当前宿主契约。 */
 export function declaresModels(manifest: Manifest | null | undefined) {
   return manifest?.format === 2 && !!manifest.entry?.server && (
-    manifest.operations.some(op => op.method === "POST" && modelMode(op)) || !!manifest.schedules?.some(modelMode));
+    manifest.operations.some(op => op.method === "POST" && op.models) || !!manifest.schedules?.some(task => task.models));
 }
 
 /** 按当前安装版本解析，不向全局翻译表注册扩展词条。 */
@@ -47,9 +41,9 @@ export const slotDefinitions: Record<Manifest["slots"][number]["at"], { title: s
 };
 
 /** Account-filtered navigation and operations. Bound pages use only the resource URL. */
-export type CatalogItem = Pick<Manifest, "slots" | "operations" | "key" | "groups" | "directory"> & {
+export type CatalogItem = Pick<Manifest, "slots" | "key" | "groups" | "directory"> & {
+  operations: Omit<Manifest["operations"][number], "models" | "services">[];
   pages: (Manifest["pages"][number] & { resourceType?: string })[];
-  entryStates?: Record<string, EntryState>;
   locales?: Manifest["locales"];
   configScopes?: ConfigScope[];
   /** 仅存在已授权组织贡献时返回，加载模块和调用组织操作都要重新校验。 */
@@ -92,7 +86,7 @@ export type Installation = {
   running: string | null;
   generation?: string | null;
   canConfigure?: boolean;
-  entryStates?: Record<string, EntryReport>;
+  schedules?: Record<string, boolean>;
   uninstalled: boolean;
   cleanupPending: boolean;
   runtimeCleanup?: RuntimeCleanup;
