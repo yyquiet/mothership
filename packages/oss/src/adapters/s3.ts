@@ -45,16 +45,20 @@ function classifyFailure(command: S3Command, error: unknown): ObjectStoreError {
   return new ObjectStoreError('unavailable', 'Object store request failed');
 }
 
-function discardBody(body: unknown): void {
-  if (body instanceof Readable) body.destroy();
-  else if (body instanceof ReadableStream) void body.cancel().catch(() => {});
+/** Metadata validation can fail before checkedBody takes ownership of the response. */
+async function discardBody(body: unknown) {
+  if (body instanceof Readable) {
+    const closed = finished(body, { cleanup: true, writable: false });
+    body.destroy();
+    await closed.catch(() => {});
+  } else if (body instanceof ReadableStream) await body.cancel().catch(() => {});
 }
 
-function responseObject(result: unknown): Record<string, unknown> {
+async function responseObject(result: unknown): Promise<Record<string, unknown>> {
   if (isRecord(result)) {
     const status = isRecord(result.$metadata) ? result.$metadata.httpStatusCode : undefined;
     if (typeof status === 'number' && Number.isInteger(status) && status >= 200 && status < 300) return result;
-    discardBody(result.Body);
+    await discardBody(result.Body);
   }
   throw new ObjectStoreError('unavailable', 'Invalid object store response');
 }
@@ -269,13 +273,13 @@ export function createS3ObjectStore(config: S3Config, transport?: Transport): Ob
     async read(key, signal) {
       validateKey(key);
       const result = await send(new GetObjectCommand({ Bucket: config.bucket, Key: key }), signal);
-      const body = responseStream(result.Body);
       try {
         const metadata = responseHead(result);
+        const body = responseStream(result.Body);
         const checked = checkedBody(body, metadata.size, signal, 'download', result.Body instanceof Readable ? result.Body : undefined);
         return { body: checked.stream, metadata, released: checked.released };
       } catch (error) {
-        discardBody(body);
+        await discardBody(result.Body);
         throw error;
       }
     },
