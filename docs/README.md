@@ -13,7 +13,7 @@
 | `arch/` | 当前真实架构与模块边界，随实现同步维护 | [目录架构](arch/architecture.md)、[成员与授权](arch/authorization.md)、[系统资源](arch/system-resources.md)、[模型网关](arch/model-gateway.md)、[工作台持久化存储](arch/workspace-storage.md) |
 | `developer/` | 开发、测试、模块创建规范 | [本地源码开发部署](developer/local-deployment.md)、[开发规范](developer/development.md)、[HTTP API 契约](developer/development.md#http-api)、[业务错误码](developer/development.md#business-errors)、[错误路径与验证清单](developer/error-coverage.md)、[界面规范](developer/ui-guidelines.md) |
 | `operations/` | 部署、升级、迁移、备份、排障 | [生产部署](operations/deployment.md) |
-| `design/` | 尚未完成或待评审的设计，不是真相来源 | [MOVO 功能对比与借鉴建议](design/movo-mothership-comparison-2026-11-29.md) |
+| `design/` | 尚未完成或待评审的设计，不是真相来源 | [通用制品：受管查询与受控下载](design/artifact-controlled-downloads.md)、[MOVO 功能对比与借鉴建议](design/movo-mothership-comparison-2026-11-29.md) |
 
 ## 文档维护规则
 
