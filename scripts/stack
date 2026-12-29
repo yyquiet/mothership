@@ -47,7 +47,7 @@ configure() {
   else
     # Only configure.ts writes the marked diagnostic to stdout. Docker and runtime errors
     # stay on stderr and may contain credentials, arguments or local paths.
-    output=$(docker run --rm --user "$(id -u):$(id -g)" -e STACK_ENV -e MOTHERSHIP_CONFIG_REPORT=container \
+    output=$(docker run --rm --user "$(id -u):$(id -g)" -e STACK_ENV -e DSH_VERSION -e MOTHERSHIP_CONFIG_REPORT=container \
       -v "$PWD:/repo" -w /repo oven/bun:1.4.3 bun deploy/configure.ts "$@" 2>/dev/null) || {
       status=$?
       case "$output" in
@@ -61,17 +61,33 @@ configure() {
   fi
 }
 case "$action" in
-  init) shift; configure "$@" ;;
+  init)
+    shift
+    if [ -n "${DSH_VERSION:-}" ]; then
+      . ./scripts/dsh-target
+      validate_dsh_target "$DSH_VERSION"
+    fi
+    fresh=true
+    if [ -e "$STACK_ENV" ]; then fresh=false; fi
+    configure "$@"
+    if [ "$fresh" = true ]; then
+      (umask 077; : > "$STACK_ENV.dsh-new") || fail 1 STACK_DSH_PIN_FAILED 'Cannot mark a new deployment.'
+    fi
+    ;;
   configure) configure --update ;;
   build-dsh-release)
+    . ./scripts/dsh-target
+    select_dsh_target
     release_dir=${2:-data/cloud-dsh-release}
     case "$release_dir" in /*) ;; *) release_dir="$PWD/$release_dir" ;; esac
     test ! -e "$release_dir" || fail 1 STACK_RELEASE_DIR_EXISTS 'Release output directory already exists. Choose a new directory.'
-    checked STACK_RELEASE_BUILD_FAILED 'Cloud DSH build failed. Check Docker, build dependencies and the output directory.' docker build --target cloud-release --output "type=local,dest=$release_dir" .
+    checked STACK_RELEASE_BUILD_FAILED 'Cloud DSH build failed. Check Docker, build dependencies and the output directory.' docker build --build-arg DSH_VERSION="$DSH_VERSION" --target cloud-release --output "type=local,dest=$release_dir" .
     printf 'Cloud DSH release: %s\n' "$release_dir"
     ;;
   up)
     if [ "$mode" != deps ] && [ "$mode" != all ]; then fail 1 STACK_UP_MODE_INVALID 'Use up deps or up all.'; fi
+    . ./scripts/dsh-target
+    select_dsh_target
     checked STACK_COMPOSE_CONFIG_INVALID 'Cannot validate Compose settings. Check Docker Compose, STACK_ENV and required variables.' compose config --quiet
     if [ "${STACK_BUILD:-true}" = true ]; then
       if [ "$mode" = all ]; then
@@ -91,10 +107,17 @@ case "$action" in
       *) fail 1 STACK_DSH_BUILD_INVALID 'DSH_BUILD must be auto, true or false.' ;;
     esac
     if [ "$dsh_build" = true ]; then
-      checked STACK_DSH_BUILD_FAILED 'DSH base build failed. Check Docker and registry access.' docker build --target cloud-base -t "$dsh_image" -f packages/dsh-integration/image/Dockerfile .
+      checked STACK_DSH_BUILD_FAILED 'DSH base build failed. Check Docker and registry access.' docker build --build-arg DSH_VERSION="$DSH_VERSION" --target cloud-base -t "$dsh_image" -f packages/dsh-integration/image/Dockerfile .
     fi
     verified_dsh=$(checked STACK_DSH_INSPECT_FAILED 'Cannot inspect the DSH image. Check DSH_IMAGE and local images.' docker image inspect --format "{{.Id}}" "$dsh_image")
     checked STACK_DSH_VERIFY_FAILED 'DSH verification failed. Check the image version or rebuild with DSH_BUILD=true.' scripts/verify-dsh-image "$verified_dsh"
+    if [ "$mode" = all ]; then
+      app_image=$(read_setting APP_IMAGE)
+      checked STACK_DSH_SERVER_MISMATCH 'Rebuild the server for the selected DSH target.' \
+        docker run --pull=never --rm --network none --read-only --cap-drop ALL --entrypoint bun \
+        -v "$PWD/packages/dsh-integration:/review:ro" -e DSH_VERSION "${APP_IMAGE:-${app_image:-mothership:local}}" /review/image/build/verify-server.mjs
+    fi
+    pin_dsh_target
     runner_image=$(read_setting MOTHERSHIP_MCP_RUNNER_IMAGE)
     runner_image=${runner_image:-mothership-mcp-runner:1.0.0}
     if [ "${MCP_RUNNER_BUILD:-${STACK_BUILD:-true}}" = true ]; then

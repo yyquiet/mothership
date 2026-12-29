@@ -1,5 +1,9 @@
 # DSH 工作台镜像
 
+[新增 DSH 版本流程](../../docs/developer/adding-a-dsh-version.md) · [版本选择与首次接入](../../docs/operations/deployment.md#dsh-version) · [基线验收](../../docs/developer/dsh-0.2.2-rc.5-validation.md)
+
+新增受管注入先改 [image/injection.json](image/injection.json)。版本输入和复核快照在 [versions](versions/)，构建通过 [build.mjs](build.mjs) 选择实现。不要直接修改构建生成的补丁、签名目录或能力清单。
+
 新部署的默认底座 `mothership-dsh:cloud-base-1` 使用原生 DSH Web 0.2.2-rc.5。DSH 在沙盒内监听 loopback，3080 由常驻 Bootstrap 监听。中继持有 DSH 启动令牌和内部 Web 会话；浏览器只获得 Mothership 工作台会话。OpenSandbox 创建时使用显式命令 `["node", "--disable-sigusr1", "/opt/mothership/bootstrap.mjs"]`。
 
 控制层镜像携带完整运行包。Bootstrap 负责鉴权、诊断、切换和故障恢复，独立安装器按实例签名下载、校验制品并持久化版本选择。Relay、启动逻辑、受管扩展和临时 patch 装配一同更新。用户在「我的工作台」或 DSH 用户菜单确认后短暂断连，Relay 和原生 DSH 就绪才提交，失败可离线回退。容器、挂载与工具保持不变。首次更换底座及排障见[运行包发布](../../docs/operations/deployment.md#发布云端-dsh-运行包)。

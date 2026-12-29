@@ -88,6 +88,9 @@ for (const LANG of ["zh_CN.UTF-8", "en-US"]) {
       expect(result.err).toContain(field);
       expect(result.err).toContain("Set ");
     }
+    const mismatch = await run([...bun, "app/server/main.ts"], { ...fixture, LANG, DSH_VERSION: secret });
+    expect(mismatch.code).toBe(1);
+    expect(mismatch.err).toStartWith("[CONFIG_DSH_TARGET_MISMATCH] ");
     const config = await run([...bun, "app/server/main.ts"], { ...fixture, LANG, MOTHERSHIP_URL: "https://user:" + secret + "@example.invalid" });
     expect(config.err).toContain("MOTHERSHIP_URL");
     expect(config.err).toStartWith("[CONFIG_ORIGIN_INVALID]");

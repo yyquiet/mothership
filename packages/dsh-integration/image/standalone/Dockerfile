@@ -1,4 +1,4 @@
-FROM node:24.24.0-bookworm
+FROM node:@NODE_VERSION@-bookworm
 WORKDIR /app
 RUN mkdir data && chown node:node . data
 USER node

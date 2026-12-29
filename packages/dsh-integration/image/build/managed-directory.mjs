@@ -1,5 +1,6 @@
+import injection from "../injection.json" with { type: "json" };
 import { build } from "esbuild";
-import { copyFile, cp } from "node:fs/promises";
+import { copyFile, cp, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeStandaloneAssets } from "./standalone-assets.mjs";
@@ -30,8 +31,13 @@ export async function buildManagedDirectory(output, installedModules) {
 /** The probe image runs exactly the same managed clients as the two release builders. */
 export async function buildManagedClients(output) {
   await Promise.all([
-    ...["resources", "plugins", "appearance", "workbench", "app-export"].map(name =>
-      buildClient(new URL("../" + name + "/", import.meta.url), join(output, name))),
+    ...injection.entries.filter(row => row.client).map(async row => {
+      const name = row.path.split("/")[0];
+      const directory = join(output, name);
+      await buildClient(new URL("../" + name + "/", import.meta.url), directory);
+      const manifest = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));
+      if (manifest.name !== row.client) throw Error("Managed client name mismatch");
+    }),
     buildHost(image, join(image, "plugin-check.mjs"), join(output, "plugin-check.mjs")),
   ]);
   await writeStandaloneAssets(join(output, "appearance"), join(output, "app-export/standalone.json"));

@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "bootstrapApi": 1,
+  "entries": [
+    { "id": "mothership-appearance", "path": "appearance/host.mjs", "when": "appearance", "config": "none", "localOrder": 10,
+      "client": "@mothership/dsh-appearance", "marker": "__MOTHERSHIP_APPEARANCE__", "standalone": true },
+    { "id": "mothership-workbench", "path": "workbench/host.mjs", "when": "appearance", "config": "consoleOrigin", "localOrder": 20,
+      "client": "@mothership/dsh-workbench", "marker": "__MOTHERSHIP_WORKBENCH__" },
+    { "id": "mothership-managed-resources", "path": "runtime-sync.mjs", "when": "resources", "config": "runtimeRoot", "localOrder": 30 },
+    { "id": "mothership-resource-viewer", "path": "resources/host.mjs", "when": "resources", "config": "none", "localOrder": 40,
+      "client": "@mothership/dsh-resources" },
+    { "id": "mothership-plugin-market", "path": "plugins/host.mjs", "when": "resources", "config": "none", "localOrder": 60,
+      "client": "@mothership/dsh-plugins" },
+    { "id": "mothership-app-export", "path": "app-export/host.mjs", "when": "resources", "config": "none", "localOrder": 50,
+      "client": "@mothership/dsh-app-export", "marker": "@mothership/dsh-app-export" }
+  ],
+  "disabledNativeIds": ["ui-settings-account", "ui-account-notifications"]
+}

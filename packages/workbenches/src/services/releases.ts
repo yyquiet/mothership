@@ -116,5 +116,5 @@ export async function readReleases(configPath: string, platformOrigin: string) {
   }
   const launcher: LauncherRelease = { version: info.launcherVersion, systems: info.targets.map(target => target.os),
     autostart: info.autostart === true, ...(info.management && { management: true }) };
-  return { manifestText, etag, scripts, managerScripts, published, launcher, runtime: info.runtime };
+  return { manifestText, etag, scripts, managerScripts, published, launcher, runtime: info.runtime, dshVersion: info.dshVersion };
 }

@@ -10,7 +10,7 @@ async function launch() {
     await runtime.close();
     await launch();
   } });
-  await runtime.start(address, 3080);
+  await runtime.start(environment.MS_BUILD_CATALOG ? "127.0.0.1" : address ?? "127.0.0.1", 3080);
 }
 process.once("SIGTERM", async () => { await runtime?.close(); process.exit(0); });
 await launch();

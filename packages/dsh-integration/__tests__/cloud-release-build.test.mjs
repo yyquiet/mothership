@@ -90,6 +90,8 @@ test("the cloud release carries complete modules and identical inputs give ident
       const modules = join(scratch, directory, "node_modules");
       const adapter = join(modules, "@deepseek-ai/dsh-llm-pi-ai/src");
       await mkdir(adapter, { recursive: true });
+      await mkdir(join(modules, "@deepseek-ai/dsh"));
+      await writeFile(join(modules, "@deepseek-ai/dsh/package.json"), JSON.stringify({ version: "0.2.2-rc.5" }));
       await writeFile(join(adapter, "config.ts"), "export const resolveProfiles = () => []\n");
       const process = Bun.spawnSync(["node", cli, join(scratch, directory, "release"), modules], {
         cwd: join(scratch, directory), stderr: "pipe",

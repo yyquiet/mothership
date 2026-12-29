@@ -1,4 +1,4 @@
-import { rm, stat } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -16,19 +16,19 @@ async function managedPatch(path, identity, expected) {
   const runtime = join(path, "run", "managed");
   // Previous DSH has fully stopped under the instance lock before rebuilding its ephemeral Skill root.
   await rm(runtime, { recursive: true, force: true });
-  for (const [id, relative, config] of [
-    ["mothership-appearance", "appearance/host.mjs"],
-    ["mothership-workbench", "workbench/host.mjs", { consoleUrl: identity.platformOrigin }],
-    ["mothership-managed-resources", "runtime-sync.mjs", { root: runtime }],
-    ["mothership-resource-viewer", "resources/host.mjs"],
-    ["mothership-app-export", "app-export/host.mjs"],
-    ["mothership-plugin-market", "plugins/host.mjs"],
-  ]) {
-    const name = join(managedRoot, relative);
-    if ((await stat(name).catch(() => null))?.isFile()) {
-      plugins.push({ id, name, ...(config ? { config } : {}) });
-      expected.add(id);
-    }
+  // The descriptor travels inside the signed managed payload. Bare launchers have no managed assets.
+  const managed = await stat(managedRoot).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  const definition = managed ? JSON.parse(await readFile(join(managedRoot, "injection.json"), "utf8")) : { entries: [] };
+  const configurations = { consoleOrigin: { consoleUrl: identity.platformOrigin }, runtimeRoot: { root: runtime } };
+  for (const row of definition.entries) {
+    const name = join(managedRoot, row.path);
+    if (!(await stat(name)).isFile()) throw new Error("Missing managed Host");
+    const config = configurations[row.config];
+    plugins.push({ id: row.id, name, ...(config ? { config } : {}) });
+    if (row.marker) expected.add(row.marker);
+    if (row.config === "runtimeRoot") expected.add("resources");
   }
   // DSH only sees the loopback listener, but the browser may be on another device.
   const patch = [
@@ -39,10 +39,7 @@ async function managedPatch(path, identity, expected) {
       ...plugins,
     ] },
   ];
-  if (plugins.length) patch.push(
-    { id: "ui-settings-account", disabled: true },
-    { id: "ui-account-notifications", disabled: true },
-  );
+  if (plugins.length) patch.push(...definition.disabledNativeIds.map(id => ({ id, disabled: true })));
   const overlay = join(path, "run", "managed.patch.json");
   await writePrivate(overlay, patch);
   return overlay;
@@ -54,13 +51,9 @@ async function verifyRuntime(path, expected, phase) {
   const response = await fetch(origin, { headers: { cookie }, redirect: "error", signal: AbortSignal.timeout(4000) });
   const html = await response.text();
   if (!response.ok || !html.includes("@deepseek-ai/dsh-client-ui-directory-picker-browse") ||
-      expected.has("mothership-appearance") && !html.includes("__MOTHERSHIP_APPEARANCE__") ||
-      expected.has("mothership-workbench") && !html.includes("__MOTHERSHIP_WORKBENCH__") ||
-      expected.has("mothership-app-export") && !html.includes("@mothership/dsh-app-export") ||
-      expected.has("mothership-resource-viewer") && !html.includes("@mothership/dsh-resources") ||
-      expected.has("mothership-plugin-market") && !html.includes("@mothership/dsh-plugins"))
+      [...expected].some(marker => marker !== "resources" && !html.includes(marker)))
     throw new Error("DSH web extensions did not activate.");
-  if (expected.has("mothership-managed-resources")) {
+  if (expected.has("resources")) {
     phase("resources");
     // This directory is recreated only after the sync plugin activates, even when the platform is offline.
     const root = join(path, "run", "managed", "skills");

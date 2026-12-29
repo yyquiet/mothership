@@ -59,6 +59,22 @@ cd mothership
 ./scripts/stack init
 ```
 
+<a id="dsh-version"></a>
+
+### 部署选择 DSH 版本
+
+整个部署使用同一个 DSH 版本。当前正式支持 `0.2.2-rc.5`。新装执行上面的 `init` 即可使用发布默认值。如果需要显式指定，首次初始化改用 `DSH_VERSION=0.2.2-rc.5 ./scripts/stack init`，也可以在首次启动前向配置文件加入 `DSH_VERSION='0.2.2-rc.5'`。使用准确版本号，避免重复定义。`DSH_IMAGE` 仍然指定底座镜像来源。
+
+- `init` 在 `STACK_ENV` 旁创建 `.dsh-new` 后缀的标记。首次 `./scripts/stack up all` 或 `up deps` 核验后，将版本写入 `${STACK_ENV}.dsh-version`，默认路径为 `deploy/private/compose.env.dsh-version`。请和配置文件一起备份、恢复。后续升级 Mothership 优先使用该记录，默认值变化不会切换已有部署。
+- 老部署缺少记录时，先保留原 `DSH_IMAGE` 和原部署配置。脚本在构建前离线读取原镜像里安装的 DSH 版本。镜像缺失或识别失败出现 `STACK_DSH_UNKNOWN` 时，恢复原可信镜像或原备份记录，再执行启动命令。不要重做初始化或手工创建新装标记。
+- 版本已撤下时会出现 `STACK_DSH_UNSUPPORTED`。环境、显式配置和记录不一致时会出现 `STACK_DSH_VERSION_CONFLICT`。保留现有服务，选择仍支持该版本的 Mothership 发布，或恢复一致的配置。不能通过改记录进行跨版本升级。
+- `STACK_DSH_VERIFY_FAILED` 表示真实底座未通过探针。检查本机镜像和所选版本，必要时使用 `DSH_BUILD=true ./scripts/stack up all` 重建同版本底座。`STACK_DSH_SERVER_MISMATCH` 表示服务镜像与当前目标、依赖锁、能力清单或模板不一致。`CONFIG_DSH_TARGET_MISMATCH` 表示启动配置、运行包或本地发行版本不一致。重新取得同一版本的整套制品后复验。旧的服务镜像没有构建记录，首次使用本版部署脚本须重新构建服务镜像或导入本版配套镜像。
+- `STACK_BUILD=false` 仍校验预构建镜像。`scripts/stack build-dsh-release` 与启动使用同一选版规则，单独构建不会写部署记录。请通过部署脚本执行启动，直接运行 Compose 会绕过选版预检。离线设备恢复时若 DSH 版本不匹配，控制层拒绝其就绪心跳。请使用该控制台提供的本地启动器，保留原绑定和工作目录。
+
+本流程不迁移已有工作台，不改写已导出的应用。保留同版运行包的手动更新和失败恢复。新增或撤下可选版本见[开发手册](../developer/adding-a-dsh-version.md)。
+
+### 配置控制台与工作台
+
 编辑 `deploy/private/compose.env`，更新已有键，补上缺少的键。管理员密码 `ADMIN_PASSWORD` 已随机生成，保管好它和文件中的服务密钥。
 
 ```dotenv
