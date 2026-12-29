@@ -1,3 +1,4 @@
+import { localInjection, lockedDependencies, resolveTarget, targetDigest } from "../../../dsh-integration/build.mjs";
 import { execFile } from "node:child_process";
 import { createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { cp, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -151,11 +152,25 @@ async function build() {
     await Promise.all([mkdir(artifacts, { recursive: true }), mkdir(current, { recursive: true }), mkdir(packageDir)]);
     await cp(join(root, "src"), join(packageDir, "src"), { recursive: true,
       filter: path => !path.split(/[\\/]/).includes("__tests__") && !path.endsWith("build-release.mjs") && publishable(path) });
-    await copyFile(join(root, "package.json"), join(packageDir, "package.json"));
+    const target = resolveTarget();
+    const lock = lockedDependencies(target, "launcher");
+    if (nodeVersion !== target.localNode) throw new ReleaseError("LAUNCHER_RELEASE_BUILD_FAILED");
     if (managed) await cp(resolve(managed), join(packageDir, "managed"), { recursive: true, filter: publishable });
-    await copyFile(join(root, "package-lock.json"), join(artifacts, "package-lock.json"));
+    await writeFile(join(artifacts, "package-lock.json"), lock.text);
+    if (managed) {
+      const directory = join(packageDir, "managed");
+      const descriptor = join(directory, "injection.json");
+      const current = await readFile(descriptor, "utf8").catch(error => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      const expected = JSON.stringify({ ...localInjection(directory, target), targetDigest: targetDigest(target) });
+      if (current !== undefined && current !== expected) throw new ReleaseError("LAUNCHER_RELEASE_MANAGED_TREE_INVALID");
+      await writeFile(descriptor, expected);
+    }
     const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-    const dshVersion = pkg.dependencies["@deepseek-ai/dsh"];
+    pkg.dependencies = lock.dependencies;
+    await writeFile(join(packageDir, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+    const dshVersion = target.version;
     const lockfile = await manifestEntry("package-lock.json");
     const runtime = await signRuntime(packageDir, artifacts, dshVersion);
     await Promise.all([

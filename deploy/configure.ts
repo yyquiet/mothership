@@ -32,7 +32,7 @@ function deploymentDefaults() {
 const knowledgeFields = ["KNOWLEDGE_PROVIDER", "WEKNORA_URL", "WEKNORA_FRONTEND_URL", "WEKNORA_API_KEY", "WEKNORA_INSTANCE_ID",
   "WEKNORA_WORKSPACE_ID", "WEKNORA_OIDC_CLIENT_ID", "WEKNORA_OIDC_CLIENT_SECRET", "WEKNORA_MCP_ENDPOINT_ID", "WEKNORA_MCP_TOKEN"];
 const pluginFields = ["COMPRESSED_BYTES", "UNPACKED_BYTES", "FILE_BYTES", "FILES"].map(suffix => "MOTHERSHIP_PLUGIN_" + suffix);
-const optionalFields = new Set(["OPENSANDBOX_SERVER_IMAGE", ...knowledgeFields, ...pluginFields, "MOTHERSHIP_URL", "MOTHERSHIP_RESOURCE_ORIGIN",
+const optionalFields = new Set(["DSH_VERSION", "OPENSANDBOX_SERVER_IMAGE", ...knowledgeFields, ...pluginFields, "MOTHERSHIP_URL", "MOTHERSHIP_RESOURCE_ORIGIN",
   "MOTHERSHIP_DSH_RELEASE_ORIGIN", "MOTHERSHIP_INTERNAL_HTTP_ORIGINS", "DOCKER_STORAGE_DRIVER", "EXTERNAL_VOLUMES",
   "LITELLM_DB_EXTERNAL_VOLUME", "SKILL_ARTIFACT_EXTERNAL_VOLUME"]);
 
@@ -196,7 +196,7 @@ if (import.meta.main) await runOperatorCommand("CONFIG_READ", async stage => {
       }
       return [match[1]!, match[2]!];
     }),
-  ) : {};
+  ) : process.env.DSH_VERSION ? { DSH_VERSION: process.env.DSH_VERSION } : {};
   stage("CONFIG_WRITE");
   await configure(input);
   console.info("Private configuration written. Review deploy/private/compose.env; credentials are in deploy/app.env.");

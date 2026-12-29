@@ -8,6 +8,7 @@ services:
       context: .
       target: server
       args:
+        DSH_VERSION: ${DSH_VERSION:-}
         MOTHERSHIP_VERSION: ${MOTHERSHIP_VERSION:-}
         MOTHERSHIP_GIT_REVISION: ${MOTHERSHIP_GIT_REVISION:-}
     env_file: ./deploy/app.env
@@ -23,6 +24,7 @@ services:
     build: *server-build
     env_file: ./deploy/app.env
     environment:
+      DSH_VERSION: ${DSH_VERSION:-}
       HOST: 0.0.0.0
       PORT: 3000
       WORKBENCH_PORT: 3001

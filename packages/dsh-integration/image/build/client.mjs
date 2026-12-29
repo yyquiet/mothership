@@ -1,3 +1,5 @@
+import injection from "../injection.json" with { type: "json" };
+import { resolveTarget } from "../../build.mjs";
 import { build } from "esbuild";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -10,7 +12,8 @@ export async function buildClient(source, target, clientEntry) {
   const manifest = JSON.parse(await readFile(resolve(directory, "package.json"), "utf8"));
   await mkdir(output, { recursive: true });
   // Pin strictness for reproducible redistributable code across image and workspace builds.
-  const standalone = manifest.name === "@mothership/dsh-appearance";
+  const standalone = injection.entries.some(row => row.standalone && row.client === manifest.name);
+  if (standalone) manifest.engines = { ...manifest.engines, dsh: resolveTarget().version };
   const options = standalone ? { tsconfigRaw: { compilerOptions: { alwaysStrict: true } } } : {};
   await buildHost(directory, resolve(directory, "host.mjs"), resolve(output, "host.mjs"), options);
   if (manifest.dsh.bundle) await copyFile(resolve(directory, "cordis.patch.yml"), resolve(output, "cordis.patch.yml"));
@@ -41,6 +44,11 @@ export async function buildHost(directory, entry, outfile, options = {}) {
     bundle: true,
     platform: "node",
     external: ["@deepseek-ai/*"],
+    // Local builds can target a retained version while the source checkout points at the default.
+    plugins: [{ name: "selected-dsh-catalog", setup(builder) {
+      builder.onResolve({ filter: /^\.\/plugin-image-catalog\.json$/ }, () =>
+        ({ path: resolve(resolveTarget().directory, "plugin-image-catalog.json") }));
+    } }],
     banner: { js: 'import { createRequire as __msRequire } from "node:module";const require=__msRequire(import.meta.url);' },
     format: "esm",
     outfile,

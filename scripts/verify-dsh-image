@@ -3,6 +3,14 @@
 set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 image=${1:?Expected a DSH image reference}
+fail() {
+  printf '[%s] %s\n' "$2" "$3" >&2
+  exit "$1"
+}
+. ./scripts/dsh-target
+version=${DSH_VERSION:-$(cat packages/dsh-integration/versions/default)}
+validate_dsh_target "$version"
+catalog="$PWD/packages/dsh-integration/versions/$version/plugin-image-catalog.json"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ms-plugin-catalog.XXXXXXXX")
 owner=$(basename "$scratch")
 network=
@@ -27,10 +35,11 @@ container=$(docker create --label "mothership.qa.owner=$owner" --user 1000:1000 
   -v "$PWD/packages/dsh-integration/__tests__:/probe:ro" \
   -v "$PWD/packages/dsh-integration/__tests__/probe-relay.mjs:/opt/mothership/relay.mjs:ro" \
   -v "$PWD/packages/dsh-integration/image/relay.mjs:/opt/mothership/probe-runtime.mjs:ro" \
+  -v "$PWD/packages/dsh-integration/image/injection.json:/opt/mothership/injection.json:ro" \
   -v "$PWD/packages/dsh-integration/image/managed-overlay.mjs:/opt/mothership/managed-overlay.mjs:ro" \
   -v "$PWD/packages/dsh-integration/image/plugin-query.mjs:/opt/mothership/plugin-query.mjs:ro" \
   -v "$PWD/packages/dsh-integration/image/web-session.mjs:/opt/mothership/web-session.mjs:ro" \
-  -v "$PWD/packages/dsh-integration/plugin-image-catalog.json:/catalog.json:ro" "$image" \
+  -v "$catalog:/catalog.json:ro" "$image" \
   --experimental-import-meta-resolve /probe/runtime-plugin-manager.mjs --base-catalog)
 docker start -a "$container" > "$scratch/catalog.json"
 echo "DSH image matches the reviewed plugin catalog."

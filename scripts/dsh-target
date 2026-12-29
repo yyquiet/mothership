@@ -1,0 +1,58 @@
+#!/bin/sh
+# Sourced by scripts/stack. Keep the choice outside the generated credentials.
+validate_dsh_target() {
+  case "$1" in
+    ''|*[!0-9a-zA-Z.+_-]*|[!0-9]*) fail 1 STACK_DSH_VERSION_INVALID 'Use an exact supported DSH_VERSION.' ;;
+  esac
+  directory=packages/dsh-integration/versions/$1
+  for item in config.json launcher-lock.json standalone-lock.json plugin-image-catalog.json; do
+    test -f "$directory/$item" || fail 1 STACK_DSH_UNSUPPORTED 'This release does not support the selected DSH version. Keep the existing deployment.'
+  done
+}
+
+select_dsh_target() {
+  pin=$STACK_ENV.dsh-version
+  default=$(cat packages/dsh-integration/versions/default 2>/dev/null) ||
+    fail 1 STACK_DSH_VERSION_INVALID 'Missing default DSH version.'
+  validate_dsh_target "$default"
+  configured=
+  if [ -f "$STACK_ENV" ]; then
+    configured=$(read_setting DSH_VERSION)
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?DSH_VERSION[[:space:]]*=' "$STACK_ENV"; then
+      test -n "$configured" || fail 1 STACK_DSH_VERSION_INVALID 'Use a single quoted DSH_VERSION in the deployment configuration.'
+      validate_dsh_target "$configured"
+    fi
+  fi
+  if [ -n "${DSH_VERSION:-}" ] && [ -n "$configured" ] && [ "$DSH_VERSION" != "$configured" ]; then
+    fail 1 STACK_DSH_VERSION_CONFLICT 'DSH_VERSION conflicts with the deployment configuration.'
+  fi
+  requested=${DSH_VERSION:-$configured}
+  previous=
+  if [ -e "$pin" ]; then
+    previous=$(cat "$pin") || fail 1 STACK_DSH_PIN_INVALID 'Cannot read the pinned DSH version.'
+    validate_dsh_target "$previous"
+  elif [ -f "$STACK_ENV" ] && [ ! -f "$STACK_ENV.dsh-new" ]; then
+    # Older deployments had no pin. Never treat an unrecognised deployment as a new one.
+    image=$(read_setting DSH_IMAGE)
+    test -n "$image" || fail 1 STACK_DSH_UNKNOWN 'Cannot identify the original DSH image.'
+    previous=$(checked STACK_DSH_UNKNOWN 'Cannot identify the original DSH. Restore its image or the deployment pin.' \
+      docker run --pull=never --rm --network none --read-only --cap-drop ALL --entrypoint node "$image" \
+        -p "require('/usr/local/lib/node_modules/@deepseek-ai/dsh/package.json').version") || exit $?
+    validate_dsh_target "$previous"
+  fi
+  if [ -n "$previous" ] && [ -n "$requested" ] && [ "$previous" != "$requested" ]; then
+    fail 1 STACK_DSH_VERSION_CONFLICT 'Changing DSH on an existing deployment requires a separate migration.'
+  fi
+  DSH_VERSION=${previous:-${requested:-$default}}
+  validate_dsh_target "$DSH_VERSION"
+  export DSH_VERSION
+}
+
+pin_dsh_target() {
+  if [ ! -e "$pin" ]; then
+    (umask 077; set -C; printf '%s\n' "$DSH_VERSION" > "$pin") 2>/dev/null ||
+      fail 1 STACK_DSH_PIN_FAILED 'Cannot persist DSH selection. Check deployment directory permissions.'
+  fi
+  test "$(cat "$pin")" = "$DSH_VERSION" || fail 1 STACK_DSH_PIN_INVALID 'The pinned DSH version changed.'
+  if [ -f "$STACK_ENV.dsh-new" ]; then rm "$STACK_ENV.dsh-new"; fi
+}

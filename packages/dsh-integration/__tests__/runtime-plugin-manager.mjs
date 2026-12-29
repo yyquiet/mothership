@@ -10,21 +10,29 @@ import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
 import { bundleName, bundleVersion, packBundle, probeRemote } from "./plugin-bundle-fixture.mjs";
 
-const address = Object.values(networkInterfaces()).flat().find(entry => entry.family === "IPv4" && !entry.internal)?.address;
-assert(address, "The relay requires a non-loopback IPv4 address");
-const ipv4Routes = (await readFile("/proc/net/route", "utf8")).trim().split("\n").slice(1);
-assert(!ipv4Routes.some(row => row.trim().split(/\s+/)[1] === "00000000"), "Use an internal Docker network with no IPv4 default route");
-const ipv6Routes = (await readFile("/proc/net/ipv6_route", "utf8")).trim().split("\n");
-assert(!ipv6Routes.some(row => /^0{32}\s+00\s/.test(row) && !row.endsWith(" lo")), "Use an internal Docker network with no IPv6 default route");
-await assert.rejects(fetch("http://198.51.100.1", { signal: AbortSignal.timeout(2000) }),
-  error => error.cause?.code === "ENETUNREACH", "The kernel denies a connection beyond the test network");
-assert.equal(execFileSync("dsh", ["--version"], { encoding: "utf8" }).trim(), "0.2.2-rc.5");
+const generate = process.argv.includes("--generate-catalog");
+// BuildKit's network=none can lack even a loopback route. During image builds run
+// only the trusted catalog reader, with both servers bound to loopback and no fixture installation.
+const building = process.argv.includes("--build-catalog") && (generate || process.argv.includes("--catalog"));
+const address = building ? "127.0.0.1" : Object.values(networkInterfaces()).flat()
+  .find(entry => entry.family === "IPv4" && !entry.internal)?.address ?? "127.0.0.1";
+if (!building) {
+  const ipv4Routes = (await readFile("/proc/net/route", "utf8")).trim().split("\n").slice(1);
+  assert(!ipv4Routes.some(row => row.trim().split(/\s+/)[1] === "00000000"), "Use an internal Docker network with no IPv4 default route");
+  const ipv6Routes = (await readFile("/proc/net/ipv6_route", "utf8")).trim().split("\n");
+  assert(!ipv6Routes.some(row => /^0{32}\s+00\s/.test(row) && !row.endsWith(" lo")), "Use an internal Docker network with no IPv6 default route");
+  await assert.rejects(fetch("http://198.51.100.1", { signal: AbortSignal.timeout(2000) }),
+    error => error.cause?.code === "ENETUNREACH", "The kernel denies a connection beyond the test network");
+}
+const dshVersion = execFileSync("dsh", ["--version"], { encoding: "utf8" }).trim();
+if (!generate && !process.argv.includes("--base-catalog") && !process.argv.includes("--catalog"))
+  assert.equal(dshVersion, "0.2.2-rc.5");
 
 const home = await mkdtemp(join(tmpdir(), "mothership-plugin-manager-probe-"));
 const relayKey = randomBytes(32).toString("base64url");
 let relay;
 let cookie;
-const baseCatalog = process.argv.includes("--base-catalog");
+const baseCatalog = generate || process.argv.includes("--base-catalog");
 
 function local(path, init = {}) {
   return fetch(`http://${address}:3080${path}`, {
@@ -38,7 +46,7 @@ async function startRelay() {
   relay = spawn("node", ["/opt/mothership/relay.mjs"], {
     env: {
       PATH: process.env.PATH, HOME: home, DSH_HOME: home, DSH_AGENTS_HOME: join(home, "agents"),
-      MOTHERSHIP_RELAY_KEY: relayKey, ...(baseCatalog ? { MOTHERSHIP_DSH_APPEARANCE: "false" } : {}),
+      MOTHERSHIP_RELAY_KEY: relayKey, ...(building ? { MS_BUILD_CATALOG: "1", DSH_TELEMETRY_ENABLED: "false" } : {}), ...(baseCatalog ? { MOTHERSHIP_DSH_APPEARANCE: "false" } : {}),
     },
     stdio: ["ignore", "ignore", "inherit"],
   });
@@ -46,7 +54,8 @@ async function startRelay() {
   let ready;
   do {
     assert.equal(relay.exitCode, null, "relay must stay running");
-    ready = (await local("/__mothership/ready").catch(() => null))?.status === 204;
+    const response = await local("/__mothership/ready").catch(() => null);
+    ready = response?.status === 204;
     if (!ready) await sleep(200);
   } while (!ready && Date.now() < deadline);
   assert(ready, "native DSH starts with the default profile");
@@ -202,9 +211,15 @@ try {
     await startRelay();
     const { imageCatalog } = await import("./plugin-image-catalog.mjs");
     const actual = await imageCatalog(home, await bootGraph(), await rpc("pluginInventory/list"));
-    if (baseCatalog) {
+    assert.equal(actual.dshVersion, dshVersion);
+    const definition = JSON.parse(await readFile("/opt/mothership/injection.json", "utf8"));
+    const managed = definition.entries.filter(row => row.when === "appearance" && row.client).map(row => row.client);
+    if (generate) {
+      // The pristine tree has no managed code yet. Recheck these clients on the final probes image.
+      actual.clientGraph = [...actual.clientGraph, ...managed].sort();
+    } else if (baseCatalog) {
       const expected = JSON.parse(await readFile("/catalog.json", "utf8"));
-      expected.clientGraph = expected.clientGraph.filter(id => !["@mothership/dsh-appearance", "@mothership/dsh-workbench"].includes(id));
+      expected.clientGraph = expected.clientGraph.filter(id => !managed.includes(id));
       const mismatches = Object.keys(expected).filter(key => !isDeepStrictEqual(actual[key], expected[key]));
       assert.equal(mismatches.length, 0, "Native cloud base differs from the reviewed catalog: " + mismatches.join(", "));
     }

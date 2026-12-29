@@ -11,8 +11,9 @@ import { createCredentialRenewal } from "./credential.mjs";
 import { startDirect } from "./direct.mjs";
 import { startLocalControl } from "./local-control.mjs";
 import { createSupervisorRuntime } from "./runtime-process.mjs";
+import { nativeCli } from "./native-cli.mjs";
 
-const dshEntry = fileURLToPath(new URL("../../node_modules/@deepseek-ai/dsh/lib/bin.js", import.meta.url));
+const nativeDirectory = fileURLToPath(new URL("../../node_modules/@deepseek-ai/dsh/", import.meta.url));
 const launcherPackage = fileURLToPath(new URL("../../package.json", import.meta.url));
 
 /** Runs one exclusive, detachable workbench supervisor and owns its cleanup. */
@@ -66,6 +67,7 @@ export async function supervise(path, identity, root, login = false) {
       shutdown();
     };
     const metadata = await readRecord(launcherPackage);
+    const dshEntry = await nativeCli(nativeDirectory, metadata.dependencies["@deepseek-ai/dsh"]);
     status.launcherVersion = metadata.version;
     let notifyControl;
     let requestDirect;

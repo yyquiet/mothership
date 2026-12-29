@@ -6,6 +6,8 @@
 
 成员在 DSH 中开发、投稿和安装应用请看[原生插件投稿](arch/system-resources.md#dsh-插件投稿)。
 
+维护工作台时可查阅[新增 DSH 版本流程](developer/adding-a-dsh-version.md)、[部署选版](operations/deployment.md#dsh-version)和[基线验收记录](developer/dsh-0.2.2-rc.5-validation.md)。
+
 ## 目录与入口
 
 | 目录 | 内容与使用规则 | 当前文档 |

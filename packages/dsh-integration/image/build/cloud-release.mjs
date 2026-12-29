@@ -3,7 +3,7 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } fr
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { buildManagedDirectory } from "./managed-directory.mjs";
+import { checkCatalog, implementation, resolveTarget } from "../../build.mjs";
 import { header } from "../ustar.mjs";
 
 const limits = { compressedBytes: 64 * 1024 * 1024, unpackedBytes: 256 * 1024 * 1024, files: 4096 };
@@ -48,8 +48,17 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     throw new Error("Usage: node packages/dsh-integration/image/build/cloud-release.mjs OUTPUT_DIRECTORY NATIVE_NODE_MODULES [TRUSTED_STANDALONE_JSON]");
 
   const output = resolve(destination);
-  const catalog = JSON.parse(await readFile(new URL("../../plugin-image-catalog.json", import.meta.url), "utf8"));
-  const managed = JSON.parse(await readFile(new URL("cloud-managed.json", import.meta.url), "utf8"));
+  const target = resolveTarget();
+  const catalog = checkCatalog(target);
+  // A global npm tree contains DSH one level above its dependencies. Fixtures use a flat tree.
+  const modules = resolve(installedModules);
+  const nativePackage = await readFile(join(modules, "@deepseek-ai/dsh/package.json"), "utf8").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return readFile(join(modules, "../package.json"), "utf8");
+  });
+  if (JSON.parse(nativePackage).version !== target.version) throw Error("Cloud DSH version mismatch");
+  const { buildManagedDirectory } = await implementation(target);
+  const managed = JSON.parse(await readFile(new URL("../injection.json", import.meta.url), "utf8"));
   const { format, bootstrapApi } = managed;
   const { dshVersion } = catalog;
   await mkdir(dirname(output), { recursive: true });
@@ -61,11 +70,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     await buildManagedDirectory(staged, installedModules);
     if (trustedAssets) await copyFile(join(staged, "app-export/standalone.json"), trustedAssets);
     // Keep the launcher and local HTTP dependencies in the same immutable release as its plugins.
-    for (const name of ["relay.mjs", "managed-overlay.mjs", "plugin-query.mjs", "web-session.mjs"]) {
+    for (const name of ["relay.mjs", "managed-overlay.mjs", "injection.json", "plugin-query.mjs", "web-session.mjs"]) {
       await copyFile(new URL("../" + name, import.meta.url), join(staged, name));
     }
     for (const entry of managed.entries) await readFile(join(staged, entry.path));
-    await writeFile(join(staged, "managed.json"), JSON.stringify({ ...managed, dshVersion }) + "\n");
+    await writeFile(join(staged, "managed.json"), JSON.stringify({ ...managed, dshVersion, entries: managed.entries.map(({ id, path, when, config }) => ({ id, path, when, config })) }) + "\n");
     const bundle = await archiveManagedDirectory(staged);
     await mkdir(release);
     await Promise.all([
