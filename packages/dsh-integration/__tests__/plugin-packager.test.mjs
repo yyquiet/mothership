@@ -113,13 +113,16 @@ test("a changed source returns its new preview, digest mismatch never uploads un
     expect(result.changed.sha256).not.toBe(preview.sha256);
     expect(result.submissionId).toBeUndefined();
   }));
-test.each([undefined, { node: ">=24" }])("an undeclared local DSH range defaults to the current exact version only in the distribution", (engines) =>
+test.each([undefined, { node: ">=24" }])("an undeclared DSH range is recorded outside the distribution", (engines) =>
   fixture(async ({ pack, project, manifest, sent }) => {
     const local = { ...manifest, engines };
     const bytes = JSON.stringify(local, null, 2);
     await writeFile(join(project, "package.json"), bytes);
     const preview = await pack.preview("workspace/weekly");
     expect(preview.dshRange).toBe("0.2.2-rc.5");
+    expect(preview.dshRangeInferred).toBe(true);
+    expect(preview.files.find(file => file.path === "package.json").sha256)
+      .toBe(createHash("sha256").update(bytes).digest("hex"));
     expect(await readFile(join(project, "package.json"), "utf8")).toBe(bytes);
     expect((await pack.upload("workspace/weekly", preview, auth())).submissionId).toMatch(/^[\da-f-]{36}$/);
     expect(sent).toEqual([{ sha256: preview.sha256, size: preview.size }]);

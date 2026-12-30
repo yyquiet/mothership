@@ -44,6 +44,9 @@ export const inspectionReasons = {
 };
 
 export const submissionReasons = {
+  "draft-in-use": "submissionDraftInUse",
+  "draft-submitting": "submissionDraftSubmitting",
+  "workspace-denied": "workspaceAccessExpiredReopenTheWorkspace",
   "existing-target-required": "thisPackageIsAlreadyRegisteredSwitchTo",
   "package-target-mismatch": "theBundlePackageNameDiffersFromThe",
   "maintainer-required": "thisPackageIsRegisteredAndYouDo",

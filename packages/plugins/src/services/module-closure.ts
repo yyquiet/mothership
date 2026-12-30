@@ -1,13 +1,44 @@
-import { parse, type Node } from "acorn";
-import { simple } from "acorn-walk";
+import { parse, type Node, type Expression, type TryStatement, type AssignmentExpression } from "acorn";
+import type { InspectionWarnings } from "./inspection-warnings";
+import { ancestor, simple } from "acorn-walk";
 import type { ArchiveIndex } from "./inspection-types";
 import { diagnosticAt, PluginInspectionError, reject } from "./inspection-types";
 import { type indexPackages } from "./package-index";
 
 type Packages = ReturnType<typeof indexPackages>;
 
-/** Walks literal module requests only. A candidate is never installed or evaluated during inspection. */
-export function createModuleCheck(files: ArchiveIndex, packages: Packages) {
+/** Recognize explicit catch fallbacks, never empty handlers, rethrows or a different function's try. */
+function hasFallback(parents: Node[], asyncImport: boolean) {
+  const callParent = parents.at(-2)?.type === "AwaitExpression" ? parents.at(-3) : parents.at(-2);
+  const assignment = callParent?.type === "AssignmentExpression" ? callParent as AssignmentExpression : undefined;
+  const binding = assignment?.left.type === "Identifier" ? assignment.left.name : undefined;
+  let awaited = !asyncImport;
+  for (let i = parents.length - 2; i >= 0; i--) {
+    const node = parents[i]!;
+    if (node.type === "AwaitExpression") awaited = true;
+    if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") return false;
+    if (node.type !== "TryStatement") continue;
+    const attempt = node as TryStatement;
+    if (attempt.block !== parents[i + 1] || !attempt.handler) continue;
+    const handler = attempt.handler.body;
+    let throws = false;
+    simple(handler, { ThrowStatement() { throws = true; } });
+    return awaited && !throws && handler.body.some(statement =>
+      (statement.type === "ReturnStatement" && statement.argument) ||
+      (statement.type === "ExpressionStatement" && statement.expression.type === "AssignmentExpression" &&
+        statement.expression.operator === "=" && statement.expression.left.type === "Identifier" &&
+        statement.expression.left.name === binding));
+  }
+  return false;
+}
+
+function literal(source: Expression) {
+  if (source.type === "Literal" && typeof source.value === "string") return source.value;
+  if (source.type === "TemplateLiteral" && !source.expressions.length) return source.quasis[0]?.value.cooked;
+}
+
+/** Walk declared and statically known edges without executing plugin code. */
+export function createModuleCheck(files: ArchiveIndex, packages: Packages, warnings: InspectionWarnings) {
   const visited = new Set<string>();
   return (entry: string) => {
     const pending = [entry];
@@ -25,15 +56,24 @@ export function createModuleCheck(files: ArchiveIndex, packages: Packages) {
       } catch {
         reject("missing-entry");
       }
-      function request(source: Node | undefined, requireMode = false, callStart = source?.start ?? 0) {
-        if (!source || source.type !== "Literal" || !("value" in source) || typeof source.value !== "string")
-          reject("open-dependency", path, diagnosticAt("dynamic-module-request", path, contents, callStart));
+      function request(source: Expression | undefined, requireMode = false, parents?: Node[]) {
+        if (!source) reject("open-dependency", path);
+        const ref = literal(source);
+        if (ref == null) {
+          if (source.type === "Literal") reject("open-dependency", path);
+          warnings.add(requireMode ? "dynamicRequire" : "dynamicImport", path);
+          return;
+        }
+        if (parents && packages.missingOptional(path, ref) && hasFallback(parents, !requireMode)) {
+          warnings.add("optionalFallback", path);
+          return;
+        }
         let target;
-        try { target = packages.resolve(path, source.value, requireMode); }
+        try { target = packages.resolve(path, ref, requireMode); }
         catch (error) {
           if (error instanceof PluginInspectionError && error.diagnostic)
             reject(error.code, error.location, diagnosticAt(error.diagnostic.rule, path, contents, source.start,
-              source.value.startsWith("../") && error.location ? error.location : source.value));
+              ref.startsWith("../") && error.location ? error.location : ref));
           throw error;
         }
         if (target?.endsWith(".json")) {
@@ -45,16 +85,17 @@ export function createModuleCheck(files: ArchiveIndex, packages: Packages) {
           }
         } else if (target) pending.push(target);
       }
-      simple(ast, {
+      ancestor(ast, {
         ImportDeclaration: (node) => request(node.source),
         ExportAllDeclaration: (node) => request(node.source),
         ExportNamedDeclaration: (node) => {
           if (node.source) request(node.source);
         },
-        ImportExpression: (node) => request(node.source, false, node.start),
-        CallExpression(node) {
+        ImportExpression: (node, _state, parents) => request(node.source, false, parents),
+        CallExpression(node, _state, parents) {
+          const arg = node.arguments[0];
           const callee = node.callee;
-          if (callee.type === "Identifier" && callee.name === "require") request(node.arguments[0], true, node.start);
+          if (callee.type === "Identifier" && callee.name === "require") request(arg?.type === "SpreadElement" ? undefined : arg, true, parents);
           if (
             callee.type === "MemberExpression" &&
             callee.object.type === "Identifier" &&
@@ -62,7 +103,7 @@ export function createModuleCheck(files: ArchiveIndex, packages: Packages) {
             ((callee.object.name === "require" && callee.property.name === "resolve") ||
               (callee.object.name === "module" && callee.property.name === "require"))
           )
-            request(node.arguments[0], true, node.start);
+            request(arg?.type === "SpreadElement" ? undefined : arg, true, parents);
         },
       });
     }

@@ -3,6 +3,7 @@ export const submissionStyles = `
 .mp-submission-seat { box-sizing:border-box; width:100%; height:100%; min-height:0; min-width:0; padding:16px; container:mp-seat / inline-size }
 .mp-submission-content,.mp-submission-content>.mp-author { height:100%; min-height:0; min-width:0 }
 .mp-submission-content[hidden] { display:none }
+.ms-plugin-market.mp-draft-recovery { display:grid; gap:14px; align-content:start; overflow:auto; max-height:100%; overflow-wrap:anywhere }
 .mp-submission-content>.mp-author { container-type:inline-size }
 .ms-plugin-market.mp-dialog.mp-inline { position:relative; display:block; width:100%; height:100%; max-height:none; max-width:none; margin:0; border:1px solid var(--ms-border); border-radius:15px }
 .ms-plugin-market.mp-inline .mp-body { min-height:0 }

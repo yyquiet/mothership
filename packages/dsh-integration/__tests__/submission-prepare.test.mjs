@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { prepareSubmission } from "../image/plugins/submission-prepare.mjs";
+import { prepareSubmission, restoreSubmission } from "../image/plugins/submission-prepare.mjs";
 const bundle = {
   packageName: "test",
   packageVersion: "1.2.0",
@@ -92,4 +92,29 @@ test("agent rechecks keep the author's notes but only retain a summary for the s
   const failed = await recheck(async () => { throw { code: "unknown-project" }; });
   expect(failed.memory.changes).toBeUndefined();
   expect(failed.memory.notes).toBe(source.notes);
+});
+
+test("restore keeps the selected components and only recomposes a previously reviewed bundle", async () => {
+  const fields = {
+    mode: "compose", name: "Weekly", notes: "notes", targetPackage: "", packageName: "test",
+    packageVersion: "1.2.0", sources: [{ projectId: source.projectId, entryIds: ["x"] }],
+  };
+  const operations = [];
+  const context = {
+    remote: async (method, args) => {
+      operations.push(method);
+      if (method === "compose") expect(args.composition.sources).toEqual(fields.sources);
+      return method === "provenance" ? [] : bundle;
+    },
+    api: { target: async () => ({ resourceId: null }) },
+    signal: new AbortController().signal,
+    records: [],
+  };
+  for (const step of [1, 2, 3]) {
+    const m = await restoreSubmission({ ...fields, step }, context);
+    expect(m.step).toBe(step);
+    expect(m.selection[source.projectId]).toEqual(["x"]);
+    expect(m.target.new).toBe(true);
+    expect(operations.splice(0)).toEqual([[], ["source"], ["source", "compose", "provenance"]][step-1]);
+  }
 });

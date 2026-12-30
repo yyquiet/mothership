@@ -61,7 +61,6 @@ for (const [label, input] of [
   ],
   ["unknown async external", js(factory("return load.async('unknown-module');"))],
   ["unknown aliased synchronous external", js(factory("return load('unknown-module');"))],
-  ["computed lazy request", js(factory("return title=>load.async(title);"))],
 ] as const)
   test("rejects " + label, async () => {
     await expect(inspect(input)).rejects.toThrow();
@@ -326,4 +325,15 @@ test("a dynamic image Client follows its fixed Host provider when the profile di
   const bytes = await pluginBundle({ manifest:{dsh:{...defaults.dsh,client:client()}},
     patch:JSON.stringify([{insert:[rootRow]},{id:"directory-picker",disabled:true}]),...registration("return load.async("+JSON.stringify(module)+")") });
   await expect(inspectPluginArchive(bytes, {...options,compatibility})).rejects.toMatchObject({code:"open-dependency"});
+});
+
+test("a computed lazy request warns without waiving other Client checks", async () => {
+  const { definition } = await inspect(js(factory("return title=>load.async(title);")));
+  expect(definition.inspectionWarnings).toEqual([{ rule: "dynamicRequire", file: "dist/client.js" }]);
+  await expect(inspect(js(factory("load(name); load('not-present')")))).rejects.toThrow();
+});
+
+test("invalid literal Client targets are not unknown dynamic module names", async () => {
+  for (const call of ["load(42)", "load.async(null)", "import(42)"])
+    await expect(inspect(js(factory(call)))).rejects.toThrow();
 });

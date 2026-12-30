@@ -1,3 +1,4 @@
+import { InspectionNotes } from "./inspection-notes";
 import { errorMessage, translate, translatedText, useT } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import { DependencyWarnings } from "@mothership/publications/web";
@@ -58,7 +59,7 @@ function ReviewOverview({ submission }: { submission: PluginSubmission }) {
         : t("plugins.legacyVersionWithoutComponentInventory") },
       { key: "description", label: t("plugins.pluginDescription"), children: <span className="plugin-multiline">{description || "—"}</span> },
       { key: "notes", label: t("common.releaseNotes"), children: <span className="plugin-multiline">{submission.notes}</span> },
-      { key: "dsh", label: t("plugins.compatibility"), children: `DSH ${dshRange}` },
+      { key: "dsh", label: submission.definition.dshRangeInferred ? t("plugins.inspectionTarget") : t("plugins.compatibility"), children: `DSH ${dshRange}` },
       { key: "size", label: t("plugins.packageSize"), children: formatPluginBytes(size) },
       { key: "digest", label: t("plugins.artifactDigest"), children: <Typography.Text code>sha256: {sha256}</Typography.Text> },
       { key: "submitted", label: t("plugins.submitted"), children: <TableDateTime value={submission.submittedAt}/> },
@@ -71,7 +72,7 @@ function PluginDependencies({ definition }: { definition: PluginDefinition }) {
   const t = useT();
   return <Space orientation="vertical" size={16} className="ms-full-width">
     <Descriptions column={1} items={[
-      { key: "dsh", label: t("plugins.dshCompatibility"), children: <Typography.Text code>{definition.dshRange}</Typography.Text> },
+      { key: "dsh", label: definition.dshRangeInferred ? t("plugins.inspectionTarget") : t("plugins.dshCompatibility"), children: <Typography.Text code>{definition.dshRange}</Typography.Text> },
       { key: "check", label: t("plugins.packageCheck"), children: <Tag color="success">{t("plugins.entryRuntimeDependencyAndInstallScript")}</Tag> },
     ]}/>
     <section aria-label={t("plugins.bundledDependencies")}>
@@ -120,6 +121,7 @@ function ReviewTabs({ api, review, author, organization }: {
         </div>
       </div>
     </div>
+    <InspectionNotes definition={definition}/>
     {submission.status === "rejected" && <Alert type="warning" showIcon title={t("plugins.reasonForRejection")} description={submission.reason}/>}
     <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[
       { key: "overview", label: t("common.overview"), children: <ReviewOverview submission={submission}/> },

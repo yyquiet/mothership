@@ -61,10 +61,11 @@ export interface PackageInfo {
   manifest: Data;
   dependencies: Map<string, string>;
   peers: Map<string, string>;
+  optional: Set<string>;
 }
 
 /** Normalizes a declaration relative to its package, without consulting Node or the server filesystem. */
-export function localFile(files: ArchiveIndex, root: string, target: unknown) {
+export function checkedPath(root: string, target: unknown) {
   if (
     typeof target !== "string" ||
     !target ||
@@ -74,15 +75,44 @@ export function localFile(files: ArchiveIndex, root: string, target: unknown) {
     target.split("/").some((p) => p === ".." || p === "node_modules")
   )
     reject("missing-entry");
-  const file = posix.join(root, target);
-  if (!files.has(file)) reject("missing-entry", file, { rule: "missing-file", file, reference: target });
+  const path = posix.join(root, target);
+  if (isSensitivePluginPath(path)) reject("missing-entry");
+  return path;
+}
+
+export function localFile(files: ArchiveIndex, root: string, target: unknown) {
+  const file = checkedPath(root, target);
+  if (!files.has(file)) reject("missing-entry", file, { rule: "missing-file", file, reference: String(target) });
   return file;
+}
+
+function isDsh(name: string) {
+  return name === "@deepseek-ai/dsh" || name.startsWith("@deepseek-ai/dsh-");
+}
+
+function dshPeerMatches(version: string, range: string) {
+  return ["workspace:*", "workspace:^", "workspace:~"].includes(range) ||
+    satisfies(version, range, { includePrerelease: true });
+}
+
+/** Mirror DSH app-boot precedence. The checked host version is metadata only. */
+function inspectDshRange(pkg: PackageInfo, version: string) {
+  const engines = pkg.manifest.engines === undefined ? {} : object(pkg.manifest.engines);
+  if (Object.hasOwn(engines, "dsh")) {
+    const range = engines.dsh;
+    if (typeof range !== "string" || !range.trim() || !satisfies(version, range, { includePrerelease: true }))
+      reject("dsh-version");
+    return { dshRange: range };
+  }
+  for (const [name, range] of pkg.peers)
+    if (isDsh(name) && !dshPeerMatches(version, range)) reject("dsh-version");
+  return { dshRange: version, dshRangeInferred: true as const };
 }
 
 function ranges(manifest: Data, field: string) {
   const result = new Map<string, string>();
   for (const [name, range] of Object.entries(object(manifest[field] ?? {}))) {
-    if (!validName(name) || typeof range !== "string" || !range.trim() || !validRange(range))
+    if (!validName(name) || typeof range !== "string" || !range.trim() || (!(field === "peerDependencies" && isDsh(name)) && !validRange(range)))
       reject("open-dependency", "package.json#" + field);
     result.set(name, range);
   }
@@ -140,9 +170,17 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
       reject("install-script", "package.json#scripts");
     const nativeBuildFile = posix.join(root, "binding.gyp");
     if (files.has(nativeBuildFile)) reject("install-script", nativeBuildFile);
-    const dependencies = new Map([...ranges(manifest, "dependencies"), ...ranges(manifest, "optionalDependencies")]);
+    const optionalDependencies = ranges(manifest, "optionalDependencies");
+    const dependencies = new Map([...ranges(manifest, "dependencies"), ...optionalDependencies]);
+    const optional = new Set(optionalDependencies.keys());
+    const meta = object(manifest.peerDependenciesMeta ?? {});
     const peers = ranges(manifest, "peerDependencies");
-    packages.set(root, { root, name, version, manifest, dependencies, peers });
+    for (const name of peers.keys()) {
+      if (!dependencies.has(name) && Object.hasOwn(meta, name) && object(meta[name]).optional === true) optional.add(name);
+    }
+    const pkg = { root, name, version, manifest, dependencies, peers, optional };
+
+    packages.set(root, pkg);
     if (root) {
       const members = paths.sort().map((path) => [posix.relative(root, path), files.get(path)!.sha256]);
       bundledDependencies.push({
@@ -162,12 +200,16 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
       root = root.slice(0, root.lastIndexOf("node_modules/")).replace(/\/$/, "");
     }
   }
+  const root = packages.get("")!;
+  const versionInfo = inspectDshRange(root, compatibility.dshVersion);
   for (const pkg of packages.values()) {
+    const plugin = !pkg.root || pkg.manifest.dsh !== undefined;
+    if (pkg.root && plugin) inspectDshRange(pkg, compatibility.dshVersion);
     if (!pkg.root) {
       const bundled = pkg.manifest.bundleDependencies ?? pkg.manifest.bundledDependencies ?? [];
       const names = bundled === true ? [...pkg.dependencies.keys()] : bundled === false ? [] : bundled;
       const invalid = !Array.isArray(names) || names.some(name => typeof name !== "string" || !pkg.dependencies.has(name));
-      const missing = Array.isArray(names) ? [...pkg.dependencies.keys()].find(name => !names.includes(name)) : undefined;
+      const missing = Array.isArray(names) ? [...pkg.dependencies.keys()].find(name => !pkg.optional.has(name) && !names.includes(name)) : undefined;
       if (
         invalid || (!deferDependencyClosure && missing !== undefined)
       )
@@ -179,6 +221,7 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
     // Composition source discovery cannot decide edges supplied by other selected sources. Publications never defer this.
     for (const [name, range] of deferDependencyClosure ? [] : pkg.dependencies) {
       const found = findLocal(pkg, name);
+      if (!found && pkg.optional.has(name)) continue;
       if (!found || !satisfies(found.version, range))
         reject("open-dependency", posix.join(pkg.root, "node_modules", name, "package.json"), {
           rule: found ? "dependency-version" : "missing-dependency", file: posix.join(pkg.root, "package.json"), reference: name,
@@ -187,7 +230,11 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
     for (const [name, range] of deferDependencyClosure ? [] : pkg.peers) {
       const host = Object.hasOwn(compatibility.hostPeers, name) ? compatibility.hostPeers[name] : undefined;
       const actual = findLocal(pkg, name)?.version ?? host;
-      if (!validVersion(actual) || !satisfies(actual, range))
+      if (!actual && pkg.optional.has(name)) continue;
+      const matches = isDsh(name)
+        ? (plugin || dshPeerMatches(compatibility.dshVersion, range))
+        : actual && satisfies(actual, range);
+      if (!validVersion(actual) || !matches)
         reject("open-dependency", "package.json#peerDependencies", { rule: validVersion(actual) ? "dependency-version" : "host-module-unavailable", file: posix.join(pkg.root, "package.json"), reference: name });
     }
   }
@@ -236,7 +283,6 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
     if (!pkg.peers.has(name) || !(requireMode ? requires : imports).has(ref))
       reject("open-dependency", from, { rule: "host-module-unavailable", file: from, reference: ref });
   }
-  const root = packages.get("")!;
   const nativePatch = new Set(compatibility.patchModules);
   function patchEntry(ref: string) {
     const name = ref
@@ -250,5 +296,12 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
     if (!path) reject("open-dependency");
     return { path, owner: packages.get(packageRoot(path))! };
   }
-  return { root, packages, bundledDependencies, resolve, patchEntry };
+  function missingOptional(from: string, ref: string) {
+    const pkg = packages.get(packageRoot(from))!;
+    const parts = ref.split("/");
+    const name = parts.slice(0, ref.startsWith("@") ? 2 : 1).join("/");
+    return pkg.optional.has(name) && !parts.some(part => !part || part === "." || part === ".." || /[\\%?#:]/.test(part)) &&
+      !findLocal(pkg, name) && !(pkg.peers.has(name) && Object.hasOwn(compatibility.hostPeers, name));
+  }
+  return { root, packages, versionInfo, bundledDependencies, resolve, patchEntry, missingOptional };
 }

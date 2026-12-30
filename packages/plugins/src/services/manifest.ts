@@ -1,11 +1,11 @@
 import { posix } from "node:path";
 import { inspectClients } from "./client-modules";
-import { satisfies } from "semver";
+import { InspectionWarnings } from "./inspection-warnings";
 import { exports as resolveExports } from "resolve.exports";
 import type { PluginDefinition, PluginDependency } from "../../contracts";
 import type { ArchiveIndex, InspectionOptions } from "./inspection-types";
 import { PluginInspectionError, reject } from "./inspection-types";
-import { indexPackages, localFile, object, readJson, validVersion, type PackageInfo } from "./package-index";
+import { indexPackages, checkedPath, localFile, object, readJson, validVersion, type PackageInfo } from "./package-index";
 import { createModuleCheck } from "./module-closure";
 import { inspectPatch, PatchRows } from "./patch";
 import { compositionMetadata } from "./composition-metadata";
@@ -53,47 +53,65 @@ function optionalExport(pkg: PackageInfo, subpath: string) {
   }
 }
 
-/** Each explicitly exported file must be present. Patterns expose sets of files, resolved only on actual requests. */
-function checkExports(files: ArchiveIndex, pkg: PackageInfo) {
-  const pending = [pkg.manifest.exports];
+/** Required runtime targets are additionally resolved by the Host, Client and patch walkers. */
+function checkExports(files: ArchiveIndex, pkg: PackageInfo, warnings: InspectionWarnings) {
+  const pending = [{ value: pkg.manifest.exports, key: ".", types: false }];
   while (pending.length) {
-    const target = pending.pop();
-    if (target == null) continue;
-    if (typeof target === "string") {
-      if (
-        !target.startsWith("./") ||
-        target.split("/").some((part) => part === ".." || part === "node_modules") ||
-        // oxlint-disable-next-line no-control-regex -- 拒绝模块路径中的 C0 控制字符。
-        /[\\:%?#\x00-\x1f]/u.test(target)
-      )
-        reject("missing-entry");
-      if (!target.includes("*")) localFile(files, pkg.root, target);
-    } else {
-      for (const value of Array.isArray(target) ? target : Object.values(object(target))) pending.push(value);
+    const { value, key, types } = pending.pop()!;
+    if (value == null) continue;
+    if (typeof value !== "string") {
+      for (const [condition, child] of Object.entries(Array.isArray(value) ? value : object(value))) {
+        pending.push({ value: child, key: condition.startsWith(".") ? condition : key, types: types || condition === "types" });
+      }
+      continue;
     }
+    if (!value.startsWith("./")) reject("missing-entry");
+    const path = checkedPath(pkg.root, value);
+    if (value.includes("*") || files.has(path)) continue;
+    if (types && /\.d\.[cm]?ts$/i.test(value)) continue;
+    if (key === ".") localFile(files, pkg.root, value);
+    warnings.add(key === "./icon" ? "invalidIcon" : "missingExport", path);
   }
 }
 
 // Resolve the built-in DSH locales through package exports, including remapped wildcard paths.
 const languages = ["en", "zh", "ja", "es", "fr", "de", "ru", "pt"];
 
-function displayFields(files: ArchiveIndex, pkg: PackageInfo) {
+function displayFields(files: ArchiveIndex, pkg: PackageInfo, warnings: InspectionWarnings) {
   const localized: NonNullable<PluginDefinition["localized"]> = {};
-  const validText = (value: unknown): value is string => typeof value === "string" && !!value.trim();
+  const validText = (value: unknown): value is string => typeof value === "string" && !!value.trim() && !/[\0\uD800-\uDFFF]/u.test(value);
   for (const language of languages) {
     const path = "locale/" + language + ".json";
     const target = pkg.manifest.exports ? optionalExport(pkg, "./" + path) : path;
     // Explicit targets were checked above. Wildcards may match languages the package does not ship.
-    if (!target || !files.has(posix.normalize(target))) continue;
-    const { title, description } = object(readJson(files, localFile(files, "", target)).meta ?? {});
-    if ((title !== undefined && !validText(title)) || (description !== undefined && !validText(description)))
-      reject("manifest");
-    if (title || description) localized[language] = { title, description };
+    if (!target) continue;
+    const file = checkedPath(pkg.root, target);
+    if (!files.has(file)) continue;
+    let meta;
+    try {
+      const locale = readJson(files, file);
+      meta = locale.meta === undefined ? {} : object(locale.meta);
+    } catch (error) {
+      if (!(error instanceof PluginInspectionError) || error.code !== "manifest") throw error;
+      warnings.add("invalidLocale", file);
+      continue;
+    }
+    const { title, description } = meta;
+    const validTitle = validText(title), validDescription = validText(description);
+    if ((title !== undefined && !validTitle) || (description !== undefined && !validDescription))
+      warnings.add("invalidLocale", file);
+    if (validTitle || validDescription)
+      localized[language] = { ...(validTitle ? { title } : {}), ...(validDescription ? { description } : {}) };
   }
   const icon = pkg.manifest.icon ?? optionalExport(pkg, "./icon");
   if (icon !== undefined) {
-    const path = localFile(files, "", icon);
-    if (!/\.(svg|png|jpe?g|webp)$/i.test(path) || files.get(path)!.bytes.length > 256 * 1024) reject("manifest");
+    if (typeof icon !== "string" || !icon) warnings.add("invalidIcon", posix.join(pkg.root, "package.json"));
+    else {
+      const path = checkedPath(pkg.root, icon);
+      const file = files.get(path);
+      if (!file || !/\.(svg|png|jpe?g|webp)$/i.test(path) || file.bytes.length > 256 * 1024)
+        warnings.add("invalidIcon", path);
+    }
   }
   return {
     // Keep the original fields stable for workbench previews and older clients.
@@ -110,8 +128,7 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
   const packages = indexPackages(files, compatibility);
   const root = packages.root;
   const manifest = root.manifest;
-  const dshRange = object(manifest.engines ?? {}).dsh;
-  if (typeof dshRange !== "string" || !dshRange.trim() || !satisfies(dshVersion, dshRange)) reject("dsh-version");
+  const warnings = new InspectionWarnings();
   const dsh = object(manifest.dsh),
     bundle = object(dsh.bundle);
   if (
@@ -119,9 +136,10 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
     (bundle.platforms !== undefined && (!Array.isArray(bundle.platforms) || !bundle.platforms.includes("linux")))
   )
     reject("manifest");
-  const check = createModuleCheck(files, packages);
+  const check = createModuleCheck(files, packages, warnings);
   for (const pkg of packages.packages.values()) {
-    checkExports(files, pkg);
+    checkExports(files, pkg, warnings);
+    if (pkg.root && pkg.manifest.dsh !== undefined) displayFields(files, pkg, warnings);
     if (pkg.manifest.main !== undefined) check(localFile(files, pkg.root, pkg.manifest.main));
     const host = optionalExport(pkg, ".");
     if (host) check(localFile(files, pkg.root, host));
@@ -150,13 +168,14 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
       if (name === local.owner.name) mounted.add(local.owner);
     });
   }
-  inspectClients(files, root, mounted, rows.activeNames(), compatibility);
+  inspectClients(files, root, mounted, rows.activeNames(), compatibility, warnings);
   const components = rows.components();
   return {
-    ...displayFields(files, root),
+    ...displayFields(files, root, warnings),
+    ...warnings.fields(),
     packageName: root.name,
     packageVersion: root.version,
-    dshRange,
+    ...packages.versionInfo,
     bundledDependencies: packages.bundledDependencies,
     dependencies: enterpriseDependencies(manifest.mothership),
     components: {

@@ -1,3 +1,4 @@
+import type { InspectionWarnings } from "./inspection-warnings";
 import { posix } from "node:path";
 import { parse, type Expression, type Node, type ObjectExpression, type Property } from "acorn";
 import { simple } from "acorn-walk";
@@ -42,7 +43,7 @@ function isRegistration(callee: Node, globalReferences: Set<object>) {
 }
 
 /** Resolve the registration factory's lexical first parameter, including minified parameter names and inner closures. */
-function requests(bytes: Buffer, owner: string, file: string, chunk?: string) {
+function requests(bytes: Buffer, owner: string, file: string, warnings: InspectionWarnings, chunk?: string) {
   let ast, scopes;
   let contents: string;
   try {
@@ -74,6 +75,10 @@ function requests(bytes: Buffer, owner: string, file: string, chunk?: string) {
       registrations.push(call.arguments[0]);
     },
     ImportExpression(node) {
+      if (node.source.type !== "Literal" && literal(node.source) === undefined) {
+        warnings.add("dynamicImport", file);
+        return;
+      }
       reject("open-dependency", file, diagnosticAt("client-native-import", file, contents, node.start));
     },
   });
@@ -122,6 +127,10 @@ function requests(bytes: Buffer, owner: string, file: string, chunk?: string) {
       if (member && method !== "async")
         reject("open-dependency", file, diagnosticAt("unsupported-module-loader", file, contents, call.start));
       const request = literal(call.arguments[0]);
+      if (request === undefined && call.arguments.length === 1 && call.arguments[0]?.type !== "SpreadElement" && call.arguments[0]?.type !== "Literal") {
+        warnings.add("dynamicRequire", file);
+        return;
+      }
       if (!request || call.arguments.length !== 1)
         reject("open-dependency", file, diagnosticAt("dynamic-module-request", file, contents, call.start));
       found.push({ request, async: method === "async", start: call.start });
@@ -142,6 +151,7 @@ export function inspectClients(
   mounted: Set<PackageInfo>,
   activeRows: ReadonlySet<string>,
   compatibility: PluginCompatibility,
+  warnings: InspectionWarnings,
 ) {
   const fromProfile = new Set(compatibility.profileRows.map((row) => row.name));
   const stillActive = (id: string) => {
@@ -198,7 +208,7 @@ export function inspectClients(
       if (visited.has(path)) continue;
       visited.add(path);
       const bytes = files.get(path)!.bytes;
-      for (const edge of requests(bytes, pkg.name, path, chunk)) {
+      for (const edge of requests(bytes, pkg.name, path, warnings, chunk)) {
         if (edge.async && edge.request.startsWith("./")) {
           const file = edge.request.slice(2);
           if (!chunkName.test(file) || file.startsWith("client.node."))

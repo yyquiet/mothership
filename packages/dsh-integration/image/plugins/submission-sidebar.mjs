@@ -4,12 +4,39 @@ import { msg, subscribeLocale, displayLocale } from "../locale.mjs";
 import { submissionController } from "./submission-controller.mjs";
 import { registerSubmissionChat } from "./submission-chat.mjs";
 import { Receipt } from "./views/submission-receipt.mjs";
-import { Button } from "./view.mjs";
+import { Button, Dialog, Notice } from "./view.mjs";
 import { pluginFeedback } from "./feedback.mjs";
 import { AuthorForm } from "./views/author.mjs";
 
 const id = "@mothership/dsh-plugins/submission",
   kind = "mothership-submission";
+
+function DraftRecovery({ client, close }) {
+  const { error, loading, uploadExpiry, recoveryError, cancelDiscard } = client;
+  const editing = error.code === "draft-in-use", submitting = error.code === "draft-submitting";
+  const action = editing ? "submissionTakeover" : submitting ? "submissionDiscardAttempt" : "retry";
+  const hint = uploadExpiry
+    ? msg("submissionUploadActive", { time: new Date(uploadExpiry).toLocaleTimeString(displayLocale()) })
+    : msg("submissionCheckHint");
+  return h("div", { className: "ms-plugin-market mp-draft-recovery" },
+    h("div", { role: "status" }, editing || submitting
+      ? h(Notice, { title: msg(editing ? "submissionDraftInUse" : "submissionDraftSubmitting") },
+          h("p", null, editing ? msg("submissionTakeoverHint") : hint))
+      : pluginFeedback(error, "submissionDraftExpired")),
+    recoveryError && h("div", { role: "alert" }, pluginFeedback(recoveryError, "tryAgainToContinue")),
+    h("div", { className: "mp-row mp-wrap" },
+      (editing || submitting || error.code === "busy") &&
+        h(Button, { primary: editing, disabled: loading, onClick: () => void client.resume() },
+          msg(uploadExpiry ? "checkPreviousSubmission" : action)),
+      h(Button, { disabled: loading, onClick: close }, msg("close"))),
+    client.confirmDiscard && h(Dialog, {
+      title: msg("submissionDiscardAttempt"), confirm: true, busy: loading, close: cancelDiscard,
+      footer: [
+        h(Button, { key: "cancel", disabled: loading, onClick: cancelDiscard }, msg("cancel")),
+        h(Button, { key: "discard", disabled: loading, onClick: () => void client.discard() }, msg("submissionDiscardAttempt")),
+      ],
+    }, h("p", null, msg("submissionDiscardHint"))));
+}
 
 /** Keep the standard drawer and this non-modal seat on exactly the same author workflow. */
 export function SubmissionPane({ client, api, locale, onSubmitted, onAbandoned }) {
@@ -17,13 +44,7 @@ export function SubmissionPane({ client, api, locale, onSubmitted, onAbandoned }
   useLayoutEffect(() => {
     void client.start();
   }, [client]);
-  if (client.error)
-    return h(
-      "div",
-      { className: "ms-plugin-market mp-feedback" },
-      pluginFeedback(client.error, "submissionDraftExpired"),
-      h(Button, { onClick: onAbandoned }, msg("close")),
-    );
+  if (client.error) return h(DraftRecovery, { client, close: onAbandoned });
   if (client.receipt) return h(Receipt, { key: client.receipt, api, receipt: client.receipt, close: onAbandoned });
   if (!client.memory.open) return h("p", { role: "status" }, msg("submissionBusy"));
   return h(AuthorForm, {
