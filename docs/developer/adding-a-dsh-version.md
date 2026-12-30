@@ -69,10 +69,11 @@ done
 ```sh
 docker build --build-arg DSH_VERSION --target catalog -f "$I/image/Dockerfile" -t "$TAG:catalog" .
 docker run --rm --network none --entrypoint cat "$TAG:catalog" /tmp/catalog.json > "$OUT/catalog.json"
-diff -u "$I/plugin-image-catalog.json" "$OUT/catalog.json" > "$OUT/catalog.diff" || test "$?" = 1
+bun run dsh:catalog
+cmp "$I/dist/plugin-image-catalog.json" "$OUT/catalog.json"
 ```
 
-检查 `catalog.diff`。能力缺失时先核对安装树、原生加载顺序和提供方，不能靠放宽插件校验消除差异。新目标审阅通过后执行 `cp "$OUT/catalog.json" "$V/plugin-image-catalog.json"`。已有目标只运行 `cmp "$OUT/catalog.json" "$V/plugin-image-catalog.json"`。确认默认版源文件和目标记录均未被意外覆盖。
+两条构建路径在同一目标架构上应得到相同结果。分别验证 Linux AMD64 和 ARM64，保留各自的输出用于验收，清单不提交到版本目录。升级时与同架构旧镜像的输出核对入口变化，检查安装树、原生加载顺序和提供方。控制层和底座同时发生的依赖漂移不会触发两者间的差异检查。
 
 ## 4. 选择实现与注入方式
 
@@ -97,7 +98,7 @@ for stage in cloud-base probes; do
   docker build --build-arg DSH_VERSION --target "$stage" -t "$TAG:$stage" -f "$I/image/Dockerfile" .
 done
 docker build --build-arg DSH_VERSION --target server -t "$TAG:server" .
-scripts/verify-dsh-image "$TAG:cloud-base"
+scripts/verify-dsh-image "$TAG:cloud-base" "$TAG:server"
 scripts/stack build-dsh-release "$OUT/cloud"
 docker run --pull=never --rm --network none --read-only --cap-drop ALL --entrypoint bun \
   -v "$PWD/$I:/review:ro" -e DSH_VERSION "$TAG:server" /review/image/build/verify-server.mjs
@@ -168,5 +169,5 @@ bun "$I/__tests__/runtime-plugin-recovery.mjs" "$OUT/plugin-recovery"
 
 1. 在候选分支删除任一无关目标目录并重新构建保留版。检查无跨目录依赖。缺少入口、错误清单、错误镜像和旧设备错版均应拒绝，不能退回默认版。
 2. 将已验收的完整目标目录、实现、测试和记录一起纳入发布。现有部署保留原版本。新装显式选版及核对方式见[生产部署](../operations/deployment.md#dsh-version)。
-3. 单独决定是否调整默认值。改 `versions/default` 时同步更新 `packages/dsh-integration/plugin-image-catalog.json` 与 `packages/local-workbench-launcher/package-lock.json` 的符号链接，以及启动器开发用 `package.json` 的依赖。两份链接仅用于默认版源码开发。重跑默认构建和旧版显式构建。
+3. 单独决定是否调整默认值。改 `versions/default` 时同步更新 `packages/local-workbench-launcher/package-lock.json` 的符号链接，以及启动器开发用 `package.json` 的依赖。重新运行 `bun run dsh:catalog` 刷新开发清单。重跑默认构建和旧版显式构建。
 4. 撤下版本前列出仍使用该版本的部署。删除目标目录、专属适配和测试任务，保留共用实现。若撤下默认版，先完成上一步。旧部署可继续使用原 Mothership 发布，升级到已撤下该目标的新发布会被拒绝。

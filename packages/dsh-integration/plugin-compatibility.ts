@@ -1,10 +1,10 @@
 import injection from "./image/injection.json";
-import image from "./plugin-image-catalog.json";
+import image from "./catalog-source.mjs";
 
 // Generated inside the pinned image by runtime-plugin-manager.mjs --catalog (see README).
 const entries = (use: string) =>
   Object.freeze(image.hostEntries.filter((group) => group.uses.includes(use)).flatMap((group) => group.names));
-const reservedPackages = Object.keys(image.hostPeers).filter((name) => name.startsWith("@deepseek-ai/"));
+const reservedPackages = [...Object.keys(image.hostPeers), ...image.platformPackages].filter((name) => name.startsWith("@deepseek-ai/"));
 
 /** Published capabilities of the exact Node/DSH web image recorded by the native compatibility probe. */
 export const pluginCompatibility = Object.freeze({
@@ -20,6 +20,7 @@ export const pluginCompatibility = Object.freeze({
   clientGraph: Object.freeze(image.clientGraph),
   clientSeeds: Object.freeze(image.clientSeeds),
   profileRows: Object.freeze(image.profileRows.map((row) => Object.freeze(row))),
+  reservedRoots: Object.freeze(image.platformPackages),
   reservedPackages: Object.freeze([...reservedPackages, ...injection.entries.flatMap(row => row.client ?? [])]),
   reservedRows: Object.freeze([
     ...injection.entries.map(row => row.id),

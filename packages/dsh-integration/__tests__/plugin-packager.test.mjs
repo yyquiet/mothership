@@ -288,6 +288,21 @@ test.each([
   );
 });
 
+test("self-check accepts the sharp peer and rejects required platform-specific bindings", () =>
+  fixture(async ({ pack, project, manifest }) => {
+    const { checkProject } = await import("../image/plugin-check.mjs");
+    const check = async (peer, entry) => {
+      await writeFile(join(project, "package.json"), JSON.stringify({ ...manifest, peerDependencies: { [peer]: "^0.35.5" } }));
+      await writeFile(join(project, "host.mjs"), "import " + JSON.stringify(entry) + "; export function apply() {}");
+      return checkProject(pack, { projectId: "workspace/weekly" });
+    };
+    expect((await check("sharp", "sharp")).status).toBe("passed");
+    for (const name of ["@img/sharp-linux-arm64", "@img/sharp-linux-x64"])
+      expect(await check(name, name + "/sharp.node")).toMatchObject({
+        status: "blocked", error: { code: "open-dependency", diagnostic: { rule: "host-module-unavailable" } },
+      });
+  }));
+
 test("creator self-check and export inspect the submitted bytes without touching the project", () =>
   fixture(async ({ pack, project, sent }) => {
     const { checkProject } = await import("../image/plugin-check.mjs");

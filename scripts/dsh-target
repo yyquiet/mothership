@@ -5,7 +5,7 @@ validate_dsh_target() {
     ''|*[!0-9a-zA-Z.+_-]*|[!0-9]*) fail 1 STACK_DSH_VERSION_INVALID 'Use an exact supported DSH_VERSION.' ;;
   esac
   directory=packages/dsh-integration/versions/$1
-  for item in config.json launcher-lock.json standalone-lock.json plugin-image-catalog.json; do
+  for item in config.json launcher-lock.json standalone-lock.json; do
     test -f "$directory/$item" || fail 1 STACK_DSH_UNSUPPORTED 'This release does not support the selected DSH version. Keep the existing deployment.'
   done
 }

@@ -54,13 +54,16 @@ COPY packages/dsh-integration/__tests__/plugin-bundle-fixture.mjs packages/dsh-i
 USER node
 RUN node --experimental-import-meta-resolve /probe/runtime-plugin-manager.mjs --build-catalog --generate-catalog > /tmp/catalog.json
 
+FROM scratch AS catalog-output
+COPY --from=catalog /tmp/catalog.json /plugin-image-catalog.json
+
 FROM catalog AS cloud-release-build
 USER root
 WORKDIR /app
 COPY --from=dependencies /app /app
-RUN unlink packages/dsh-integration/plugin-image-catalog.json \
- && cp /tmp/catalog.json packages/dsh-integration/plugin-image-catalog.json \
- && node --input-type=module -e "import {resolveTarget,targetDigest} from './packages/dsh-integration/build.mjs';const t=resolveTarget();console.log(JSON.stringify({version:t.version,digest:targetDigest(t)}))" > /opt/dsh-target.json \
+RUN mkdir -p packages/dsh-integration/dist \
+ && cp /tmp/catalog.json packages/dsh-integration/dist/plugin-image-catalog.json \
+ && node --input-type=module -e "import {resolveTarget,serverTarget} from './packages/dsh-integration/build.mjs';console.log(JSON.stringify(serverTarget(resolveTarget())))" > /opt/dsh-target.json \
  && node packages/dsh-integration/image/build/cloud-release.mjs /release "$(npm root -g)/@deepseek-ai/dsh/node_modules" /standalone.json
 
 FROM scratch AS cloud-release
@@ -69,9 +72,8 @@ COPY --from=cloud-release-build /release/ /
 FROM dependencies AS server
 ARG DSH_VERSION
 COPY --from=cloud-release-build /opt/dsh-target.json /opt/dsh-target.json
-RUN unlink packages/dsh-integration/plugin-image-catalog.json
-COPY --from=catalog /tmp/catalog.json /app/packages/dsh-integration/plugin-image-catalog.json
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 MOTHERSHIP_SKILL_ARTIFACT_DIR=/data/skills
+COPY --from=catalog /tmp/catalog.json /app/packages/dsh-integration/dist/plugin-image-catalog.json
+ENV DSH_VERSION=${DSH_VERSION} NODE_ENV=production HOST=0.0.0.0 PORT=3000 MOTHERSHIP_SKILL_ARTIFACT_DIR=/data/skills
 COPY app/server ./app/server
 COPY app/drizzle ./app/drizzle
 COPY --from=cloud-release / /app/releases/cloud-dsh/current/

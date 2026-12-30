@@ -1,0 +1,19 @@
+{
+  "profile": "web",
+  "dshVersion": "0.2.2-rc.5",
+  "nodeVersion": "v24.23.0",
+  "hostPeers": {
+    "@deepseek-ai/dsh-sdk-app": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
+    "@deepseek-ai/cordis": "4.1.0",
+    "sharp": "0.35.5"
+  },
+  "hostEntries": [
+    { "uses": ["import", "require", "patch"], "names": ["@deepseek-ai/dsh-sdk-app", "@deepseek-ai/cordis", "@deepseek-ai/dsh-typert-protocol", "sharp"] }
+  ],
+  "profileRows": [{ "id": "plugin-manager", "name": "@deepseek-ai/dsh-plugin-manager", "enabled": true }],
+  "nodeBuiltins": ["fs", "node:fs", "node:path", "node:crypto"],
+  "clientBootstrap": ["@deepseek-ai/dsh-client-modules"],
+  "clientGraph": ["@deepseek-ai/dsh-client-ui-renderer", "@deepseek-ai/dsh-client-ui-conversation", "@mothership/dsh-appearance", "@mothership/dsh-workbench"],
+  "clientSeeds": ["react", "react/jsx-runtime"]
+}

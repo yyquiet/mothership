@@ -21,6 +21,8 @@ export interface PluginCompatibility {
     readonly parent?: string;
     readonly enabled: boolean;
   }[];
+  /** Native platform package names cannot be claimed as plugin roots. */
+  readonly reservedRoots?: readonly string[];
   readonly reservedPackages: readonly string[];
   readonly reservedRows: readonly string[];
 }

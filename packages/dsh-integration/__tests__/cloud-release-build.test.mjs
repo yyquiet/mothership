@@ -121,6 +121,7 @@ function checkClient(name, contents) {
 }
 
 test("the cloud release carries complete modules and identical inputs give identical bytes", async () => {
+  const env = { ...process.env, DSH_BUILD_CATALOG: fileURLToPath(new URL("./catalog-fixture.json", import.meta.url)) };
   const cli = fileURLToPath(new URL("../image/build/cloud-release.mjs", import.meta.url));
   const scratch = await mkdtemp(join(tmpdir(), "cloud-dsh-build-test-"));
   try {
@@ -132,7 +133,7 @@ test("the cloud release carries complete modules and identical inputs give ident
       await writeFile(join(modules, "@deepseek-ai/dsh/package.json"), JSON.stringify({ version: "0.2.2-rc.5" }));
       await writeFile(join(adapter, "config.ts"), "export const resolveProfiles = () => []\n");
       const process = Bun.spawnSync(["node", cli, join(scratch, directory, "release"), modules], {
-        cwd: join(scratch, directory), stderr: "pipe",
+        cwd: join(scratch, directory), env, stderr: "pipe",
       });
       expect(process.stderr.toString()).toBe("");
       expect(process.exitCode).toBe(0);
@@ -163,7 +164,7 @@ test("the cloud release carries complete modules and identical inputs give ident
     }
     const local = join(scratch, "local");
     const builder = fileURLToPath(new URL("../image/build/local.mjs", import.meta.url));
-    const build = Bun.spawnSync(["node", builder, local, join(scratch, "first/node_modules")], { stderr: "pipe" });
+    const build = Bun.spawnSync(["node", builder, local, join(scratch, "first/node_modules")], { env, stderr: "pipe" });
     expect(build.stderr.toString()).toBe("");
     expect(build.exitCode).toBe(0);
     for (const name of ["appearance", "workbench", "app-export", "plugins", "resources"]) {

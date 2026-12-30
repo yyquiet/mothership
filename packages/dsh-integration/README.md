@@ -2,7 +2,7 @@
 
 [新增 DSH 版本流程](../../docs/developer/adding-a-dsh-version.md) · [版本选择与首次接入](../../docs/operations/deployment.md#dsh-version) · [基线验收](../../docs/developer/dsh-0.2.2-rc.5-validation.md)
 
-新增受管注入先改 [image/injection.json](image/injection.json)。版本输入和复核快照在 [versions](versions/)，构建通过 [build.mjs](build.mjs) 选择实现。不要直接修改构建生成的补丁、签名目录或能力清单。
+新增受管注入先改 [image/injection.json](image/injection.json)。版本配置和依赖锁在 [versions](versions/)，构建通过 [build.mjs](build.mjs) 选择实现。不要直接修改构建生成的补丁、签名目录或能力清单。
 
 新部署的默认底座 `mothership-dsh:cloud-base-1` 使用原生 DSH Web 0.2.2-rc.5。DSH 在沙盒内监听 loopback，3080 由常驻 Bootstrap 监听。中继持有 DSH 启动令牌和内部 Web 会话；浏览器只获得 Mothership 工作台会话。OpenSandbox 创建时使用显式命令 `["node", "--disable-sigusr1", "/opt/mothership/bootstrap.mjs"]`。
 
@@ -111,16 +111,11 @@ docker build --target probes -t mothership-dsh:plugins-compat -f packages/dsh-in
 
 企业插件检查器必须显式接收 `@mothership/dsh-integration/plugin-compatibility` 导出的镜像数据。受管镜像使用 Node 24.23.0。目录记录 Node 内置模块、原生 web profile 的 Host peer 版本和逐个验证的 ESM、CJS、patch 入口，以及浏览器的启动图模块与静态 seed。升级镜像时从正常启动的原生 web profile 重新导出。`__tests__/plugin-image-catalog.mjs` 通过固定镜像内公开的 `loadProfile` 和 `createRuntimeResolution`、目标 Node 的实际解析结果、原生 HTML 启动图及已构建前端的静态模块表生成数据。通配导出只对已核实的具体运行入口开放。目录中的 profile 行按组合顺序记录 ID、模块名、上级和组标记，普通行的有效启用状态来自同一临时实例的原生 `pluginInventory/list`。Mothership 增加管理行时同步更新保留 ID。
 
-正常部署的 `scripts/stack up` 对构建和复用的镜像都运行 `scripts/verify-dsh-image IMAGE`。探针以实际镜像 ID 启动独立工作台，与当前控制层仓库中的目录比对；有效启用状态和客户端启动图包含统一受管启动 patch 的结果。差异会中止节点导入。单独构建镜像时也运行此命令。
+构建时生成完整清单并把摘要写入控制层镜像的 `/opt/dsh-target.json`。`scripts/stack up all` 对新建和复用的镜像都运行 `scripts/verify-dsh-image BASE_IMAGE SERVER_IMAGE`。探针重新启动实际底座的原生 Web，补入受管客户端标识后，与候选控制层的完整清单逐字节比对。有差异时停止节点导入。只传底座时验证版本和必要能力，不做跨镜像比较。
 
-在前面创建的独立内部网络上，用以下命令重建目录并与仓库记录比较。生成文件不含工作台凭据。
+插件投稿、导出和工作台自检共用清单中的跨平台入口。根据启动器锁的 `os`、`cpu`、`libc` 标记排除平台限定的宿主依赖和子路径，同时保留包名冲突检查。例如插件可声明 `sharp` 为 peer，不能要求所有工作台提供 `@img/sharp-linux-arm64`。这项过滤不删除原生依赖，也不改变普通依赖随包规则。
 
-```sh
-docker run --rm --user 1000:1000 --cap-drop ALL --network "$network" --dns 127.0.0.1 --entrypoint node \
-  -v "$PWD/packages/dsh-integration/__tests__:/probe:ro" mothership-dsh:plugins-compat \
-  --experimental-import-meta-resolve /probe/runtime-plugin-manager.mjs --catalog > /tmp/mothership-plugin-image-catalog.json
-cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-image-catalog.json
-```
+本地执行 `bun run dsh:catalog` 可单独生成 `dist/plugin-image-catalog.json`。详见[源码开发](../../docs/developer/local-deployment.md)和[双架构验证](../../docs/developer/adding-a-dsh-version.md)。
 
 原生探针还会用镜像自带的 decoration 和 MCP 模板进行离线安装，验证 web 启动图及 MCP 工具枚举。增加 `--browser-probe` 后，探针会等待真实 Chrome。使用 `--name mothership-plugins-browser` 启动该临时容器，看到 READY 后，在仓库根目录执行 `node packages/dsh-integration/__tests__/verify-plugin-browser.mjs mothership-plugins-browser`。宿主需安装 agent-browser 和 Chrome，临时转发占用 127.0.0.1:3081，以匹配原生会话凭据绑定的地址。验证程序读取专属临时会话，在页面检查异步分块网络请求与自动 JSX 运行时返回的文本，随后关闭浏览器与转发。
 

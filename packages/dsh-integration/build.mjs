@@ -44,21 +44,57 @@ export function lockedDependencies(target, kind) {
   return { text, dependencies };
 }
 
-/** The checker's input is generated in Docker and reviewed separately from the installation input. */
-export function checkCatalog(target, file = join(root, "plugin-image-catalog.json")) {
-  const text = read(file);
-  const catalog = JSON.parse(text);
-  if (text !== read(join(target.directory, "plugin-image-catalog.json")) ||
-      catalog.dshVersion !== target.version || catalog.nodeVersion !== "v" + target.node)
-    throw Error("DSH target and capability catalog disagree");
+export const catalogFile = join(root, "dist", "plugin-image-catalog.json");
+
+/** Validate the native Web probe, including the clients added by the managed overlay. */
+export function validateCatalog(target, catalog) {
+  const strings = values => Array.isArray(values) && values.length > 0 && values.every(v => typeof v === "string" && v);
+  const { hostPeers, hostEntries, profileRows, nodeBuiltins, clientSeeds, clientGraph, clientBootstrap } = catalog;
+  const sdk = "@deepseek-ai/dsh-sdk-app";
+  if (catalog.profile !== "web" || catalog.dshVersion !== target.version || catalog.nodeVersion !== "v" + target.node ||
+      !hostPeers?.[sdk] || !Object.values(hostPeers).every(v => typeof v === "string" && exact.test(v)) ||
+      !Array.isArray(hostEntries) || !hostEntries.every(g => strings(g.names) && strings(g.uses) &&
+        g.uses.every(use => ["import", "require", "patch"].includes(use))) ||
+      !hostEntries.some(g => g.uses.includes("import") && g.names.includes(sdk)) ||
+      !Array.isArray(profileRows) || !profileRows.length || !profileRows.every(r =>
+        strings([r.id, r.name]) && typeof r.enabled === "boolean") ||
+      ![nodeBuiltins, clientSeeds, clientGraph, clientBootstrap].every(strings) ||
+      !clientSeeds.includes("react/jsx-runtime") || !clientGraph.includes("@deepseek-ai/dsh-client-ui-conversation") ||
+      injection.entries.some(r => r.when === "appearance" && r.client && !clientGraph.includes(r.client)))
+    throw Error("[STACK_DSH_VERIFY_FAILED] Invalid native DSH Web catalog or target mismatch.");
   return catalog;
+}
+
+export function checkCatalog(target, file = catalogFile) {
+  return validateCatalog(target, JSON.parse(read(file)));
+}
+
+/** The same plugin must work on every launcher. Preserve native names for collision checks only. */
+export function portableCatalog(target, catalog) {
+  const { packages } = JSON.parse(lockedDependencies(target, "launcher").text);
+  const platform = new Set(Object.entries(packages).filter(([, pkg]) => pkg.os || pkg.cpu || pkg.libc)
+    .map(([path]) => path.split("node_modules/").at(-1)));
+  const portable = ref => !platform.has(ref.split("/").slice(0, ref.startsWith("@") ? 2 : 1).join("/"));
+  return {
+    ...catalog,
+    platformPackages: [...platform].sort(),
+    hostPeers: Object.fromEntries(Object.entries(catalog.hostPeers).filter(([name]) => portable(name))),
+    hostEntries: catalog.hostEntries.map(g => ({ ...g, names: g.names.filter(portable) })).filter(g => g.names.length),
+  };
 }
 
 export function targetDigest(target) {
   const digest = createHash("sha256").update(target.version);
-  for (const name of ["config.json", "launcher-lock.json", "standalone-lock.json", "plugin-image-catalog.json"])
+  for (const name of ["config.json", "launcher-lock.json", "standalone-lock.json"])
     digest.update(read(join(target.directory, name)));
   return digest.update(JSON.stringify(injection)).digest("hex");
+}
+
+/** Bind the full observed catalog to this server independently of the platform-neutral release inputs. */
+export function serverTarget(target, file = catalogFile) {
+  const catalog = checkCatalog(target, file);
+  const catalogDigest = createHash("sha256").update(JSON.stringify(catalog)).digest("hex");
+  return { version: target.version, digest: targetDigest(target), catalogDigest };
 }
 
 /** Only the selected local entries and readiness markers go into the signed runtime. */

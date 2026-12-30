@@ -318,7 +318,8 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     expect(await rpc("directoryPicker/list", { path: project })).toMatchObject({ entries: [{ path: childDirectory }] });
     if (releases) {
       expect(html).toContain("@mothership/dsh-plugins");
-      const until = Date.now() + 12_000;
+      // A reconnect can land just after a poll. Allow one full 15 s resource sync plus RPC latency.
+      const until = Date.now() + 20_000;
       const hasModel = async () => (await rpc("session/modelCatalog")).groups.some(
         (group: { id: string }) => group.id === "enterprise-" + modelId);
       while (!await hasModel() && Date.now() < until) await Bun.sleep(250);

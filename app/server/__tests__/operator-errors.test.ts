@@ -13,6 +13,7 @@ const root = resolve(import.meta.dir, "../../..");
 const secret = "sensitive-" + crypto.randomUUID();
 const bun = [process.execPath, "--no-env-file"];
 const fixture = {
+  DSH_BUILD_CATALOG: process.env.DSH_BUILD_CATALOG,
   DATABASE_URL: "postgres://fixture:" + secret + "@127.0.0.1:1/test",
   ADMIN_EMAIL: secret + "@example.invalid", ADMIN_PASSWORD: secret,
   MOTHERSHIP_URL: "http://localhost", BETTER_AUTH_SECRET: secret,
@@ -184,6 +185,11 @@ for (const LANG of ["zh_CN.UTF-8", "en-US"]) {
     expect(wrapped.err).toStartWith("[PERSISTENCE_WRITE_FAILED]");
     await writeFile(join(path, "deploy/app.env"), "ADMIN_PASSWORD='" + secret + "'\n");
     await writeFile(join(path, "bun"), "#!/bin/sh\nexit 43\n", { mode: 0o700 });
+    const catalog = await shell("scripts/dev");
+    expect(catalog.code).toBe(43);
+    expect(catalog.err).toStartWith("[STACK_DSH_VERIFY_FAILED]");
+    await mkdir(join(path, "packages/dsh-integration/dist"), { recursive: true });
+    await writeFile(join(path, "packages/dsh-integration/dist/plugin-image-catalog.json"), "{}");
     const migrate = await shell("scripts/dev");
     expect(migrate.code).toBe(43);
     expect(migrate.err).toStartWith("[DEV_MIGRATION_FAILED]");
