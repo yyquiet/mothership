@@ -1,9 +1,9 @@
 ---
 name: mothership-plugin-development
-description: 创造模式开发、修改或准备投稿 DSH 插件时，检查实际发布文件并根据诊断修复分发问题。
+description: 开发、修改、自检或投稿 DeepSeek Harness（DSH）插件时使用。检查实际发布文件，根据诊断修复分发问题，按需准备 Mothership 企业插件投稿。
 ---
 
-用原生 dsh-doc 核对当前 DSH 接口。普通安装、使用和阅读不触发自检。沿用项目原有语言、框架和安装方式。
+原生 dsh-doc 可用时，用它核对当前 DSH 接口。普通安装、使用和阅读不触发自检。沿用项目原有语言、框架和安装方式。
 
 检查 Bundle 的 Patch 和入口是否包含在发布文件里，运行依赖能否随包提供，宿主依赖是否匹配。不要把密钥或个人配置放进项目。
 

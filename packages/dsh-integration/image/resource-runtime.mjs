@@ -89,29 +89,41 @@ export function createResourceRuntime(ctx, { root, origin, credentials }) {
     }));
   }
 
-  function ordinaryGeneration(lease, presetId, submission) {
+  // Unscoped registrations follow native inheritance and tool restrictions in every preset.
+  const disposeGuide = mountScopedSkills(ctx, [fileURLToPath(new URL("./skills", import.meta.url))]);
+  const disposeCheck = registerPluginCheck(ctx, defineTool);
+  let submission;
+
+  // Keep permission changes independent of preset generations and their MCP connections.
+  async function syncSubmission(enabled) {
+    if (!enabled) {
+      await submission?.dispose();
+      submission = undefined;
+    } else if (!submission) {
+      const handle = ctx.plugin(child => registerSubmissionTools(child, defineTool));
+      try {
+        await handle.await();
+        submission = handle;
+      } catch (error) {
+        await handle.dispose();
+        throw error;
+      }
+    }
+  }
+
+  function ordinaryGeneration(lease) {
     const scope = createScope(ctx, lease.key);
     const remotes = new Map();
-    const creator = presetId === "cordis";
-    const guideParents = creator ? [fileURLToPath(new URL("./skills", import.meta.url))] : [];
-    if (creator) {
-      registerPluginCheck(scope.ctx, defineTool);
-      if (submission) registerSubmissionTools(scope.ctx, defineTool);
-    }
-    if (creator) scope.ctx.effect(() => scope.ctx.systemPrompt.section({
-      name: "mothership:plugin-development", order: 25, interpolate: false,
-      text: "仅在用户开发、修改或准备投稿 DSH 插件时，先读取 mothership-plugin-development Skill，并结合原生 dsh-doc 核对接口。每次完成开发或修改后调用 mothership_plugin_check 自检。准备投稿时读 references/submission.md，仅在 mothership_submission_open 可用时打开右侧向导。只检查不打开。修复先征得同意，不自动升版，投稿由作者手动确认。普通安装、使用、咨询和阅读无需自检。",
-    }));
     let parents, disposeSkills;
     async function updateSkills(next) {
       if (parents && next.length === parents.length && next.every((parent, index) => parent === parents[index])) return;
       await disposeSkills?.();
       disposeSkills = undefined;
-      disposeSkills = mountScopedSkills(scope.ctx, [...next, ...guideParents]);
+      disposeSkills = mountScopedSkills(scope.ctx, next);
       parents = next;
     }
     return {
-      key: lease.key, submission,
+      key: lease.key,
       async prune(authorizedParents, mcp) {
         await updateSkills((parents ?? []).filter((parent) => authorizedParents.has(parent)));
         return (await withdrawals(remotes, mcp, "MCP")).every(Boolean);
@@ -129,7 +141,7 @@ export function createResourceRuntime(ctx, { root, origin, credentials }) {
     };
   }
 
-  async function syncOrdinary(parents, mcp, canSubmit) {
+  async function syncOrdinary(parents, mcp) {
     const presets = (await ctx.agentPresets.list()).filter(({ id, broken }) => !managedPreset.test(id) && broken === undefined);
     const removed = await withdrawals(ordinary, presets, "preset");
     const ready = await Promise.all(presets.map(async ({ id }) => {
@@ -138,10 +150,9 @@ export function createResourceRuntime(ctx, { root, origin, credentials }) {
         lease = await ctx.agentPresets.acquireScope(id);
         let active = ordinary.get(id);
         // The user can replace a definition without changing its public preset ID.
-        const submission = id === "cordis" && canSubmit;
-        if (active?.key !== lease.key || active.submission !== submission) {
+        if (active?.key !== lease.key) {
           await remove(ordinary, id);
-          active = ordinaryGeneration(lease, id, submission);
+          active = ordinaryGeneration(lease);
           ordinary.set(id, active);
           lease = undefined;
         }
@@ -159,7 +170,10 @@ export function createResourceRuntime(ctx, { root, origin, credentials }) {
     async apply(snapshot, credentialRevision) {
       const remotes = credentialRevision ? snapshot.mcp.map(row => ({ ...row, credentialRevision })) : snapshot.mcp;
       failures = new Set();
-      const result = await withdrawAgents(snapshot.agents);
+      const result = [];
+      try { await syncSubmission(snapshot.pluginSubmission === true); }
+      catch { report("submission", "tools"); result.push(false); }
+      result.push(...await withdrawAgents(snapshot.agents));
       const parents = (ids) => ids.map((id) => skills.get(id)?.parentDir);
       const authorizedParents = new Set(parents(snapshot.directSkillIds).filter(Boolean));
       // Remove old directory entries before waiting on downloads or a different MCP's startup.
@@ -207,7 +221,7 @@ export function createResourceRuntime(ctx, { root, origin, credentials }) {
       result.push(...await withdrawAgents(desired));
       const [agentReady, directoriesReady] = await Promise.all([
         additions(agents, desired, "agent", mountAgent),
-        syncOrdinary(direct.filter(Boolean), remotes, snapshot.pluginSubmission === true),
+        syncOrdinary(direct.filter(Boolean), remotes),
       ]);
       result.push(...agentReady, directoriesReady);
       for (const row of desired) {
@@ -218,6 +232,9 @@ export function createResourceRuntime(ctx, { root, origin, credentials }) {
     },
     /** Removes runtime registrations during plugin disposal. */
     async dispose() {
+      await syncSubmission(false);
+      disposeCheck();
+      await disposeGuide();
       await withdrawAgents([]);
       for (const [active, kind] of [[ordinary, "preset"], [models, "model"], [skills, "skill"]]) {
         await withdrawals(active, [], kind);

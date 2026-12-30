@@ -10,7 +10,7 @@ async function setup() {
   const tool = (action, args = {}, signal = new AbortController().signal) => host.run("one", "call", action, args, signal);
   return { active, send, tool, host, input };
 }
-test("draft belongs to a live creator session and its browser, rejects stale edits and duplicate freezes", async () => {
+test("draft belongs to a live session and its browser, rejects stale edits and duplicate freezes", async () => {
   const { send, active, host, input } = await setup();
   const draft = send("open");
   expect(send("open")).toEqual(draft);
@@ -93,9 +93,9 @@ test("only four preparation tools, with the execution session and no model-suppl
   expect(tools.map((t) => t.name)).toEqual(["open", "get", "update", "check"].map((x) => "mothership_submission_" + x));
   await tools[0].execute(
     { sessionId: "other" },
-    { agent: { session: { id: "creator" } }, callId: "actual", signal: new AbortController().signal },
+    { agent: { session: { id: "standard" } }, callId: "actual", signal: new AbortController().signal },
   );
-  expect(values[0].slice(0, 3)).toEqual(["creator", "actual", "open"]);
+  expect(values[0].slice(0, 3)).toEqual(["standard", "actual", "open"]);
 });
 test("submission tools bind the native session folder and expose only picker references to the browser", async () => {
   const { registerSubmissionTools } = await import("../image/plugin-check.mjs");

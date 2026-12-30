@@ -12,7 +12,8 @@ import en from "../image/locales/en.json" with { type: "json" };
 // Execute the actual ModuleLoader registration, not a text search in esbuild output.
 function checkAppearance(contents) {
   const window = new EventTarget();
-  let client, dispose, active = 0;
+  let client, renderTitle, renderWelcome, welcome, active = 0;
+  const disposers = [];
   const nodes = new Set();
   const attributes = new Map();
   const document = {
@@ -25,15 +26,42 @@ function checkAppearance(contents) {
       removeAttribute: key => attributes.delete(key),
     },
   };
-  const globals = { document, window, MutationObserver: class { observe() {} disconnect() {} } };
+  const globals = { document, window };
   window.__MOTHERSHIP_APPEARANCE__ = { brand: { name: "Local" } };
-  window.__ModuleLoader__ = { load(entry) { client = entry.factory(() => ({})); } };
-  new Function("window", "globalThis", "document", "MutationObserver", contents)(window, globals, document, globals.MutationObserver);
+  const react = {
+    useEffect: start => start(),
+    useSyncExternalStore: (_, snapshot) => snapshot(),
+    createElement: (type, props, ...children) => ({ type, props, children }),
+  };
+  window.__ModuleLoader__ = { load(entry) { client = entry.factory(() => react); } };
+  new Function("window", "globalThis", "document", contents)(window, globals, document);
   client.apply({
-    slots: { inject() {} },
+    slots: {
+      inject(name, start) { if (["shell.overlay", "conversation.hero.brand.mark"].includes(name)) start(); },
+      register({ name, locale }, component) {
+        if (name === "shell.overlay") renderTitle = component;
+        else renderWelcome = language => component({ t: key => welcome[locale][language][key] });
+      },
+    },
+    locale: {
+      register(namespace, packs) {
+        welcome = { [namespace]: packs };
+        return () => { welcome = undefined; };
+      },
+    },
     theme: { overrideTokens() { active++; return () => { active--; }; } },
-    effect: start => { dispose = start(); },
+    effect: start => { disposers.push(start()); },
   });
+  expect(renderWelcome("zh").children).toContain("把航向交给想象");
+  expect(renderWelcome("en").children).toContain("Let imagination chart the course.");
+  const render = (title, activePanelId = null) => renderTitle({
+    usePanelInfo: select => select({ activePanelId }),
+    useSessions: select => select({ byId: {
+      hidden: { title: "Background", retainedBy: {} },
+      current: { title, retainedBy: { mainView: 1 } },
+    } }),
+  });
+  render("Session");
   expect(document.title).toBe("Session — Local");
   window.dispatchEvent(new CustomEvent("mothership:presentation", { detail: {
     brand: { name: "Online", title: "Dashboard" }, name: "Operator", device: "PC",
@@ -41,10 +69,20 @@ function checkAppearance(contents) {
   expect(document.title).toBe("Session — Dashboard(Operator@PC)");
   window.dispatchEvent(new Event("mothership:presentation"));
   expect(document.title).toBe("Session — Local");
-  expect(active).toBe(1);
-  dispose();
+  document.title = "Renamed — DeepSeek Harness";
+  render("Renamed");
+  expect(document.title).toBe("Renamed — Local");
+  document.title = "DeepSeek Harness";
+  render("Renamed", "settings");
+  expect(document.title).toBe("Local");
+  document.title = "DS Bot";
   window.dispatchEvent(new Event("mothership:presentation"));
-  expect(document.title).toBe("Session — DeepSeek Harness");
+  expect(document.title).toBe("DS Bot");
+  expect(active).toBe(1);
+  for (const dispose of disposers.reverse()) dispose();
+  expect(welcome).toBeUndefined();
+  window.dispatchEvent(new Event("mothership:presentation"));
+  expect(document.title).toBe("DS Bot");
   expect([active, nodes.size, attributes.size]).toEqual([0, 0, 0]);
 }
 
@@ -60,7 +98,7 @@ function checkClient(name, contents) {
   if (name === "appearance") {
     expect(contents).not.toContain("fetch(");
     expect(contents).not.toContain("/api/");
-    expect(client.inject).toEqual(["slots", "theme"]);
+    expect(client.inject).toEqual(["slots", "theme", "locale"]);
     checkAppearance(contents);
     return;
   }

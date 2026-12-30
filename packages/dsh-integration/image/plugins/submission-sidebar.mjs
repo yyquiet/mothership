@@ -60,9 +60,7 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
   }
   const snapshot = () => sequence;
   const remote = (...args) => invoke(api.currentBinding(), ...args);
-  const preset = (sid) => ctx.sessions.binding(sid)?.session.projections.faceOf("agentPreset");
-  const creator = (sid) => preset(sid)?.getSnapshot() === "cordis";
-  const active = (sid) => currentId() === sid && creator(sid);
+  const active = (sid) => currentId() === sid && !!ctx.sessions.binding(sid);
   function remove(sid) {
     const client = clients.get(sid);
     if (!client) return;
@@ -160,7 +158,7 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
     const { tab } = useTabInfo();
     useSyncExternalStore(observe, snapshot);
     useSyncExternalStore(subscribeLocale, displayLocale);
-    const client = creator(sid) ? get(sid) : null;
+    const client = ctx.sessions.binding(sid) ? get(sid) : null;
     useLayoutEffect(() => {
       if (client) client.reopening = false;
     }, [client]);
@@ -228,20 +226,15 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
   );
   ctx.effect(() => {
     const current = ctx.uiSession.adapter.current;
-    let binding, stopEvents, stopPreset;
+    let binding, stopEvents;
     const sync = () => {
       const sid = current.getSnapshot().key;
       const next = sid ? ctx.sessions.binding(sid) : undefined;
       if (next === binding) return;
       stopEvents?.();
-      stopPreset?.();
       binding = next;
       notify();
       if (!next) return;
-      stopPreset = preset(sid).subscribe(() => {
-        if (!creator(sid)) remove(sid);
-        notify();
-      });
       const source = next.eventSource;
       stopEvents = source.subscribe(() => {
         const { change } = source.getSnapshot();
@@ -293,7 +286,6 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
       stopList();
       stopConnection();
       stopEvents?.();
-      stopPreset?.();
       window.removeEventListener("pagehide", clear);
       clear();
     };
