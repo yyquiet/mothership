@@ -61,7 +61,7 @@ test("only a bounded runtime pinned to the current release is recommended and se
       dshVersion: manifest.dshVersion, baseSha256: "a".repeat(64), keyId: "b".repeat(64), sequence: 1,
       signature: Buffer.alloc(64).toString("base64url") } as const;
     await mkdir(join(dir, "v1"));
-    const descriptor = (patch: object) => writeFile(join(dir, "v1/release.json"), JSON.stringify({ ...manifest, runtime: { ...runtime, ...patch } }));
+    const descriptor = (patch: object) => writeFile(join(dir, "v1/release.json"), JSON.stringify({ ...manifest, catalogDigest: "e".repeat(64), runtime: { ...runtime, ...patch } }));
     await Promise.all([descriptor({}), writeFile(join(dir, "v1/bootstrap.sh"), "sh"), writeFile(join(dir, "v1/bootstrap.ps1"), "ps"),
       writeFile(join(dir, "releases/current/runtime.json.gz"), "runtime")]);
     const previous = await build(dir, "old", "old runtime");
@@ -70,6 +70,7 @@ test("only a bounded runtime pinned to the current release is recommended and se
     await writeFile(join(dir, "releases/old/release.json"), JSON.stringify({ ...previous.manifest, runtime: prior }));
     const releases = await releaseRoutes(dir, origin);
     expect(releases.runtime).toEqual(runtime);
+    expect(releases.catalogDigest).toBe("e".repeat(64));
     expect(await (await releases.plugin.handle(new Request(origin + prior.url))).text()).toBe("old runtime");
     const result = await releases.plugin.handle(new Request(origin + runtime.url));
     expect(result.headers.get("etag")).toBe('"' + runtime.sha256 + '"');

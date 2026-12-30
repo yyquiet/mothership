@@ -6,10 +6,11 @@
     "@deepseek-ai/dsh-sdk-app": "0.2.2-rc.5",
     "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
     "@deepseek-ai/cordis": "4.1.0",
-    "sharp": "0.35.5"
+    "sharp": "0.35.5",
+    "@img/sharp-linux-x64": "0.35.5"
   },
   "hostEntries": [
-    { "uses": ["import", "require", "patch"], "names": ["@deepseek-ai/dsh-sdk-app", "@deepseek-ai/cordis", "@deepseek-ai/dsh-typert-protocol", "sharp"] }
+    { "uses": ["import", "require", "patch"], "names": ["@deepseek-ai/dsh-sdk-app", "@deepseek-ai/cordis", "@deepseek-ai/dsh-typert-protocol", "sharp", "@img/sharp-linux-x64/sharp.node"] }
   ],
   "profileRows": [{ "id": "plugin-manager", "name": "@deepseek-ai/dsh-plugin-manager", "enabled": true }],
   "nodeBuiltins": ["fs", "node:fs", "node:path", "node:crypto"],

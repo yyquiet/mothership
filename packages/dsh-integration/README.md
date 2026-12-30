@@ -113,7 +113,9 @@ docker build --target probes -t mothership-dsh:plugins-compat -f packages/dsh-in
 
 构建时生成完整清单并把摘要写入控制层镜像的 `/opt/dsh-target.json`。`scripts/stack up all` 对新建和复用的镜像都运行 `scripts/verify-dsh-image BASE_IMAGE SERVER_IMAGE`。探针重新启动实际底座的原生 Web，补入受管客户端标识后，与候选控制层的完整清单逐字节比对。有差异时停止节点导入。只传底座时验证版本和必要能力，不做跨镜像比较。
 
-插件投稿、导出和工作台自检共用清单中的跨平台入口。根据启动器锁的 `os`、`cpu`、`libc` 标记排除平台限定的宿主依赖和子路径，同时保留包名冲突检查。例如插件可声明 `sharp` 为 peer，不能要求所有工作台提供 `@img/sharp-linux-arm64`。这项过滤不删除原生依赖，也不改变普通依赖随包规则。
+插件投稿、导出、云端与本地工作台自检使用同一份控制层完整清单，保留原生依赖和子路径。以 Linux AMD64 为例，插件可以声明宿主提供 `sharp`，也可以要求清单内的 `@img/sharp-linux-x64` 并引用已登记的 `/sharp.node` 子路径。未登记的 ARM64 包仍会被拒。普通依赖仍须随包携带。自检通过仅说明符合目标云端清单，插件作者需另行验证本地兼容性。
+
+用 `scripts/export-dsh-catalog SERVER_IMAGE OUTPUT_DIR` 从同一候选镜像导出能力清单和构建记录。构建及签发本地运行包时，`DSH_BUILD_CATALOG` 必须指向该目录内的 `plugin-image-catalog.json`。检查器内嵌清单，成员设备不需要下载该文件。详见[本地发行](../../docs/operations/deployment.md#本地原生工作台接入)。
 
 本地执行 `bun run dsh:catalog` 可单独生成 `dist/plugin-image-catalog.json`。详见[源码开发](../../docs/developer/local-deployment.md)和[双架构验证](../../docs/developer/adding-a-dsh-version.md)。
 

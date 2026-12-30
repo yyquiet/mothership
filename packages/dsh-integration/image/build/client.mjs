@@ -1,5 +1,5 @@
 import injection from "../injection.json" with { type: "json" };
-import { checkCatalog, portableCatalog, resolveTarget } from "../../build.mjs";
+import { checkCatalog, resolveTarget } from "../../build.mjs";
 import { build } from "esbuild";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -50,7 +50,7 @@ export async function buildHost(directory, entry, outfile, options = {}) {
       builder.onLoad({ filter: /.*/, namespace: "dsh" }, () => {
         const target = resolveTarget();
         const catalog = checkCatalog(target, process.env.DSH_BUILD_CATALOG);
-        return { contents: JSON.stringify(portableCatalog(target, catalog)), loader: "json" };
+        return { contents: JSON.stringify(catalog), loader: "json" };
       });
     } }],
     banner: { js: 'import { createRequire as __msRequire } from "node:module";const require=__msRequire(import.meta.url);' },

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sample from "./catalog-fixture.json" with { type: "json" };
-import { checkCatalog, implementation, localInjection, lockedDependencies, portableCatalog, resolveTarget, serverTarget, targetDigest } from "../build.mjs";
+import { checkCatalog, implementation, localInjection, lockedDependencies, checkServerCatalog, resolveTarget, serverTarget, targetDigest } from "../build.mjs";
 import { discardManagedOverlay, prepareManagedOverlay } from "../image/managed-overlay.mjs";
 import injection from "../image/injection.json" with { type: "json" };
 
@@ -29,28 +29,28 @@ test("a clean target binds both dependency trees without a generated catalog", (
   } finally { drop(directory); }
 });
 
-test("generated catalogs accept either architecture, keep native differences and expose portable plugin entries", () => {
+test("server exports bind the full native catalog to one target and architecture", () => {
   const directory = fixture();
   const file = join(directory, "generated.json");
   try {
-    const results = [];
+    const record = join(directory, "dsh-target.json");
     const records = [];
     for (const arch of ["arm64", "x64"]) {
       const name = "@img/sharp-linux-" + arch;
-      const raw = structuredClone(sample);
-      raw.hostPeers[name] = "0.35.5";
-      raw.hostEntries[0].names.push(name + "/sharp.node");
+      const raw = JSON.parse(JSON.stringify(sample).replaceAll("linux-x64", "linux-" + arch));
       writeFileSync(file, JSON.stringify(raw));
       records.push(serverTarget(base, file));
       const observed = checkCatalog(base, file);
       expect(observed.hostPeers[name]).toBe("0.35.5");
-      const portable = portableCatalog(base, observed);
-      expect(portable.hostPeers).toEqual(sample.hostPeers);
-      expect(portable.hostEntries).toEqual(sample.hostEntries);
-      expect(portable.platformPackages).toContain(name);
-      results.push(portable);
+      expect(observed.hostEntries[0].names).toContain(name + "/sharp.node");
+      expect(() => checkServerCatalog(base, file)).toThrow();
+      writeFileSync(record, JSON.stringify(records.at(-1)));
+      expect(checkServerCatalog(base, file)).toEqual(records.at(-1));
     }
-    expect(results[0]).toEqual(results[1]);
+    for (const change of [{ digest: "invalid" }, { version: "0.0.1" }, { catalogDigest: undefined }]) {
+      writeFileSync(record, JSON.stringify({ ...records.at(-1), ...change }));
+      expect(() => checkServerCatalog(base, file)).toThrow();
+    }
     expect(records[0].digest).toBe(records[1].digest);
     expect(records[0].catalogDigest).not.toBe(records[1].catalogDigest);
     for (const change of [{ nodeVersion: "v0.0.0" }, { dshVersion: "1.0.0" }, { profile: "cli" },

@@ -263,12 +263,16 @@ export MOTHERSHIP_LOCAL_RUNTIME_SEQUENCE=1
 
 **启动器版本与发行编号**。每次发布本地制品都要传入新的 `RELEASE_ID`，对应清单的 `releaseId`。同一编号的文件可能已缓存，不可覆盖。仅更新菜单或仅通过「更新并重启」就能交付全部本地改动时，保持启动器版本不变。只要有一项改动需要原机更新固定启动器，就递增 `packages/local-workbench-launcher/package.json` 的语义化版本，同步锁文件中的本包版本。构建生成的 `launcherVersion` 用于升级提醒，独立于发行编号和运行包签名序号。
 
-构建启动器和同版运行包。受管目录构建默认通过 Docker 提取原生能力。离线构建机可把 `DSH_BUILD_CATALOG` 指向同次受信构建导出的清单绝对路径。首次升级须重新构建受管目录并重新签名，旧运行包更新后才会使用新的插件自检规则。不要混用旧受管目录和新发行器，固定启动器无需重装。
+先设置 `APP_IMAGE` 为本次候选控制层的本机镜像引用。用下列命令从同一镜像导出 `plugin-image-catalog.json` 和 `dsh-target.json`，该过程不会启动容器。若在另一台机器打包，完整复制导出目录，并让 `DSH_BUILD_CATALOG` 指向复制后的清单。构建和签名都要保留这一环境变量。缺失文件、版本或摘要不匹配时停止发行，不会根据打包机架构重新生成清单。
+
+新运行包在 `injection.json` 和发行清单中记录控制层清单摘要，控制层启动时拒绝与自身清单不匹配的新发行。旧发行清单没有该字段，仍按 DSH 版本校验。首次升级须重新构建受管目录并重新签名，旧运行包更新后才会使用新的插件自检规则。固定启动器无需重装。
 
 ```sh
 bun install --frozen-lockfile
 npm ci --prefix packages/local-workbench-launcher
 release_stage=$(mktemp -d)
+scripts/export-dsh-catalog "${APP_IMAGE:?}" "$release_stage/server"
+export DSH_BUILD_CATALOG="$release_stage/server/plugin-image-catalog.json"
 node packages/dsh-integration/image/build/local.mjs "$release_stage/managed" packages/local-workbench-launcher/node_modules
 node packages/local-workbench-launcher/src/install/build-release.mjs "$release_stage/downloads" RELEASE_ID "$release_stage/managed"
 ```

@@ -69,20 +69,6 @@ export function checkCatalog(target, file = catalogFile) {
   return validateCatalog(target, JSON.parse(read(file)));
 }
 
-/** The same plugin must work on every launcher. Preserve native names for collision checks only. */
-export function portableCatalog(target, catalog) {
-  const { packages } = JSON.parse(lockedDependencies(target, "launcher").text);
-  const platform = new Set(Object.entries(packages).filter(([, pkg]) => pkg.os || pkg.cpu || pkg.libc)
-    .map(([path]) => path.split("node_modules/").at(-1)));
-  const portable = ref => !platform.has(ref.split("/").slice(0, ref.startsWith("@") ? 2 : 1).join("/"));
-  return {
-    ...catalog,
-    platformPackages: [...platform].sort(),
-    hostPeers: Object.fromEntries(Object.entries(catalog.hostPeers).filter(([name]) => portable(name))),
-    hostEntries: catalog.hostEntries.map(g => ({ ...g, names: g.names.filter(portable) })).filter(g => g.names.length),
-  };
-}
-
 export function targetDigest(target) {
   const digest = createHash("sha256").update(target.version);
   for (const name of ["config.json", "launcher-lock.json", "standalone-lock.json"])
@@ -95,6 +81,15 @@ export function serverTarget(target, file = catalogFile) {
   const catalog = checkCatalog(target, file);
   const catalogDigest = createHash("sha256").update(JSON.stringify(catalog)).digest("hex");
   return { version: target.version, digest: targetDigest(target), catalogDigest };
+}
+
+/** Require the build record exported alongside the candidate server's catalog. */
+export function checkServerCatalog(target, file, record = join(dirname(file), "dsh-target.json")) {
+  const built = JSON.parse(read(record));
+  const expected = serverTarget(target, file);
+  if (built.version !== expected.version || built.digest !== expected.digest || built.catalogDigest !== expected.catalogDigest)
+    throw Error("[STACK_DSH_SERVER_MISMATCH] Export the catalog and build record from the same server image.");
+  return expected;
 }
 
 /** Only the selected local entries and readiness markers go into the signed runtime. */

@@ -338,9 +338,9 @@ test("invalid literal Client targets are not unknown dynamic module names", asyn
     await expect(inspect(js(factory(call)))).rejects.toThrow();
 });
 
-test("platform package names stay reserved at the root without blocking bundled libraries", async () => {
+test("observed native host peers remain reserved at the root without blocking bundled libraries", async () => {
   const library = "@img/sharp-linux-x64";
-  const compatibility = { ...options.compatibility, reservedRoots: [library] };
+  const compatibility = { ...options.compatibility, hostPeers: { ...options.compatibility.hostPeers, [library]: "0.35.5" } };
   const claim = await pluginBundle({ manifest: { name: library } });
   await expect(inspectPluginArchive(claim, { ...options, compatibility })).rejects.toMatchObject({ code: "reserved" });
   const bundled = await pluginBundle({

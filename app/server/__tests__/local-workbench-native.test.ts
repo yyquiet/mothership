@@ -4,12 +4,12 @@ import { generateKeyPairSync } from "node:crypto";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createHttpServer } from "node:http";
 import { connect } from "node:net";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDshIntegration, createDshResourceViewer } from "@mothership/dsh-integration";
-import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import { pluginCatalogDigest, pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createPluginsModule } from "@mothership/plugins";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchesModule, releaseRoutes } from "@mothership/workbenches";
@@ -36,14 +36,22 @@ async function signedReleases(directory: string, broken: boolean) {
   const managed = join(directory, "managed");
   await mkdir(installed);
   const builder = fileURLToPath(new URL("../../../packages/dsh-integration/image/build/local.mjs", import.meta.url));
-  const result = Bun.spawnSync([node!, builder, managed, join(source, "node_modules")]);
+  const catalog = join(directory, "plugin-image-catalog.json");
+  await copyFile(process.env.DSH_BUILD_CATALOG!, catalog);
+  const env = { ...process.env, DSH_BUILD_CATALOG: catalog };
+  const entry = "@mothership/dsh-integration/build";
+  const { resolveTarget, serverTarget } = await import(entry);
+  await writeFile(join(directory, "dsh-target.json"), JSON.stringify(serverTarget(resolveTarget(), catalog)));
+  const result = Bun.spawnSync([node!, builder, managed, join(source, "node_modules")], { env });
   if (result.exitCode !== 0) throw Error(result.stderr.toString());
   for (const [index, id] of ["first", "next"].entries()) {
     if (index && broken) await writeFile(join(managed, "runtime-sync.mjs"), "throw new Error('invalid candidate');");
     const build = Bun.spawnSync([node!, join(source, "src/install/build-release.mjs"), join(directory, id), id, managed], {
-      env: { ...process.env, MOTHERSHIP_LOCAL_RUNTIME_SIGNING_KEY_FILE: key, MOTHERSHIP_LOCAL_RUNTIME_SEQUENCE: String(index + 1) },
+      env: { ...env, MOTHERSHIP_LOCAL_RUNTIME_SIGNING_KEY_FILE: key, MOTHERSHIP_LOCAL_RUNTIME_SEQUENCE: String(index + 1) },
     });
     if (build.exitCode !== 0) throw Error(build.stderr.toString());
+    const manifest = JSON.parse(await readFile(join(directory, id, "v1/release.json"), "utf8"));
+    expect(manifest.catalogDigest).toBe(pluginCatalogDigest());
   }
   const archive = join(directory, "first/releases/first/launcher.tar.gz");
   expect(Bun.spawnSync(["tar", "-xzf", archive, "-C", installed]).exitCode).toBe(0);

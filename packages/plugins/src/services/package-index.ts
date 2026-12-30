@@ -163,7 +163,7 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
     const manifest = readJson(files, posix.join(root, "package.json"));
     const { name, version } = manifest;
     if (!validName(name) || !validVersion(version)) reject("manifest");
-    if (compatibility.reservedPackages.includes(name) || (!root && (compatibility.reservedRoots?.includes(name) || Object.hasOwn(compatibility.hostPeers, name))))
+    if (compatibility.reservedPackages.includes(name) || (!root && Object.hasOwn(compatibility.hostPeers, name)))
       reject("reserved");
     if (root && root.split("node_modules/").at(-1) !== name) reject("open-dependency");
     if (Object.keys(object(manifest.scripts ?? {})).some((key) => installHooks.has(key)))

@@ -111,9 +111,11 @@ cmp "$OUT/server-release.json" "$OUT/cloud/release.json"
 
 ## 6. 本地签名发行和独立导出
 
-先用所选版本的锁构建受管目录。
+先从候选控制层镜像导出完整清单及构建记录，再用所选版本的锁构建受管目录。即使打包机架构不同，本地运行包的检查器也应按该控制层清单判定原生入口。验证同版本不同架构的清单和构建记录混用时构建失败。
 
 ```sh
+scripts/export-dsh-catalog "$TAG:server" "$OUT/server"
+export DSH_BUILD_CATALOG="$OUT/server/plugin-image-catalog.json"
 mkdir "$OUT/native"
 cp "$V/launcher-lock.json" "$OUT/native/package-lock.json"
 node --input-type=module - "$OUT/native" <<'NODE'

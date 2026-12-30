@@ -19,7 +19,7 @@ const runtime = z.strictObject({
 /** Signed by the release builder. The launcher's pinned public key authenticates the complete descriptor. */
 export type LocalRuntimeRelease = z.infer<typeof runtime>;
 const release = z.object({
-  runtime: runtime.optional(), autostart: z.boolean().optional(), management: management.optional(),
+  catalogDigest: digest.optional(), runtime: runtime.optional(), autostart: z.boolean().optional(), management: management.optional(),
   format: z.literal(1), releaseId: z.string().regex(fileName), launcherVersion: z.string(), dshVersion: z.string(),
   nodeVersion: z.string(), pnpmVersion: z.string(), npmRegistry: z.string().url(),
   targets: z.array(z.object({ os: targetOS, arch: z.enum(["arm64", "x64"]), launcher: asset, node: asset, lockfile: asset })).min(1),
@@ -116,5 +116,5 @@ export async function readReleases(configPath: string, platformOrigin: string) {
   }
   const launcher: LauncherRelease = { version: info.launcherVersion, systems: info.targets.map(target => target.os),
     autostart: info.autostart === true, ...(info.management && { management: true }) };
-  return { manifestText, etag, scripts, managerScripts, published, launcher, runtime: info.runtime, dshVersion: info.dshVersion };
+  return { manifestText, etag, scripts, managerScripts, published, launcher, runtime: info.runtime, dshVersion: info.dshVersion, catalogDigest: info.catalogDigest };
 }
