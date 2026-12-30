@@ -1,10 +1,11 @@
-import { prepareSubmission, draftFields } from "./submission-prepare.mjs";
+import { prepareSubmission, restoreSubmission, draftFields } from "./submission-prepare.mjs";
 
 const manualFields = ["name", "notes", "mode", "projectId", "sources", "packageName", "packageVersion"];
 const stale = () => {
   throw { code: "stale-operation" };
 };
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const conflict = (error) => ["draft-in-use", "draft-submitting"].includes(error?.code);
 
 /** The browser serializes writes, but advances the edit counter immediately, even during an async preview. */
 export function submissionController({ sessionId, page, api, remote, notify, reveal, previousClose }) {
@@ -35,6 +36,7 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
     try {
       revision = await send(action, { ...revision, ...data });
     } catch (error) {
+      if (conflict(error)) client.fail(error);
       if (error?.transport && !signal.aborted) {
         uncertain = { action, accepted };
         client.fail(error);
@@ -55,6 +57,11 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
     generation: 0,
     fail(error) {
       client.error = error;
+      if (conflict(error)) {
+        revision = uncertain = undefined;
+        locked = false;
+        client.memory = {};
+      }
       if ([401, 403].includes(error?.status)) {
         client.memory = {};
         void client.close();
@@ -62,7 +69,7 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
       notify();
     },
     async start() {
-      if (client.memory.open || client.loading || client.receipt || client.error) return;
+      if (client.memory.open || client.loading || client.receipt || client.error || signal.aborted) return;
       client.loading = true;
       try {
         client.records = await api.submissions(signal);
@@ -71,6 +78,82 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
         saved = draftFields(client.memory);
       } catch (e) {
         client.fail(e);
+      } finally {
+        client.loading = false;
+        notify();
+      }
+    },
+    async checkSubmission(discard = false) {
+      if (client.loading || signal.aborted || client.error?.code !== "draft-submitting") return;
+      client.loading = true;
+      client.recoveryError = client.uploadExpiry = undefined;
+      notify();
+      try {
+        const frozen = discard ? client.confirmDiscard : await send("frozen");
+        if (discard && !frozen) return;
+        const id = frozen?.uploadId;
+        const state = id && (await api.uploadStatus(id, signal));
+        if (state?.status === "uploading" && state.claimed) {
+          client.uploadExpiry = state.expiresAt;
+          return;
+        }
+        if (frozen && !discard && !state?.submissionId) {
+          client.confirmDiscard = frozen;
+          return;
+        }
+        // The platform serializes abandon with claim. Never clear the lock on an ambiguous response.
+        if (state?.status === "uploading") await api.abandon(id, signal);
+        if (frozen) await send("discard", frozen);
+        client.error = null;
+        if (state?.submissionId) client.showReceipt(state.submissionId);
+      } catch (error) {
+        if ([401, 403].includes(error?.status)) client.fail(error);
+        else client.recoveryError = error;
+      } finally {
+        if (discard) client.confirmDiscard = undefined;
+        client.loading = false;
+        notify();
+      }
+      if (!client.error && !client.receipt) await client.start();
+    },
+    discard() {
+      return client.checkSubmission(true);
+    },
+    cancelDiscard() {
+      client.confirmDiscard = undefined;
+      notify();
+    },
+    async resume() {
+      if (client.loading || signal.aborted || locked || client.memory.attempt) return;
+      if (client.error?.code === "draft-submitting") return client.checkSubmission();
+      if (client.error?.code !== "draft-in-use") {
+        // A full RPC queue only permits a retry, never a takeover.
+        client.error = null;
+        if (!revision) return client.start();
+        notify();
+        return client.ping();
+      }
+      client.loading = true;
+      client.recoveryError = undefined;
+      notify();
+      try {
+        const records = await api.submissions(signal);
+        const { id, revision: number, fields } = await enqueue(() => send("resume"), false);
+        revision = { id, revision: number };
+        uncertain = undefined;
+        const memory = await restoreSubmission(fields, { api, records, remote: client.remote, signal });
+        const restored = draftFields(memory);
+        revision = await enqueue(() => send("save", { ...revision, fields: restored }), false);
+        client.records = records;
+        client.memory = memory;
+        saved = restored;
+        client.busy = false;
+        client.error = null;
+        client.generation++;
+      } catch (error) {
+        // Even a lost reply can mean the transfer succeeded. Read the fields again on explicit retry.
+        if (error?.transport || error?.code === "busy") client.recoveryError = error;
+        else if (!signal.aborted) client.fail(error);
       } finally {
         client.loading = false;
         notify();
@@ -95,6 +178,11 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
       });
     },
     async remote(method, args, abort, callId) {
+      if (method === "upload" || method === "reconcile") {
+        // Register the intent before sending any bytes. A discarded page cannot start a late upload.
+        // Transient errors stay in the confirmation dialog so the original attempt can be retried.
+        await enqueue(() => send("attach", { ...revision, uploadId: args.auth.id }), false);
+      }
       if (!["source", "preview", "compose"].includes(method)) return remote(method, args, abort);
       const inspect = () =>
         remote(
@@ -207,7 +295,7 @@ export function submissionController({ sessionId, page, api, remote, notify, rev
         });
     },
     async ping() {
-      if (!revision || signal.aborted) return;
+      if (!revision || signal.aborted || conflict(client.error)) return;
       try {
         return await enqueue(async () => {
           const current = await send("ping", revision);

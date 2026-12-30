@@ -148,3 +148,43 @@ test("a target query does not borrow the active draft's artifact and an unverifi
   expect((await result).sha256).toBeUndefined();
   expect(() => send("freeze", draft)).toThrow();
 });
+
+test("taking over a session preserves public fields and fences old writes, previews and close", async () => {
+  const { send, host, input } = await setup();
+  const other = { page: crypto.randomUUID() };
+  const first = send("open");
+  const draft = send("save", { ...first, fields: { name: "draft", notes: "saved", token: "private", auth: { secret: "private" } } });
+  let finish;
+  const preview = host.browser({ ...input, ...draft, action: "inspect", operation: "preview", projectId: "foo" },
+    { preview: () => new Promise(resolve => { finish = resolve; }) }, new AbortController().signal);
+  expect(() => send("open", other)).toThrow("draft-in-use");
+  expect(() => send("resume", { ...other, binding: "b".repeat(64) })).toThrow("workspace-denied");
+  const next = send("resume", other);
+  expect(next).toEqual({ ...draft, revision: draft.revision + 1, fields: { name: "draft", notes: "saved" } });
+  expect(send("resume", other)).toEqual(next);
+  finish({ sha256: "e".repeat(64) });
+  await expect(preview).rejects.toThrow("stale-operation");
+  for (const action of ["save", "freeze", "close", "ping"])
+    expect(() => send(action, draft)).toThrow("draft-in-use");
+  expect(send("ping", { ...other, ...next }).revision).toBe(next.revision);
+});
+
+test("an active tool or frozen submission cannot be displaced", async () => {
+  const { send, tool, host, input } = await setup();
+  const other = { page: crypto.randomUUID() };
+  const initial = send("open");
+  const reading = tool("get");
+  expect(() => send("resume", other)).toThrow("busy");
+  send("take", { callId: "call" });
+  send("finish", { callId: "call" });
+  await reading;
+  const preview = { packageName: "foo", packageVersion: "1.0.0", sha256: "e".repeat(64) };
+  const draft = send("save", { ...initial, fields: { ...preview, step: 3, projectId: "one", name: "A", notes: "B" } });
+  await host.browser({ ...input, ...draft, action: "inspect", operation: "preview", projectId: "one" },
+    { preview: async () => preview }, new AbortController().signal);
+  const frozen = send("freeze", draft);
+  expect(() => send("resume", other)).toThrow("draft-submitting");
+  send("release", frozen);
+  const resumed = send("resume", other);
+  expect(() => send("freeze", { ...other, ...resumed })).toThrow("stale-operation");
+});
