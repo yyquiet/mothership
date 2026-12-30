@@ -1,3 +1,4 @@
+import { InspectionNotes } from "./inspection-notes";
 import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import { DependencyWarnings, OrganizationScope } from "@mothership/publications/web";
@@ -48,7 +49,7 @@ function PreviewFields({ item, disabled, update }: {
         {!definition.dependencies.length && t("plugins.noPinnedDependencies")}</dd>
     </dl>
     <details><summary>{t("plugins.compatibilityAndFileSummary")}</summary>
-      <div>DSH {definition.dshRange} · {definition.files.length} {t("common.files")} {definition.bundledDependencies.length} {t("plugins.bundledDependencies2")}</div>
+      <div>{definition.dshRangeInferred ? t("plugins.inspectionTarget") : "DSH"} {definition.dshRange} · {definition.files.length} {t("common.files")} {definition.bundledDependencies.length} {t("plugins.bundledDependencies2")}</div>
       <code>SHA-256　{definition.sha256}</code>
       <small className="ms-cell-note">{t("plugins.previewExpires")} {new Date(preview.expiresAt).toLocaleString(currentLanguage())}</small>
     </details>
@@ -102,6 +103,7 @@ function UploadRow({ api, item, duplicate, busy, update, remove, replace }: {
     </div>
     {issue && <div className="plugin-upload-note"><Typography.Text type="danger">{!duplicate && item.diagnostic ? <FailureText failure={item.diagnostic} summary={issue}/> : issue}</Typography.Text></div>}
     {retryInput && <Typography.Text type="warning">{t("plugins.publicationUnconfirmedResubmitToVerifyThe")}</Typography.Text>}
+    <InspectionNotes definition={preview?.definition}/>
     <DependencyWarnings warnings={pluginWarnings(preview)}/>
     {expanded && !item.issue && <PreviewFields item={item} disabled={busy || !!retryInput || duplicate} update={update}/>}
   </article>;

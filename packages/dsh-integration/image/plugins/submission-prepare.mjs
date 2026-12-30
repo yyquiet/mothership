@@ -27,6 +27,7 @@ export function draftFields(m) {
     name: m.name ?? "",
     notes: m.notes ?? "",
     mode: m.mode ?? "compose",
+    targetPackage: m.target?.new ? "" : m.target?.packageName,
     packageName: p?.packageName ?? m.packageName ?? "",
     packageVersion: p?.packageVersion ?? m.version ?? "",
     highest: p?.highest ?? m.target?.highest,
@@ -40,6 +41,23 @@ export function draftFields(m) {
     components: p?.components?.items.map((item) => item.name),
     notice: versionNotice(p),
   };
+}
+
+/** Restore only author inputs. Preview, Git data and submission eligibility must come from fresh reads. */
+export async function restoreSubmission(fields, context) {
+  if (!fields?.step) return { open: true };
+  const { step, name, notes, changes, packageName, packageVersion, projectId, sources, manual, targetPackage } = fields;
+  const target = targetPackage === "" ? { new: true } : targetPackage ? { packageName: targetPackage } : undefined;
+  const memory = {
+    open: true, step, name, notes, changes, packageName, version: packageVersion, manual, target,
+    mode: fields.mode === "existing" ? "existing" : "compose",
+    existing: projectId, selection: Object.fromEntries((sources ?? []).map(row => [row.projectId, row.entryIds])),
+    reviewedPackageName: fields.mode === "existing" && fields.sha256 ? packageName : undefined,
+  };
+  if (step === 1) return memory;
+  const { memory: next } = await prepareSubmission(memory, { action: "restore", args: {} }, context);
+  if (fields.sha256 !== next.chosen?.sha256) delete next.changes;
+  return next;
 }
 
 export function preparedStatus(m) {
@@ -96,6 +114,7 @@ export async function prepareSubmission(previous, { action, args }, { api, remot
   if (action === "update" && m.chosen) return result();
   const compose = m.mode === "compose";
   const ids = compose ? Object.keys(m.selection ?? {}) : m.existing ? [m.existing] : [];
+  if (action === "restore" && !ids.length) m.step = 2;
   if (!ids.length) return result("needs-input");
   m.step = 2;
   m.chosen = null;
@@ -112,6 +131,7 @@ export async function prepareSubmission(previous, { action, args }, { api, remot
       if (m.issues.length) return result();
       if (!m.version || !m.packageName || missingAuthorSources(m.selection, m.sources).length) return result("needs-input");
     }
+    if (action === "restore" && previous.step === 2) return result();
     const preview = await (compose
       ? remote(
           "compose",

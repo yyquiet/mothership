@@ -41,6 +41,7 @@ export const messages = {
   PROJECT: ["无法使用项目目录。请选择已有且可访问的文件夹。", "Project directory unavailable. Choose an existing, accessible folder."],
   BINDING: ["找不到有效的本机绑定。请在原工作台卡片上重新绑定。", "No valid local binding found. Rebind this device from the original workspace card."],
   BINDING_INVALID: ["平台返回的绑定无效。请在原电脑执行恢复命令。", "Invalid binding response. Run the resume command on the original computer."],
+  DSH_VERSION_MISMATCH: ["DSH 版本与平台不一致。请从当前控制台获取匹配的本地启动器。", "The DSH version differs from the platform. Get the matching local launcher from this console."],
   REVOKED: ["平台已撤销此绑定。请在原工作台卡片上核对权限和绑定。", "This binding was revoked. Check access and binding on the original workspace card."],
   UNCONFIRMED: ["绑定已保留。未能确认工作台在线，请在原电脑再次执行恢复命令。", "Binding saved. Could not confirm the workspace is online. Run resume again on the original computer."],
   CONNECTED: ["已连接，可以关闭终端。", "Connected. You can close this terminal."],

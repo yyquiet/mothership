@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { platformClient } from "../transport/platform.mjs";
+import { statusText } from "../diagnostics.mjs";
 import { runControl } from "../transport/control.mjs";
 
 async function withControl(test) {
@@ -238,3 +239,15 @@ test("automatic sign-in tolerates one expired challenge but exits after repeated
   expect(signal.aborted).toBe(false);
   expect(attempts).toBe(3);
 }, 6500);
+
+test("a mismatched DSH reports the matching launcher without revoking device credentials", () =>
+  withControl(async ({ socket, welcome, receive, changes }) => {
+    receive(welcome);
+    socket.emit("close", 1008, Buffer.from("dsh_version_mismatch"));
+    await Bun.sleep(0);
+    const status = Object.assign({}, ...changes);
+    expect(status.connected).toBe(false);
+    expect(status.revoked).toBeUndefined();
+    expect(statusText(status, "zh")).toContain("匹配的本地启动器");
+    expect(statusText(status, "en")).toContain("matching local launcher");
+  }));

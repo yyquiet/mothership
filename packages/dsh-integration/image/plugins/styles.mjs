@@ -2,7 +2,7 @@ import { submissionStyles } from "./submission-styles.mjs";
 
 const compactAuthor = `
  .ms-plugin-market .mp-history-grid{grid-template-columns:1fr}.ms-plugin-market .mp-history-card{gap:10px;padding:18px}.ms-plugin-market .mp-history-icon{display:none}
- .ms-plugin-market .mp-author-steps{padding:0 16px 16px}.ms-plugin-market .mp-author-step{font-size:12px;gap:5px}.ms-plugin-market .mp-author-step:after{margin:0 7px}.ms-plugin-market .mp-step-number{width:23px;height:23px}
+ .ms-plugin-market .mp-author-steps{padding:0 16px 16px}.ms-plugin-market .mp-author-step{font-size:12px;gap:5px;white-space:normal;overflow-wrap:anywhere}.ms-plugin-market .mp-author-step:after{margin:0 7px}.ms-plugin-market .mp-step-number{width:23px;height:23px}
  .ms-plugin-market.mp-author-drawer>.mp-frame>header{padding:18px 16px 16px}.ms-plugin-market.mp-author-drawer>.mp-frame>.mp-body,.ms-plugin-market.mp-submission-drawer>.mp-frame>.mp-body{padding:20px 16px 26px}
  .ms-plugin-market.mp-author-drawer>.mp-frame>footer,.ms-plugin-market.mp-submission-drawer>.mp-frame>footer{padding:13px 16px;gap:8px;flex-wrap:nowrap}
  .ms-plugin-market .mp-author-footer-actions{gap:8px}.ms-plugin-market .mp-author-footer-actions>button{padding:8px 10px;min-height:40px;font-size:12px;white-space:nowrap}.ms-plugin-market .mp-footer-help{display:none}
@@ -289,6 +289,9 @@ html:has(.ms-plugin-market.mp-dialog[open]){overflow:hidden}
 .ms-plugin-market .mp-body .mp-bundle-changes h3{margin-bottom:12px}
 .ms-plugin-market .mp-author-checks{padding:16px;border:1px solid var(--ms-border);border-radius:12px;background:var(--ms-paper)}
 .ms-plugin-market .mp-author-checks .mp-section-heading{margin:0 0 12px}
+.ms-plugin-market .mp-inspection-notes{margin-top:12px;overflow-wrap:anywhere}
+.ms-plugin-market .mp-inspection-notes p{margin:8px 0 0;font-size:13px;line-height:1.6}
+.ms-plugin-market .mp-inspection-notes code{display:block;font-size:12px;color:var(--ms-muted)}
 .ms-plugin-market .mp-author-checks h4{margin:14px 0 8px;font-size:12px;color:var(--ms-muted);font-weight:500}
 .ms-plugin-market .mp-author-checks>.mp-check-result{border:1px solid var(--ms-border);border-radius:10px;background:var(--ms-surface)}
 .ms-plugin-market .mp-check-results{background:var(--ms-surface);margin:8px 0}

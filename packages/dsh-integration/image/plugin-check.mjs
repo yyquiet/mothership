@@ -39,13 +39,14 @@ export async function checkProject(pack, { path, projectId, target }, signal, cw
     if ((path === undefined) === (projectId === undefined))
       return { status: "unverified", error: { code: "unknown-project" } };
     const id = path === undefined ? pack.sessionProject(projectId, cwd) : pack.projectPath(path, cwd);
-    const { packageName: name, packageVersion: version, size, sha256 } = await pack.preview(id, signal);
+    const { packageName: name, packageVersion: version, size, sha256, inspectionWarnings } = await pack.preview(id, signal);
     const tips = {
       submission: "Review submission metadata and version before submitting.",
       standalone: "Only bundle defaults travel. Configure models and external services after deployment.",
     };
     return {
       status: "passed",
+      ...(inspectionWarnings && { inspectionWarnings }),
       name,
       version,
       size,
@@ -78,7 +79,7 @@ const projectParameters = {
 };
 
 export function registerPluginCheck(ctx, defineTool) {
-  ctx.tools.register(
+  return ctx.tools.register(
     defineTool({
       name: "mothership_plugin_check",
       description:

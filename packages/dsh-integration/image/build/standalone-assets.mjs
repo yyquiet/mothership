@@ -1,3 +1,5 @@
+import { lockedDependencies, resolveTarget } from "../../build.mjs";
+import injection from "../injection.json" with { type: "json" };
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,12 +24,29 @@ export async function writeStandaloneAssets(directory, output) {
   // streams for identical input. The final application archive compresses this tar once.
   const archive = gzipSync(Buffer.concat(parts), { level: 0 });
   archive[9] = 255;
+  const target = resolveTarget();
+  const lock = lockedDependencies(target, "standalone");
   const files = {};
   for (const name of templates) {
+    if (name === "config/standalone.patch.yml") continue;
+    if (name === "package-lock.json") {
+      files[name] = lock.text;
+      continue;
+    }
     const file = name === ".env.example" ? "env.example" : name;
     files[name] = await readFile(new URL("../standalone/" + file, import.meta.url), "utf8");
   }
+  const pkg = JSON.parse(files["package.json"]);
+  pkg.dependencies = lock.dependencies;
+  files["package.json"] = JSON.stringify(pkg, null, 2) + "\n";
+  files["deploy.mjs"] = files["deploy.mjs"].replace("@DSH_VERSION@", target.version)
+    .replace("@PNPM_VERSION@", target.pnpm).replace("@NODE_VERSION@", target.localNode);
+  files.Dockerfile = files.Dockerfile.replace("@NODE_VERSION@", target.localNode);
+  const allowed = injection.entries.filter(entry => entry.standalone);
   const { name, version } = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));
+  if (allowed.length !== 1 || allowed[0].client !== name || allowed[0].config !== "none")
+    throw new Error("Invalid standalone appearance definition");
+  files["config/standalone.patch.yml"] = injection.disabledNativeIds.map(id => "- id: " + id + "\n  disabled: true\n").join("");
   const result = JSON.stringify({ files, name, version, appearance: archive.toString("base64") });
   if (output) await writeFile(output, result);
   return result;

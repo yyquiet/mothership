@@ -9,6 +9,7 @@
     "./standalone": "./image/standalone.mjs",
     "./contracts": "./contracts.ts",
     "./cloud-release-build": "./image/build/cloud-release.mjs",
+    "./build": "./build.mjs",
     "./runtime-update": "./runtime-update.mjs",
     "./plugin-compatibility": "./plugin-compatibility.ts"
   },

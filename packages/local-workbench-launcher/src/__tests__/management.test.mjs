@@ -70,7 +70,10 @@ async function fixture(t, platform = "http://127.0.0.1:1") {
     const bin = join(dir, "node_modules", "@deepseek-ai", "dsh", "lib");
     await mkdir(bin, { recursive: true });
     await cp(join(base, "src/__tests__", native + "-fixture.mjs"), join(bin, "bin.js"));
-    await writeFile(join(bin, "package.json"), JSON.stringify({ type: "module" }));
+    const pkg = await readRecord(join(dir, "package.json"));
+    await writeFile(join(bin, "../package.json"), JSON.stringify({
+      type: "module", name: "@deepseek-ai/dsh", version: pkg.dependencies["@deepseek-ai/dsh"], bin: { dsh: "lib/bin.js" },
+    }));
     await cp(join(base, "node_modules", "ws"), join(dir, "node_modules", "ws"), { recursive: true, dereference: true });
     return { releaseId, executable: node, program: join(dir, "src", "cli.mjs") };
   }

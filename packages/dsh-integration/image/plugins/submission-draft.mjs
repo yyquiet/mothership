@@ -20,6 +20,7 @@ function project(fields) {
     "packageName",
     "packageVersion",
     "projectId",
+    "targetPackage",
     "highest",
     "sha256",
     "mode",
@@ -42,9 +43,9 @@ function project(fields) {
   return out;
 }
 
-/** One author and page per live creator session. Only an executing tool can issue an edit request.
+/** One author and page per live session. Only an executing tool can issue an edit request.
  * A live tool/call (never transcript replay) wakes the browser, which resolves browser-only metadata. */
-export function submissionDrafts(isCreator) {
+export function submissionDrafts(isLiveSession) {
   const drafts = new Map(),
     pending = new Map();
   const stale = () => fail("stale-operation");
@@ -53,10 +54,10 @@ export function submissionDrafts(isCreator) {
     pending.get(sessionId)?.end({ status: "closed" });
   }
   function sweep(now = Date.now()) {
-    for (const [sid, row] of drafts) if (row.expires <= now || !isCreator(sid)) close(sid);
+    for (const [sid, row] of drafts) if (row.expires <= now || !isLiveSession(sid)) close(sid);
   }
   function run(sessionId, callId, action, args, signal, authorize, cwd) {
-    if (!isCreator(sessionId) || !text(callId, 300) || !["open", "get", "update", "check"].includes(action))
+    if (!isLiveSession(sessionId) || !text(callId, 300) || !["open", "get", "update", "check"].includes(action))
       return { status: "unavailable" };
     const row = drafts.get(sessionId);
     if (row?.locked || pending.has(sessionId)) return { status: "busy" };
@@ -83,12 +84,37 @@ export function submissionDrafts(isCreator) {
   }
   function browser(input, pack, signal) {
     const { sessionId, page, binding, action, id, revision, callId } = input;
-    if (!text(sessionId, 200) || !sessionId || !uuid.test(page) || !/^[\da-f]{64}$/i.test(binding) || !isCreator(sessionId))
+    if (!text(sessionId, 200) || !sessionId || !uuid.test(page) || !/^[\da-f]{64}$/i.test(binding) || !isLiveSession(sessionId))
       fail("workspace-denied");
     const row = drafts.get(sessionId),
       request = pending.get(sessionId);
-    if (row && (row.page !== page || row.binding !== binding)) fail("busy");
+    if (row && row.binding !== binding) fail("workspace-denied");
     const expires = Date.now() + 180000;
+    // A second page can check the exact frozen attempt, never its upload credential.
+    if (action === "frozen") {
+      if (!row?.locked) return null;
+      return { ...version(row), uploadId: row.uploadId };
+    }
+    if (action === "discard") {
+      // An upload may have started while the confirmation dialog was open.
+      if (!row?.locked || row.id !== id || row.revision !== revision || row.uploadId !== input.uploadId) stale();
+      close(sessionId);
+      return null;
+    }
+    if (row && row.page !== page && action !== "resume")
+      fail(row.locked ? "draft-submitting" : "draft-in-use");
+    if (action === "resume") {
+      // Only a user action can transfer ownership. Never steal a confirmed upload or an active tool call.
+      if (row?.locked) fail("draft-submitting");
+      if (request) fail("busy");
+      if (row) {
+        if (row.page !== page) {
+          // Replace the row so even a late inspection from the old page cannot authorize submission.
+          drafts.set(sessionId, { id: row.id, revision: row.revision + 1, page, binding, expires, fields: row.fields });
+        }
+        return { ...version(drafts.get(sessionId)), fields: row.fields };
+      }
+    }
     if (action === "take") {
       if (!request || request.callId !== callId || request.page) return null;
       if (request.base && (row?.id !== request.base.id || row.revision !== request.base.revision)) {
@@ -121,7 +147,7 @@ export function submissionDrafts(isCreator) {
       request.binding = binding;
       return { action: request.action, args, ...request.base };
     }
-    if (action === "open") {
+    if (action === "open" || action === "resume") {
       if (!row) {
         if (drafts.size >= 100) fail("busy");
         drafts.set(sessionId, { id: crypto.randomUUID(), revision: 0, page, binding, expires, fields: {} });
@@ -172,7 +198,7 @@ export function submissionDrafts(isCreator) {
         callId ? request.authorize : undefined,
       ).then((value) => {
         lifetime.throwIfAborted();
-        if (drafts.get(sessionId) !== row || row.revision !== revision || !isCreator(sessionId)) stale();
+        if (drafts.get(sessionId) !== row || row.revision !== revision || !isLiveSession(sessionId)) stale();
         if (operation !== "source" && row.inspection !== inspection) stale();
         if (operation !== "source")
           row.checked = {
@@ -185,8 +211,14 @@ export function submissionDrafts(isCreator) {
         return value;
       });
     }
+    if (action === "attach" && row.locked) {
+      if (!uuid.test(input.uploadId) || (row.uploadId && row.uploadId !== input.uploadId)) stale();
+      row.uploadId = input.uploadId;
+      return version(row);
+    }
     if (action === "release" && row.locked) {
       row.locked = false;
+      delete row.uploadId;
       return version(row);
     }
     if (row.locked) fail("busy");

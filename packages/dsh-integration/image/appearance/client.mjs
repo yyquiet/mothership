@@ -1,9 +1,11 @@
-import { createElement as h, useSyncExternalStore } from "react";
+import { createElement as h, useEffect, useSyncExternalStore } from "react";
 import { brandMarkPaths, brandIcon, parseBrand, defaultBrand } from "@mothership/ui/brand";
 import { nativeAppearance, bootMarker, packageId } from "./palette.mjs";
 import { decorateDocumentTitle } from "./title.mjs";
+import welcome from "./welcome.json" with { type: "json" };
 
-export const inject = ["slots", "theme"];
+export const inject = ["slots", "theme", "locale"];
+const namespace = "mothership.appearance";
 
 /** Uses the shared vector while retaining DSH's requested mark geometry. */
 function BrandMark({ size, className, logo }) {
@@ -14,6 +16,7 @@ function BrandMark({ size, className, logo }) {
 
 /** Decorates the original Web client; all native navigation and session behavior stay owned by DSH. */
 export function apply(ctx) {
+  ctx.effect(() => ctx.locale.register(namespace, welcome));
   const local = parseBrand(window.__MOTHERSHIP_APPEARANCE__?.brand) ?? defaultBrand;
   let current = local;
   const listeners = new Set();
@@ -22,6 +25,17 @@ export function apply(ctx) {
     return () => listeners.delete(listener);
   };
   const useBrand = () => useSyncExternalStore(subscribe, () => current);
+  const title = decorateDocumentTitle();
+  // Follow the same main-view selection as DSH DocumentTitle. Never react to DOM title writes.
+  ctx.slots.inject("shell.overlay", () => ctx.slots.register({ name: "shell.overlay", id: packageId },
+    function WorkbenchTitle({ useSessions, usePanelInfo }) {
+      const showSession = usePanelInfo(info => info.activePanelId === null);
+      const sessionTitle = useSessions(state => showSession
+        ? Object.values(state.byId).find(item => item.retainedBy.mainView > 0)?.title
+        : undefined);
+      useEffect(() => { title.setSession(sessionTitle); }, [sessionTitle]);
+      return null;
+    }));
   ctx.effect(() => {
     const root = document.documentElement;
     const previous = root.getAttribute("data-mothership-appearance");
@@ -37,12 +51,10 @@ export function apply(ctx) {
     favicon.rel = "icon";
     document.head.append(favicon);
     let release;
-    const title = decorateDocumentTitle();
     function render(event) {
       const { brand: input, name, device } = event?.detail ?? {};
       const brand = parseBrand(input) ?? local;
-      title.setName(typeof name === "string" ? name : "", typeof device === "string" ? device : "");
-      title.setBrand(brand.title ?? brand.name);
+      title.setPresentation(brand.title ?? brand.name, typeof name === "string" ? name : "", typeof device === "string" ? device : "");
       if (release && JSON.stringify(brand) === JSON.stringify(current)) return;
       current = brand;
       for (const listener of listeners) listener();
@@ -68,10 +80,12 @@ export function apply(ctx) {
       }
     };
   });
-  for (const name of ["sidebar.brand.mark", "conversation.hero.brand.mark"]) {
-    ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -100 },
-      props => h(BrandMark, { ...props, logo: useBrand().logo })));
-  }
+  ctx.slots.inject("sidebar.brand.mark", () => ctx.slots.register({ name: "sidebar.brand.mark", priority: -100 },
+    props => h(BrandMark, { ...props, logo: useBrand().logo })));
+  ctx.slots.inject("conversation.hero.brand.mark", () => ctx.slots.register({
+    name: "conversation.hero.brand.mark", priority: -100, locale: namespace,
+  }, ({ size, className, t }) => h("span", { className: "ms-dsh-welcome" },
+    h(BrandMark, { size, className, logo: useBrand().logo }), t("headline"))));
   ctx.slots.inject("sidebar.brand.name", () => ctx.slots.register({ name: "sidebar.brand.name", priority: -100 },
     () => {
       const { name } = useBrand();

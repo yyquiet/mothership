@@ -64,7 +64,7 @@ export function apply(ctx) {
     const reconnect = () => location.assign(workbenchReconnectUrl(consoleUrl, context, location.pathname + location.search + location.hash));
     const adapter = installWorkbenchConnection(ctx.connection, {
       direct: /^l-[a-f0-9-]{36}\.[a-f0-9]{32}\.localhost$/.test(location.hostname),
-      reconnect, available: () => navigator.onLine && !document.hidden,
+      reconnect, online: () => navigator.onLine, visible: () => !document.hidden,
       check: async signal => {
         const response = await fetch(dshWorkbenchConnectionPath, { credentials: "same-origin", cache: "no-store", redirect: "error", signal });
         if (response.status === 200) {

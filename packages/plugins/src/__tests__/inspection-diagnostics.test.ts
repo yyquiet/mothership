@@ -9,24 +9,14 @@ const failure = async (input: Parameters<typeof pluginBundle>[0]) => {
   throw Error("Invalid distribution unexpectedly passed inspection");
 };
 
-test("a native browser import is still rejected with its exact call site and an unsupported-loading rule", async () => {
-  const error = await failure({ files: { "dist/client.js": `window.__ModuleLoader__.load({
-id:'${name}',
-factory(require) {
-return import(new URL('/viewer.js', document.baseURI).href);
-}
-});` } });
-  expect(error).toMatchObject({ code: "open-dependency", diagnostic: {
-    rule: "client-native-import", file: "dist/client.js", line: 4, column: 8,
-  } });
-  expect(JSON.stringify(error.diagnostic)).not.toContain("/viewer.js");
-});
-
-test("computed Host loading is distinguished from a confirmed missing dependency", async () => {
-  const error = await failure({ files: { "dist/host.mjs": "export const load = name =>\nimport(name);" } });
-  expect(error).toMatchObject({ code: "open-dependency", diagnostic: {
-    rule: "dynamic-module-request", file: "dist/host.mjs", line: 2, column: 1,
-  } });
+test("computed browser imports warn without exposing their expression", async () => {
+  const { definition } = await inspectPluginArchive(await pluginBundle({ files: { "dist/client.js":
+    `window.__ModuleLoader__.load({id:'${name}',factory(require) {
+      return import(new URL('/viewer.js', document.baseURI).href);
+    }});` } }), options);
+  expect(definition.inspectionWarnings).toEqual([{ rule: "dynamicImport", file: "dist/client.js" }]);
+  const error = await failure({ files: { "dist/client.js": "import('./viewer.js')" } });
+  expect(error.diagnostic?.rule).toBe("client-native-import");
 });
 
 test("a missing relative module identifies the importing file and the absent target", async () => {

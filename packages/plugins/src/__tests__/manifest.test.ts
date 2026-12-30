@@ -86,13 +86,7 @@ const cases: [string, Parameters<typeof pluginBundle>[0], string][] = [
   ["missing client", { omit: ["dist/client.js"] }, "missing-entry"],
   ["unbuilt TS", { manifest: { main: "src/index.ts" }, files: { "src/index.ts": "export {}" } }, "missing-entry"],
   ["missing patch", { omit: ["cordis.patch.yml"] }, "missing-entry"],
-  ["missing icon", { manifest: { icon: "./absent.png" } }, "missing-entry"],
   ["missing relative import", { files: { "dist/host.mjs": "export * from './absent.mjs'" } }, "missing-entry"],
-  [
-    "computed dynamic import",
-    { files: { "dist/host.mjs": "export const load = name => import(name)" } },
-    "open-dependency",
-  ],
   ["incompatible DSH", { manifest: { engines: { dsh: "1.x" } } }, "dsh-version"],
   ["invalid package version", { manifest: { version: "1.x" } }, "manifest"],
   ["unknown host peer", { manifest: { peerDependencies: { react: "^19" } } }, "open-dependency"],
@@ -197,11 +191,6 @@ for (const [label, input, code] of [
     "static import from a browser-only host module",
     { files: { "dist/host.mjs": "import 'react'" } },
     "open-dependency",
-  ],
-  [
-    "unmatched exported asset",
-    { manifest: { exports: { ...defaults.exports, "./readme": "./missing.md" } } },
-    "missing-entry",
   ],
   [
     "packaged npm credentials configuration",

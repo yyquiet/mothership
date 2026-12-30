@@ -42,6 +42,7 @@ import { createIdentityModule } from "@mothership/identity";
 import { createScheduler } from "@mothership/scheduler";
 import { createConsoleExtensions, modelInstallations, recordModelChange } from "@mothership/console-extensions";
 import { createExtensionResourcesModule } from "@mothership/extension-resources";
+import { ConfigurationError } from "./operator-errors";
 import type { ObjectStore } from "@mothership/oss";
 import type { openDatabase } from "./db/database";
 import type { businessHost } from "./business-host";
@@ -61,6 +62,25 @@ export async function assembleBusiness(
   const releaseDir = process.env.MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR;
   if (releaseDir && !workbenchConfig) throw new Error("Local workbenches require WORKBENCH_DOMAIN");
   const releases = releaseDir ? await releaseRoutes(releaseDir, platformOrigin.origin) : null;
+  const expectedDsh = pluginCompatibility.dshVersion;
+  if ((process.env.DSH_VERSION && process.env.DSH_VERSION !== expectedDsh) ||
+      (releases && releases.dshVersion !== expectedDsh)) throw new ConfigurationError("CONFIG_DSH_TARGET_MISMATCH");
+  // Reject mixed releases before synchronizing permissions or mounting business plugins.
+  const settings = sandboxConfig();
+  const cloudReleaseDir = settings && cloudRuntimeDirectory(settings.persistent);
+  const cloudRelease = cloudReleaseDir ? await createCloudDshRelease(cloudReleaseDir, {
+    key: id => relayKey(BETTER_AUTH_SECRET, id),
+    // The first download can race the return of the Cluster create request.
+    active: async (id): Promise<boolean> => Boolean(await sandboxes?.service.runtimeScope(id)),
+  }) : undefined;
+  if (cloudRelease && cloudRelease.descriptor.dshVersion !== expectedDsh)
+    throw new ConfigurationError("CONFIG_DSH_TARGET_MISMATCH");
+  const cloudReleaseOrigin = cloudRelease ? (releaseOrigin ?? resourceOrigin) : undefined;
+  if (cloudRelease && !cloudReleaseOrigin) {
+    throw new Error(
+      "Cloud DSH releases require MOTHERSHIP_DSH_RELEASE_ORIGIN or MOTHERSHIP_RESOURCE_ORIGIN reachable from cloud workbenches",
+    );
+  }
   let local: ReturnType<typeof createWorkbenchesModule> | null = null;
   let workbench: ReturnType<typeof createWorkbench> | null = null;
   const preferences = createDshResourcePreferences({ db });
@@ -96,20 +116,7 @@ export async function assembleBusiness(
     () => identity.administration,
     (routes, life) => life.mount(routes),
   );
-  const settings = sandboxConfig();
   const resources = systemResourceConfig();
-  const cloudReleaseDir = settings && cloudRuntimeDirectory(settings.persistent);
-  const cloudRelease = cloudReleaseDir ? await createCloudDshRelease(cloudReleaseDir, {
-    key: id => relayKey(BETTER_AUTH_SECRET, id),
-    // The first download can race the return of the Cluster create request.
-    active: async (id): Promise<boolean> => Boolean(await sandboxes?.service.runtimeScope(id)),
-  }) : undefined;
-  const cloudReleaseOrigin = cloudRelease ? (releaseOrigin ?? resourceOrigin) : undefined;
-  if (cloudRelease && !cloudReleaseOrigin) {
-    throw new Error(
-      "Cloud DSH releases require MOTHERSHIP_DSH_RELEASE_ORIGIN or MOTHERSHIP_RESOURCE_ORIGIN reachable from cloud workbenches",
-    );
-  }
   const sandboxes = await host.install(
     "cloud",
     ["identity"],
@@ -528,7 +535,7 @@ export async function assembleBusiness(
           cluster: settings ?? undefined,
           ...workbenchConfig,
           relayStore: redisUrl ? redisSessionStore(redisUrl, BETTER_AUTH_SECRET, identity.workbenchCookie) : undefined,
-          local: local ?? undefined,
+          local: local ? { ...local, expectedDsh } : undefined,
           platformOrigin,
           relaySecret: BETTER_AUTH_SECRET,
           cloudRelease: cloudRelease && { descriptor: cloudRelease.descriptor, consoleOrigin: platformOrigin.origin },

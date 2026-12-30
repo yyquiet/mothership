@@ -1,0 +1,7 @@
+{
+  "entry": "managed-directory.mjs",
+  "node": "24.23.0",
+  "localNode": "24.24.0",
+  "pnpm": "11.28.5",
+  "before": "2026-12-04T08:58:06Z"
+}

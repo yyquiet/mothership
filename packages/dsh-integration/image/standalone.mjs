@@ -38,9 +38,11 @@ export function projectStandaloneBrand(value) {
 export async function standaloneDescriptor(value) {
   const { files, appearance } = await assets();
   const { dependencies, version } = JSON.parse(files["package.json"]);
+  const nodeVersion = /^FROM node:(\d+\.\d+\.\d+)-/.exec(files.Dockerfile)?.[1];
+  check(nodeVersion);
   return {
     formatVersion: 1, templateVersion: version, buildVersion: "3",
-    nodeVersion: "24.24.0", dshVersion: dependencies["@deepseek-ai/dsh"], pnpmVersion: dependencies.pnpm,
+    nodeVersion, dshVersion: dependencies["@deepseek-ai/dsh"], pnpmVersion: dependencies.pnpm,
     templateSha256: hash(json(files)), appearanceSha256: hash(Buffer.from(appearance, "base64")),
     brandSha256: hash(json(projectStandaloneBrand(value).brand)), patchSha256: hash(files["config/standalone.patch.yml"]),
   };

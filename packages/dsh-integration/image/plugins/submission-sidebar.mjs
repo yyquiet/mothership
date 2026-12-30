@@ -4,12 +4,39 @@ import { msg, subscribeLocale, displayLocale } from "../locale.mjs";
 import { submissionController } from "./submission-controller.mjs";
 import { registerSubmissionChat } from "./submission-chat.mjs";
 import { Receipt } from "./views/submission-receipt.mjs";
-import { Button } from "./view.mjs";
+import { Button, Dialog, Notice } from "./view.mjs";
 import { pluginFeedback } from "./feedback.mjs";
 import { AuthorForm } from "./views/author.mjs";
 
 const id = "@mothership/dsh-plugins/submission",
   kind = "mothership-submission";
+
+function DraftRecovery({ client, close }) {
+  const { error, loading, uploadExpiry, recoveryError, cancelDiscard } = client;
+  const editing = error.code === "draft-in-use", submitting = error.code === "draft-submitting";
+  const action = editing ? "submissionTakeover" : submitting ? "submissionDiscardAttempt" : "retry";
+  const hint = uploadExpiry
+    ? msg("submissionUploadActive", { time: new Date(uploadExpiry).toLocaleTimeString(displayLocale()) })
+    : msg("submissionCheckHint");
+  return h("div", { className: "ms-plugin-market mp-draft-recovery" },
+    h("div", { role: "status" }, editing || submitting
+      ? h(Notice, { title: msg(editing ? "submissionDraftInUse" : "submissionDraftSubmitting") },
+          h("p", null, editing ? msg("submissionTakeoverHint") : hint))
+      : pluginFeedback(error, "submissionDraftExpired")),
+    recoveryError && h("div", { role: "alert" }, pluginFeedback(recoveryError, "tryAgainToContinue")),
+    h("div", { className: "mp-row mp-wrap" },
+      (editing || submitting || error.code === "busy") &&
+        h(Button, { primary: editing, disabled: loading, onClick: () => void client.resume() },
+          msg(uploadExpiry ? "checkPreviousSubmission" : action)),
+      h(Button, { disabled: loading, onClick: close }, msg("close"))),
+    client.confirmDiscard && h(Dialog, {
+      title: msg("submissionDiscardAttempt"), confirm: true, busy: loading, close: cancelDiscard,
+      footer: [
+        h(Button, { key: "cancel", disabled: loading, onClick: cancelDiscard }, msg("cancel")),
+        h(Button, { key: "discard", disabled: loading, onClick: () => void client.discard() }, msg("submissionDiscardAttempt")),
+      ],
+    }, h("p", null, msg("submissionDiscardHint"))));
+}
 
 /** Keep the standard drawer and this non-modal seat on exactly the same author workflow. */
 export function SubmissionPane({ client, api, locale, onSubmitted, onAbandoned }) {
@@ -17,13 +44,7 @@ export function SubmissionPane({ client, api, locale, onSubmitted, onAbandoned }
   useLayoutEffect(() => {
     void client.start();
   }, [client]);
-  if (client.error)
-    return h(
-      "div",
-      { className: "ms-plugin-market mp-feedback" },
-      pluginFeedback(client.error, "submissionDraftExpired"),
-      h(Button, { onClick: onAbandoned }, msg("close")),
-    );
+  if (client.error) return h(DraftRecovery, { client, close: onAbandoned });
   if (client.receipt) return h(Receipt, { key: client.receipt, api, receipt: client.receipt, close: onAbandoned });
   if (!client.memory.open) return h("p", { role: "status" }, msg("submissionBusy"));
   return h(AuthorForm, {
@@ -60,9 +81,7 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
   }
   const snapshot = () => sequence;
   const remote = (...args) => invoke(api.currentBinding(), ...args);
-  const preset = (sid) => ctx.sessions.binding(sid)?.session.projections.faceOf("agentPreset");
-  const creator = (sid) => preset(sid)?.getSnapshot() === "cordis";
-  const active = (sid) => currentId() === sid && creator(sid);
+  const active = (sid) => currentId() === sid && !!ctx.sessions.binding(sid);
   function remove(sid) {
     const client = clients.get(sid);
     if (!client) return;
@@ -160,7 +179,7 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
     const { tab } = useTabInfo();
     useSyncExternalStore(observe, snapshot);
     useSyncExternalStore(subscribeLocale, displayLocale);
-    const client = creator(sid) ? get(sid) : null;
+    const client = ctx.sessions.binding(sid) ? get(sid) : null;
     useLayoutEffect(() => {
       if (client) client.reopening = false;
     }, [client]);
@@ -228,20 +247,15 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
   );
   ctx.effect(() => {
     const current = ctx.uiSession.adapter.current;
-    let binding, stopEvents, stopPreset;
+    let binding, stopEvents;
     const sync = () => {
       const sid = current.getSnapshot().key;
       const next = sid ? ctx.sessions.binding(sid) : undefined;
       if (next === binding) return;
       stopEvents?.();
-      stopPreset?.();
       binding = next;
       notify();
       if (!next) return;
-      stopPreset = preset(sid).subscribe(() => {
-        if (!creator(sid)) remove(sid);
-        notify();
-      });
       const source = next.eventSource;
       stopEvents = source.subscribe(() => {
         const { change } = source.getSnapshot();
@@ -293,7 +307,6 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
       stopList();
       stopConnection();
       stopEvents?.();
-      stopPreset?.();
       window.removeEventListener("pagehide", clear);
       clear();
     };

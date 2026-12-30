@@ -178,3 +178,171 @@ test("an opaque native draft denial rechecks submission permission", async () =>
   };
   await expect(callPluginHost(connection, api, "author", { method: "draft" })).rejects.toEqual({ status: 403 });
 });
+
+function anotherPage({ api, remote }) {
+  return submissionController({ sessionId: "s", page: crypto.randomUUID(), api, remote, notify() {}, reveal() {} });
+}
+test("continue here restores a checked draft and protects manual notes without a second tool call", async () => {
+  const setupA = setup();
+  const { client, call, mock } = setupA;
+  const draft = await call("open", { projectId: "workspace", notes: "draft", changes: "summary" });
+  expect((await call("check", { id: draft.id, revision: draft.revision })).status).toBe("ready");
+  client.memory.notes = "edited by author";
+  client.changed();
+  await client.ping();
+  const next = anotherPage(setupA);
+  await next.start();
+  expect(next.error?.code).toBe("draft-in-use");
+  let count = 0;
+  const preview = mock.preview;
+  mock.preview = async () => { count++; return preview(); };
+  await Promise.all([next.resume(), next.resume()]);
+  expect(count).toBe(1);
+  expect(next.error).toBeFalsy();
+  expect(next.memory).toMatchObject({ existing: "workspace", step: 3, name: "Foo", notes: "edited by author", changes: "summary" });
+  expect(next.memory.manual).toContain("notes");
+  await client.ping();
+  expect(client.error?.code).toBe("draft-in-use");
+  await client.close();
+  await next.freeze();
+  await next.release();
+  await next.close();
+});
+
+test("takeover refreshes changed bytes, and a closed draft can be reopened here", async () => {
+  const setupA = setup();
+  await setupA.call("open", { projectId: "workspace", notes: "keep", changes: "old bytes" });
+  const next = anotherPage(setupA);
+  await next.start();
+  const preview = setupA.mock.preview;
+  setupA.mock.preview = async () => ({ ...await preview(), sha256: "2".repeat(64) });
+  await next.resume();
+  expect(next.memory.notes).toBe("keep");
+  expect(next.memory.changes).toBeUndefined();
+  expect(next.memory.chosen.sha256).toBe("2".repeat(64));
+  const last = anotherPage(setupA);
+  await last.start();
+  await next.close();
+  await last.resume();
+  expect(last.error).toBeFalsy();
+  expect(last.memory.open).toBe(true);
+  expect(last.memory.chosen).toBeFalsy();
+  await last.close();
+});
+
+async function interrupted() {
+  const a = setup();
+  await a.call("open", { projectId: "workspace", notes: "review" });
+  await a.client.freeze();
+  const b = anotherPage(a);
+  await b.start();
+  expect(b.error?.code).toBe("draft-submitting");
+  const auth = { id: crypto.randomUUID(), token: "private" };
+  const upload = () => a.client.remote("upload", { auth });
+  return { ...a, b, auth, upload };
+}
+
+test("discard clears a stuck confirmation and fences a late upload from the lost page", async () => {
+  const { b, upload } = await interrupted();
+  await b.checkSubmission();
+  expect(b.confirmDiscard).toBeTruthy();
+  await b.discard();
+  expect(b.error).toBeFalsy();
+  expect(b.memory).toEqual({ open: true });
+  await expect(upload()).rejects.toThrow();
+});
+
+test("a new upload cannot be cleared by an earlier confirmation", async () => {
+  const { b, upload, client } = await interrupted();
+  await b.checkSubmission();
+  await upload();
+  await b.discard();
+  expect((await client.ping()).locked).toBe(true);
+  expect(b.error?.code).toBe("draft-submitting");
+});
+
+test("discard checks the intent without sharing credentials and only abandons unclaimed uploads", async () => {
+  const { b, upload, api, auth } = await interrupted();
+  await upload();
+  const abandoned = [];
+  api.abandon = async id => abandoned.push(id);
+  api.uploadStatus = async () => ({ status: "uploading", claimed: false });
+  await b.checkSubmission();
+  expect(b.confirmDiscard.uploadId).toBe(auth.id);
+  expect(JSON.stringify(b.confirmDiscard)).not.toContain("private");
+  expect(abandoned).toEqual([]);
+  await b.discard();
+  expect(abandoned).toEqual([auth.id]);
+  expect(b.error).toBeFalsy();
+});
+
+test("claimed uploads can be checked until receipt or expiry, without needing the original browser", async () => {
+  for (const final of ["ready", "expired"]) {
+    const { b, upload, api, client } = await interrupted();
+    await upload();
+    api.uploadStatus = async () => ({ status: "uploading", claimed: true, expiresAt: "2026-10-09T13:10:00Z" });
+    await b.checkSubmission();
+    expect(b.confirmDiscard).toBeFalsy();
+    expect((await client.ping()).locked).toBe(true);
+    api.uploadStatus = async () => ({ status: final, submissionId: final === "ready" ? "receipt" : null });
+    b.showReceipt = id => { b.receipt = id; };
+    await b.checkSubmission();
+    if (final === "ready") expect(b.receipt).toBe("receipt");
+    else {
+      await b.discard();
+      expect(b.memory.open).toBe(true);
+    }
+    expect(b.error).toBeFalsy();
+  }
+});
+
+test("lost takeover replies can be retried without replacing saved author input", async () => {
+  for (const action of ["resume", "save"]) {
+    const a = setup();
+    await a.call("open", { projectId: "workspace", notes: "original" });
+    const b = anotherPage(a);
+    await b.start();
+    a.mock.loseReply = action;
+    await b.resume();
+    expect(b.recoveryError?.transport).toBe(true);
+    await b.ping();
+    await b.resume();
+    expect(b.memory.notes).toBe("original");
+    await b.freeze();
+    await b.close();
+  }
+});
+
+test("claim during confirmation and an ambiguous abandon both keep the frozen draft", async () => {
+  const { b, upload, api, client } = await interrupted();
+  await upload();
+  let claimed = false;
+  api.uploadStatus = async () => ({ status: "uploading", claimed, expiresAt: "2026-10-09T13:10:00Z" });
+  let calls = 0;
+  api.abandon = async () => { calls++; throw { transport: true }; };
+  await b.checkSubmission();
+  claimed = true;
+  await b.discard();
+  expect(calls).toBe(0);
+  expect(b.uploadExpiry).toBeTruthy();
+  expect((await client.ping()).locked).toBe(true);
+  claimed = false;
+  await b.checkSubmission();
+  await b.discard();
+  expect(calls).toBe(1);
+  expect(b.recoveryError?.transport).toBe(true);
+  expect((await client.ping()).locked).toBe(true);
+});
+
+test("discard cannot cross a workspace binding or an upload permission denial", async () => {
+  const { b, upload, api, client, host } = await interrupted();
+  await upload();
+  const input = { sessionId: "s", page: crypto.randomUUID(), binding: "c".repeat(64) };
+  for (const action of ["frozen", "discard"]) {
+    expect(() => host.browser({ ...input, action })).toThrow("workspace-denied");
+  }
+  api.uploadStatus = async () => { throw { status: 403 }; };
+  await b.checkSubmission();
+  expect(b.error?.status).toBe(403);
+  expect((await client.ping()).locked).toBe(true);
+});

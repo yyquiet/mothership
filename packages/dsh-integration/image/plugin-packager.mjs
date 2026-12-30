@@ -99,12 +99,6 @@ async function packageManifest(dir, check, root, proveLink) {
     (root && (!manifest.dsh?.bundle || typeof manifest.dsh.bundle !== "object" || Array.isArray(manifest.dsh.bundle)))
   )
     fail("manifest");
-  const engines = manifest.engines;
-  if (root && (engines === undefined || (engines && typeof engines === "object" && !Array.isArray(engines) && !Object.hasOwn(engines, "dsh")))) {
-    // Authoring targets this pinned DSH. Add its exact range only to the frozen distribution, preserving the source bytes/stat.
-    manifest = { ...manifest, engines: { ...engines, dsh: pluginCompatibility.dshVersion } };
-    file = { ...file, bytes: Buffer.from(JSON.stringify(manifest) + "\n") };
-  }
   return { ...file, manifest };
 }
 

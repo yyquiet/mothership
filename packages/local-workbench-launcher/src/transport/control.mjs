@@ -20,8 +20,14 @@ export async function runControl(options) {
         changed({ revoked: outcome.reason === "revoked", connected: false });
         return;
       }
-      if (!signal.aborted) failed?.();
-      if (outcome.ready) backoff = 1000;
+      if (outcome.code === 1008 && outcome.reason === "dsh_version_mismatch") {
+        // Preserve the binding and the specific diagnostic across retries.
+        changed({ connected: false, controlError: { key: "DSH_VERSION_MISMATCH" } });
+        backoff = 25_000;
+      } else {
+        if (!signal.aborted) failed?.();
+        if (outcome.ready) backoff = 1000;
+      }
     } catch (error) {
       if (error instanceof PlatformError && (error.status === 403 || error.code === "GENERATION_CHANGED")) {
         changed({ revoked: true, connected: false }, error);

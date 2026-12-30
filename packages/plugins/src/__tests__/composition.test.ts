@@ -186,3 +186,12 @@ test("a recipe is not reusable when manual dynamic group additions make its memb
   expect(checked.definition.components?.complete).toBe(false);
   expect(checked.definition.composition).toBeUndefined();
 });
+
+test("composition preserves missing engines and reports nested source display warnings", async () => {
+  const built = await source("from-workspace", "from-workspace", { manifest: { engines: undefined, icon: "./missing.svg" } });
+  const { composePluginBundle } = await api();
+  const { bytes, preview } = await composePluginBundle({ sources: [built], target }, options);
+  const { files } = await readPluginArchive(bytes, {});
+  expect(JSON.parse(files.get("node_modules/from-workspace/package.json")!.bytes.toString())).not.toHaveProperty("engines");
+  expect(preview.inspectionWarnings).toEqual([{ rule: "invalidIcon", file: "node_modules/from-workspace/missing.svg" }]);
+});

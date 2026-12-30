@@ -15,6 +15,7 @@ const configurationDiagnostics = {
   CONFIG_CLOUD_WORKSPACE_INCOMPLETE: "Cloud workspaces require WORKBENCH_DOMAIN and MOTHERSHIP_DSH_RELEASE_DIR. Run ./scripts/stack build-dsh-release first.",
   CONFIG_CLUSTER_INCOMPLETE: "CLUSTER_URL, CLUSTER_KEY, CLUSTER_POOL and DSH_IMAGE must be configured together",
   CONFIG_CLUSTER_URL_INVALID: "Set CLUSTER_URL to an HTTP(S) URL without credentials.",
+  CONFIG_DSH_TARGET_MISMATCH: "Use matching DSH_VERSION, server, cloud runtime and local launcher artifacts.",
   CONFIG_DSH_IMAGE_INVALID: "Check image references in DSH_IMAGE and DSH_ALLOWED_IMAGES.",
   CONFIG_CLUSTER_RESOURCE_ID_INVALID: "Use 1-120 letters, digits, dots, underscores or hyphens for pool and node IDs. Start with a letter or digit.",
   CONFIG_CLUSTER_ID_CONFLICT: "Workspace and tool builtin identities must be distinct",

@@ -27,7 +27,7 @@ test("ordinary resource preferences do not remove Agent pins, models, or the aut
     mcp: [{ id: "mcp" }, { id: "knowledge", kind: "knowledge" }] });
 });
 
-test("creator submission tools require the current workspace member's submission capability", async () => {
+test("submission tools require the current workspace member's submission capability", async () => {
   let allowed = true;
   const current = async () => [];
   const manifest = createManifestService({

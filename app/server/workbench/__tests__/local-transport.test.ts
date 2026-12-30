@@ -182,3 +182,40 @@ test("runtime responses are bound to one active control and expire on timeout or
     await expect(last).rejects.toThrow();
   } finally { local.stop(); }
 });
+
+test("a returning device with another DSH cannot publish readiness or a direct port", async () => {
+  const binding = {
+    workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), memberId: crypto.randomUUID(), userId: crypto.randomUUID(),
+    workbenchName: "review", membershipGeneration: crypto.randomUUID(), bindingGeneration: 1, credentialEpoch: crypto.randomUUID(),
+    originId: crypto.randomUUID(),
+  };
+  let active: ActiveDevice | null = null;
+  let beats = 0;
+  const relay = createLocalTransport({
+    expectedDsh: "1.0.0", authorizeControl: async () => null, verifyControl: async () => true,
+    connections: {
+      current: () => active,
+      attach(value, peer) {
+        active = { ...value, dshState: "unknown", send: peer.send, signal: new AbortController().signal, connectionId: crypto.randomUUID() };
+        return active;
+      },
+      heartbeat: async () => { beats++; return true; },
+    },
+  }, new URL("https://console.example.test"));
+  try {
+    for (const dshVersion of ["9.0.0", "1.0.0"]) {
+      const closed: unknown[] = [];
+      const data: DeviceSocketState = { kind: "device-control", binding };
+      const socket = { data, readyState: WebSocket.OPEN as 1, sendText: (text: string) => text.length, sendBinary: () => 1,
+        close(code?: number, reason?: string) { closed.push(code, reason); } };
+      relay.open(socket);
+      await Bun.sleep(0);
+      relay.message(socket, JSON.stringify({ v: 1, type: "heartbeat", connectionId: data.active!.connectionId,
+        launcherVersion: "1.0.0", dshState: "ready", dshVersion, directApi: 2, directPort: 4444 }));
+      await Bun.sleep(0);
+      expect(closed).toEqual(dshVersion === "1.0.0" ? [] : [1008, "dsh_version_mismatch"]);
+      expect(beats).toBe(dshVersion === "1.0.0" ? 1 : 0);
+      relay.close(socket);
+    }
+  } finally { relay.stop(); }
+});

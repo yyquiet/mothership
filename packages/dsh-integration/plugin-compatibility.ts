@@ -1,3 +1,4 @@
+import injection from "./image/injection.json";
 import image from "./plugin-image-catalog.json";
 
 // Generated inside the pinned image by runtime-plugin-manager.mjs --catalog (see README).
@@ -19,15 +20,9 @@ export const pluginCompatibility = Object.freeze({
   clientGraph: Object.freeze(image.clientGraph),
   clientSeeds: Object.freeze(image.clientSeeds),
   profileRows: Object.freeze(image.profileRows.map((row) => Object.freeze(row))),
-  reservedPackages: Object.freeze([...reservedPackages, "@mothership/dsh-resources", "@mothership/dsh-appearance", "@mothership/dsh-plugins",
-    "@mothership/dsh-workbench", "@mothership/dsh-app-export"]),
+  reservedPackages: Object.freeze([...reservedPackages, ...injection.entries.flatMap(row => row.client ?? [])]),
   reservedRows: Object.freeze([
-    "mothership-appearance",
-    "mothership-workbench",
-    "mothership-app-export",
-    "mothership-managed-resources",
-    "mothership-resource-viewer",
-    "mothership-plugin-market",
+    ...injection.entries.map(row => row.id),
     "plugin-manager",
     "tool-plugin-manager",
     "ui-plugin-manager",

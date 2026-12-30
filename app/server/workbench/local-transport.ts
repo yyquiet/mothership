@@ -28,6 +28,7 @@ type Connections = {
 };
 type Acknowledgement = { operationId: string; result: "accepted" | "ready" | "failed"; diagnosticCode?: string };
 export type LocalDeviceTransportOptions = {
+  expectedDsh?: string;
   connections: Pick<Connections, "current"> & Partial<Omit<Connections, "current">>;
   authorizeControl(request: Request): Promise<LocalBinding | null>;
   verifyControl(binding: LocalBinding): Promise<boolean>;
@@ -270,6 +271,10 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
         if (input.type === "heartbeat" && options.connections.heartbeat &&
             (input.dshState === "starting" || input.dshState === "ready" || input.dshState === "failed") &&
             typeof input.launcherVersion === "string" && typeof input.dshVersion === "string") {
+          if (options.expectedDsh && input.dshVersion !== options.expectedDsh) {
+            socket.close(1008, "dsh_version_mismatch");
+            return;
+          }
           const dshState = input.dshState;
           const launcherVersion = input.launcherVersion.length <= 256 ? input.launcherVersion : undefined;
           const port = input.directPort;
