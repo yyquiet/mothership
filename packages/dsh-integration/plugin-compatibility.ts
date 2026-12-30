@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import injection from "./image/injection.json";
 import image from "./catalog-source.mjs";
 
@@ -6,11 +5,6 @@ import image from "./catalog-source.mjs";
 const entries = (use: string) =>
   Object.freeze(image.hostEntries.filter((group) => group.uses.includes(use)).flatMap((group) => group.names));
 const reservedPackages = Object.keys(image.hostPeers).filter((name) => name.startsWith("@deepseek-ai/"));
-
-/** Match the selected server build record before serving a new local release. */
-export function pluginCatalogDigest() {
-  return createHash("sha256").update(JSON.stringify(image)).digest("hex");
-}
 
 /** Published capabilities of the exact Node/DSH web image recorded by the native compatibility probe. */
 export const pluginCompatibility = Object.freeze({

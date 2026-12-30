@@ -12,7 +12,7 @@ function revalidate(request: Request, body: string | Blob, etag: string, content
 
 /** Mounts only the published manifest and its named local artifacts, with no generic file server. */
 export async function releaseRoutes(configPath: string, platformOrigin: string) {
-  const { scripts, managerScripts, manifestText, etag, published, launcher, runtime, dshVersion, catalogDigest } = await readReleases(configPath, platformOrigin);
+  const { scripts, managerScripts, manifestText, etag, published, launcher, runtime, dshVersion } = await readReleases(configPath, platformOrigin);
   const type = "Content-Type";
   const cache = "Cache-Control";
   const path = rootPath + "/v1";
@@ -37,5 +37,5 @@ export async function releaseRoutes(configPath: string, platformOrigin: string) 
   for (const script of managerScripts) {
     plugin.get(path + "/" + script.name, ({ request }) => revalidate(request, script.body, script.etag, "text/plain; charset=utf-8"));
   }
-  return { plugin, launcher, runtime, dshVersion, catalogDigest };
+  return { plugin, launcher, runtime, dshVersion };
 }

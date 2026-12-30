@@ -75,7 +75,7 @@ test("only reviewed configuration labels and trusted database signals reach the 
   expect(() => bareOrigin("https://user:" + secret + "@example.org", secret)).toThrow(/^(?!.*sensitive-).*HTTP/);
 });
 
-test("startup rejects a local release built against another catalog of the same DSH version", async () => {
+test("startup checks local DSH version independently of the build-time catalog digest", async () => {
   await using dir = await directory();
   const v1 = join(dir.path, "v1");
   await mkdir(v1);
@@ -84,16 +84,20 @@ test("startup rejects a local release built against another catalog of the same 
   const asset = { url: "https://mirror.invalid/file", sha256: "a".repeat(64), bytes: 1 };
   await writeFile(join(v1, "bootstrap.sh"), "");
   await writeFile(join(v1, "bootstrap.ps1"), "");
-  await writeFile(join(v1, "release.json"), JSON.stringify({
-    format: 1, releaseId: "other", dshVersion: pluginCompatibility.dshVersion, catalogDigest: "0".repeat(64),
-    launcherVersion: "1.0.0", nodeVersion: "24.24.0", pnpmVersion: "11.28.5", npmRegistry: "https://registry.invalid",
-    targets: [{ os: "linux", arch: "x64", launcher: asset, node: asset, lockfile: asset }],
-  }));
-  const result = await run([...bun, "app/server/main.ts"], {
-    ...fixture, WORKBENCH_DOMAIN: "workbench.local", MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR: dir.path,
-  });
-  expect(result.code).toBe(1);
-  expect(result.err).toStartWith("[CONFIG_DSH_TARGET_MISMATCH] ");
+  const check = async (dshVersion: string) => {
+    await writeFile(join(v1, "release.json"), JSON.stringify({
+      format: 1, releaseId: "other", dshVersion, catalogDigest: "0".repeat(64),
+      launcherVersion: "1.0.0", nodeVersion: "24.24.0", pnpmVersion: "11.28.5", npmRegistry: "https://registry.invalid",
+      targets: [{ os: "linux", arch: "x64", launcher: asset, node: asset, lockfile: asset }],
+    }));
+    // Stop at the next configuration check before touching a database or opening a listener.
+    return run([...bun, "app/server/main.ts"], {
+      ...fixture, WORKBENCH_DOMAIN: "workbench.local", MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR: dir.path,
+      CLUSTER_POOL: "fixture",
+    });
+  };
+  expect((await check(pluginCompatibility.dshVersion)).err).toStartWith("[CONFIG_CLUSTER_INCOMPLETE] ");
+  expect((await check("0.0.1")).err).toStartWith("[CONFIG_DSH_TARGET_MISMATCH] ");
 });
 
 for (const LANG of ["zh_CN.UTF-8", "en-US"]) {

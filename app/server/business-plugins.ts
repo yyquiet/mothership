@@ -61,13 +61,12 @@ export async function assembleBusiness(
   const releaseDir = process.env.MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR;
   if (releaseDir && !workbenchConfig) throw new Error("Local workbenches require WORKBENCH_DOMAIN");
   const releases = releaseDir ? await releaseRoutes(releaseDir, platformOrigin.origin) : null;
-  const { pluginCompatibility, pluginCatalogDigest } = await import("@mothership/dsh-integration/plugin-compatibility").catch(() => {
+  const { pluginCompatibility } = await import("@mothership/dsh-integration/plugin-compatibility").catch(() => {
     throw new ConfigurationError("CONFIG_DSH_TARGET_MISMATCH");
   });
   const expectedDsh = pluginCompatibility.dshVersion;
   if ((process.env.DSH_VERSION && process.env.DSH_VERSION !== expectedDsh) ||
-      (releases && releases.dshVersion !== expectedDsh) ||
-      (releases?.catalogDigest && releases.catalogDigest !== pluginCatalogDigest())) throw new ConfigurationError("CONFIG_DSH_TARGET_MISMATCH");
+      (releases && releases.dshVersion !== expectedDsh)) throw new ConfigurationError("CONFIG_DSH_TARGET_MISMATCH");
   // Reject mixed releases before synchronizing permissions or mounting business plugins.
   const settings = sandboxConfig();
   const cloudReleaseDir = settings && cloudRuntimeDirectory(settings.persistent);

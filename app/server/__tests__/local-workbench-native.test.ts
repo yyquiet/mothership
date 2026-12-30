@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDshIntegration, createDshResourceViewer } from "@mothership/dsh-integration";
-import { pluginCatalogDigest, pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createPluginsModule } from "@mothership/plugins";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchesModule, releaseRoutes } from "@mothership/workbenches";
@@ -41,7 +41,8 @@ async function signedReleases(directory: string, broken: boolean) {
   const env = { ...process.env, DSH_BUILD_CATALOG: catalog };
   const entry = "@mothership/dsh-integration/build";
   const { resolveTarget, serverTarget } = await import(entry);
-  await writeFile(join(directory, "dsh-target.json"), JSON.stringify(serverTarget(resolveTarget(), catalog)));
+  const record = serverTarget(resolveTarget(), catalog);
+  await writeFile(join(directory, "dsh-target.json"), JSON.stringify(record));
   const result = Bun.spawnSync([node!, builder, managed, join(source, "node_modules")], { env });
   if (result.exitCode !== 0) throw Error(result.stderr.toString());
   for (const [index, id] of ["first", "next"].entries()) {
@@ -51,7 +52,7 @@ async function signedReleases(directory: string, broken: boolean) {
     });
     if (build.exitCode !== 0) throw Error(build.stderr.toString());
     const manifest = JSON.parse(await readFile(join(directory, id, "v1/release.json"), "utf8"));
-    expect(manifest.catalogDigest).toBe(pluginCatalogDigest());
+    expect(manifest.catalogDigest).toBe(record.catalogDigest);
   }
   const archive = join(directory, "first/releases/first/launcher.tar.gz");
   expect(Bun.spawnSync(["tar", "-xzf", archive, "-C", installed]).exitCode).toBe(0);
