@@ -12,7 +12,7 @@ import { InstallHost, installService } from "./install-host.mjs";
 const service = "mothershipPluginAuthor",
   pkg = "@mothership/dsh-plugins";
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
-export const inject = ["typert", "pluginManager", "profileContext", "sessions", "agentPresets"];
+export const inject = ["typert", "pluginManager", "profileContext", "sessions"];
 
 /** Native RPC returns classified errors only. Requests and single-use credentials are never logged or persisted. */
 class AuthorHost extends TypertRemoteService {
@@ -101,10 +101,7 @@ class AuthorHost extends TypertRemoteService {
 
 /** Registers the native author and installation Remotes using the pinned DSH Host invocation contract. */
 export function apply(ctx) {
-  const drafts = submissionDrafts(id => {
-    const session = ctx.sessions.get(id);
-    return !!session && ctx.agentPresets.presetForSession(session) === "cordis";
-  });
+  const drafts = submissionDrafts(id => !!ctx.sessions.get(id));
   ctx.provide("mothershipSubmissionDrafts", drafts);
   ctx.on("session/disposed", session => drafts.close(session.id));
   ctx.effect(() => {

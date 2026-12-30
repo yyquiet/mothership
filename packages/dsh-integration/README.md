@@ -176,20 +176,20 @@ Author Remote 提供 `projects/limits/preview/upload/reconcile`、`source/compos
 
 单个问题直接展示具体诊断卡片，包括规则、包内文件行列、原因和逐条修改建议，复制文本保留来源包名及查找项目的指令。patch 的相对文件入口仍不满足分发要求，整改说明指向原 patch 中的 `name` 字段，并引导使用 `package.json#exports` 的公开子路径。组合检查仅校验实际保留的组件，未选中的问题组件不阻断合法组件；错误位置始终使用原来源文件，不能让作者去修改生成的临时 patch。
 
-## 创造模式协作投稿
+## 工作台协作投稿
 
-在受管工作台的原生创造模式中，可说「帮我投稿这个插件」，或从右侧「开始 → 插件投稿」进入。页签复用「我的投稿」的选择插件、准备版本、检查并提交三步。选源明确时可自动准备到第三步。作者可返回修改，切换语言和收起侧栏保留输入。关闭有内容的草稿会询问是否放弃，刷新不恢复草稿。只有右侧确认对话框能启动本次投稿。原插件页入口继续独立使用。
+受管工作台各模式共用投稿入口。当前 Agent 可调用投稿工具时，可说「帮我投稿这个插件」。也可从右侧「开始 → 插件投稿」进入。页签复用「我的投稿」的选择插件、准备版本、检查并提交三步。选源明确时可自动准备到第三步。作者可返回修改，切换语言和收起侧栏保留输入。关闭有内容的草稿会询问是否放弃，刷新不恢复草稿。只有右侧确认对话框能启动本次投稿。原插件页入口继续独立使用。
 
-- 运行时清单仅在当前成员拥有 `plugin.submit` 时返回 `pluginSubmission: true`。旧清单缺省关闭协作工具，原自检保留。新增的 `mothership_submission_open`、`get`、`update`、`check`（后三者同前缀）仅装配到 `cordis` 作用域。只检查时使用自检和只读目标查询，不打开向导。
-- Host 每个活跃创造会话只保留一份内存草稿，校验页面、工作台绑定、草稿 ID 与修订。当前页只处理实时追加的工具调用。浏览器通过原生 Author RPC 的 `draft` 操作协作，读取当前发布目标及本人投稿后回传受限字段。页面不在线时工具会超时，不能绕过浏览器创建上传意图。收起侧栏不丢弃草稿，关闭会话或停止 Host 释放草稿，失联草稿在三分钟无续期后清理。
+- 运行时清单仅在当前成员拥有 `plugin.submit` 时返回 `pluginSubmission: true`。旧清单缺省关闭协作工具，原自检保留。四个投稿工具 `mothership_submission_open`、`get`、`update`、`check`（后三者同前缀）在工作台全局注册，权限撤销后随清单同步移除。只检查时使用自检和只读目标查询，不打开向导。
+- Host 每个活跃会话只保留一份内存草稿，校验页面、工作台绑定、草稿 ID 与修订。当前页只处理实时追加的工具调用。浏览器通过原生 Author RPC 的 `draft` 操作协作，读取当前发布目标及本人投稿后回传受限字段。页面不在线时工具会超时，不能绕过浏览器创建上传意图。收起侧栏不丢弃草稿，关闭会话或停止 Host 释放草稿，失联草稿在三分钟无续期后清理。
 - Agent 打包会按工具作用域复查来源读取权限。重检失败使旧检查失效。展示名沿用已发布的自定义名称，版本冲突时等待作者决定。同版本同摘要无需重投。点击「让 Agent 修复」只发送诊断和请求方案，作者同意后才按原生文件权限修改及复检。
 - 确认后沿用原单用途上传和回执核对。原生会话插槽显示简要回执卡，不触发模型。点击卡片在右栏查看当前状态、投稿时间和备注，可复制投稿编号。编辑新稿时查看旧回执，可返回原草稿继续编辑。当前浏览器只持久保存会话、轮次、工作台绑定摘要及投稿编号的关联，回看时重新核验详情。清除浏览器数据或更换设备仍可从「我的投稿」查看。
 
-在固定探针镜像内执行 `node /probe/runtime-scoped-resources.mjs --submission-browser`。出现 READY 后用 `node packages/dsh-integration/__tests__/open-plugin-market-browser.mjs <探针容器名>` 打开隔离浏览器。在 `/data/workspace` 选择创造模式，发送 `SCOPED_PROBE_draft`，核对第三步及确认框。测试服务只接受一次确认上传并校验真实归档的大小和摘要。核对两侧回执后关闭转发，在容器内创建 `/tmp/d1-probe-done` 继续权限撤销探针。
+在固定探针镜像内执行 `node /probe/runtime-scoped-resources.mjs --submission-browser`。出现 READY 后用 `node packages/dsh-integration/__tests__/open-plugin-market-browser.mjs <探针容器名>` 打开隔离浏览器。在 `/data/workspace` 选择标准模式，发送 `SCOPED_PROBE_draft`，核对第三步及确认框。测试服务只接受一次确认上传并校验真实归档的大小和摘要。核对两侧回执后关闭转发，在容器内创建 `/tmp/d1-probe-done` 继续权限撤销探针。
 
-## 创造模式自检
+## 工作台插件自检
 
-仅原生创造模式 `cordis` 注册 [开发 Skill](image/skills/mothership-plugin-development/SKILL.md) 和 `mothership_plugin_check`，保留原生 `dsh-doc`。预设替换时随原作用域一起释放。开发或修改 Bundle 后先完成用户授权的构建，再检查实际发布文件。普通安装、使用和阅读不会触发自检。准备投稿时另读[投稿说明](image/skills/mothership-plugin-development/references/submission.md)。
+受管工作台全局注册[开发 Skill](image/skills/mothership-plugin-development/SKILL.md) 和 `mothership_plugin_check`。各模式和企业 Agent 按 DSH 原生规则发现、读取和调用。平台不修改预设或系统提示词，也不为缺少 Skill 工具的模式补装依赖。开发 Skill 建议按以下流程操作。开发或修改 Bundle 后先完成用户授权的构建，再检查实际发布文件。普通安装、使用和阅读不会触发自检。准备投稿时另读[投稿说明](image/skills/mothership-plugin-development/references/submission.md)。
 
 自检和投稿都用 `path` 指定源码目录，组合投稿在每项 `sources` 中传入 `path` 和 `entryIds`。相对路径（如 `.`、`demo`、`./demo`）以原生会话创建时选中的目录为准，也可传工作台工作区或用户目录内已授权的绝对路径。Host 拒绝越界、上级目录和符号链接，绑定目录引用供复检和上传使用。原生已安装包用 `projectId: "installed/包名"`，与 `path` 二选一。旧会话的 `projectId` 仍支持 `workspace`、`workspace/相对目录`。
 
@@ -209,7 +209,7 @@ Host 在本地使用启动器绑定的工作目录和 DSH Home，在云端使用
 
 个人项目暂存后用 `npm pack --ignore-scripts --offline` 确定实际发布文件。预览以各包的归档 SHA-256 标识输入，因而命中缓存时仍有快照与单包检查成本，跳过应用归档生成与上传。未命中时 Host 只读取冻结制品，生成后按任务许可上传。平台复核完成后才允许下载。工作台内容不会通过浏览器上传。
 
-上文的 `runtime-scoped-resources.mjs` 探针在一次性容器中通过模拟模型验证创造模式的工具注册、实际自检及其他预设隔离。它还调用原生插件管理器和导出 RPC，使用回环测试服务核对分段和压缩包摘要。该探针不覆盖平台鉴权、真实模型和对象存储。运行下列测试可检查 Host 的来源与重试，以及生产界面在模拟网关下的桌面、手机和双语交互。预览服务器和浏览器测试分别在两个终端运行，后者需要 `agent-browser`。
+上文的 `runtime-scoped-resources.mjs` 探针在一次性容器中通过模拟模型验证共享 Skill 和工具、创造模式自检、标准模式投稿、草稿在首次发消息前切换预设时的保留、投稿撤权及其他资源的预设隔离。它还调用原生插件管理器和导出 RPC，使用回环测试服务核对分段和压缩包摘要。该探针不覆盖平台鉴权、真实模型和对象存储。运行下列测试可检查 Host 的来源与重试，以及生产界面在模拟网关下的桌面、手机和双语交互。预览服务器和浏览器测试分别在两个终端运行，后者需要 `agent-browser`。
 
 ```sh
 bun test packages/dsh-integration/__tests__/app-export-host.test.mjs packages/dsh-integration/__tests__/plugin-packager.test.mjs

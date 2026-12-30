@@ -78,7 +78,7 @@ const projectParameters = {
 };
 
 export function registerPluginCheck(ctx, defineTool) {
-  ctx.tools.register(
+  return ctx.tools.register(
     defineTool({
       name: "mothership_plugin_check",
       description:

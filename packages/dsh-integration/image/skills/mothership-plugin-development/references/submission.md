@@ -1,4 +1,4 @@
-在创造模式使用右侧「插件投稿」三步向导。只检查时用 mothership_plugin_check 检查实际制品，需要核实投稿条件时用 mothership_submission_get(packageName)。此时不要打开草稿。身份、版本或检查未核实时明确说明。
+投稿工具可用时，使用右侧「插件投稿」三步向导。只检查时用 mothership_plugin_check 检查实际制品，需要核实投稿条件时用 mothership_submission_get(packageName)。此时不要打开草稿。身份、版本或检查未核实时明确说明。
 
 用户要求投稿时，先核对当前项目、历史和用户意图。信息有歧义时询问。用 mothership_submission_open 传入自检时使用的 path（如 ./demo 或已授权的绝对路径），或组合包的 sources（每项传 path 和 entryIds）、packageName 与用户指定的 packageVersion。结合实际变更填写 changes 和 notes，避免复制旧说明。无需逐步请求确认。
 
