@@ -2,15 +2,15 @@ import { expect, test } from "bun:test";
 import { createWorkbenchRecovery } from "../image/workbench/recovery.mjs";
 
 /** Advances wall time and asynchronous completions without waiting through deployment windows. */
-function fixture() {
-  let time = 0, online = true, visible = true, sequence = 0;
+function fixture(initiallyVisible = true) {
+  let time = 0, online = true, visible = initiallyVisible, sequence = 0;
   const timers = new Map(), connections = [], checks = [];
   let reply = async () => ({ status: 200 });
   const recovery = createWorkbenchRecovery({
     now: () => time,
     schedule: (callback, delay) => { const id = ++sequence; timers.set(id, { callback, at: time + delay }); return id; },
     cancel: id => timers.delete(id),
-    available: () => online && visible,
+    online: () => online, visible: () => visible,
     connect(events) {
       const item = { ...events, at: time, stopped: false };
       connections.push(item);
@@ -34,8 +34,9 @@ function fixture() {
     await flush();
   }
   recovery.start();
-  connections[0].ready();
+  connections[0]?.ready();
   return { recovery, connections, checks, advance, flush, timers,
+    suspend(ms) { time += ms; },
     lose: () => connections.at(-1).lost(),
     reply: value => { reply = value; },
     availability(value) { ({ online = online, visible = visible } = value); recovery.resume(); },
@@ -106,20 +107,94 @@ test("a successful generation clears the old deadline and the next outage starts
   expect(f.connections).toHaveLength(3);
 });
 
-test("offline and hidden states pause attempts without extending or restarting the deadline", async () => {
+test("a healthy connection survives a hidden tab without reopening", async () => {
   const f = fixture();
-  f.lose();
   f.availability({ visible: false });
-  await f.advance(30000);
+  await f.advance(600000);
+  f.availability({ visible: true });
+  expect(f.recovery.getSnapshot().status).toBe("connected");
+  expect(f.connections).toHaveLength(1);
+  expect(f.checks).toHaveLength(0);
+});
+
+test("returning with five seconds left restarts the full deadline and backoff only once", async () => {
+  const f = fixture();
+  f.reply(async () => ({ status: 503 }));
+  f.lose();
+  await f.advance(14000);
+  f.availability({ visible: false });
+  await f.advance(161000);
+  expect(f.checks).toHaveLength(3);
+  f.availability({ visible: true });
+  f.recovery.resume();
+  await f.flush();
+  expect(f.recovery.getSnapshot()).toEqual({ status: "connecting", attempt: 1 });
+  await f.advance(2000);
+  expect(f.checks.map(row => row.at)).toEqual([2000, 6000, 14000, 175000, 177000]);
+  await f.advance(177999);
+  f.recovery.resume();
+  expect(f.recovery.getSnapshot().status).toBe("connecting");
+  await f.advance(1);
+  expect(f.recovery.getSnapshot().status).toBe("exhausted");
+});
+
+test.each([true, false])("a tab returning after expiry checks immediately (initially visible %s)", async initiallyVisible => {
+  const f = fixture(initiallyVisible);
+  if (initiallyVisible) {
+    f.availability({ visible: false });
+    f.lose();
+  }
+  await f.advance(181000);
+  expect(f.recovery.getSnapshot().status).toBe("exhausted");
   expect(f.checks).toHaveLength(0);
   f.availability({ visible: true });
   await f.flush();
   expect(f.checks).toHaveLength(1);
+  f.connections.at(-1).ready();
+  expect(f.recovery.getSnapshot().status).toBe("connected");
+  expect(f.timers.size).toBe(0);
+});
+
+test("returning from a frozen tab replaces the overdue timer before it fires", async () => {
+  const f = fixture();
+  f.availability({ visible: false });
+  f.lose();
+  f.suspend(3600000);
+  expect(f.recovery.getSnapshot().status).toBe("paused");
+  f.availability({ visible: true });
+  await f.flush();
+  expect(f.checks.map(row => row.at)).toEqual([3600000]);
+  expect([...f.timers.values()].map(timer => timer.at)).toEqual([3780000]);
+  f.connections.at(-1).ready();
+  expect(f.timers.size).toBe(0);
+});
+
+test("only a real return to the page can revive exhausted retries, waiting for network if offline", async () => {
+  const f = fixture();
+  f.lose();
   f.availability({ online: false });
-  await f.advance(150000);
-  expect(f.recovery.getSnapshot().status).toBe("exhausted");
+  await f.advance(180000);
   f.availability({ online: true });
-  await f.advance(30000);
+  f.recovery.resume();
+  expect(f.recovery.getSnapshot().status).toBe("exhausted");
+  f.availability({ visible: false, online: false });
+  f.availability({ visible: true });
+  expect(f.checks).toHaveLength(0);
+  f.availability({ online: true });
+  await f.flush();
+  expect(f.checks).toHaveLength(1);
+});
+
+test.each([401, 403])("reactivating does not retry terminal HTTP %i", async status => {
+  const f = fixture();
+  f.reply(async () => ({ status }));
+  f.lose();
+  await f.advance(2000);
+  f.availability({ visible: false });
+  await f.advance(181000);
+  f.availability({ visible: true });
+  await f.advance(5000);
+  expect(f.recovery.getSnapshot().status).toBe(status === 401 ? "denied" : "error");
   expect(f.checks).toHaveLength(1);
 });
 
@@ -176,6 +251,7 @@ test("pausing an opening generation waits for its settled loss before another ge
   f.availability({ visible: false });
   f.availability({ visible: true });
   await f.flush();
+  expect(f.recovery.getSnapshot().status).toBe("connecting");
   expect(opening.stopped).toBe(false);
   expect(f.connections).toHaveLength(2);
   opening.lost();

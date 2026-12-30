@@ -176,11 +176,23 @@ try {
   assert.equal(await evaluate("window.__recoveryProbe"), "same-page");
   assert(await evaluate('!document.querySelector(".ms-dsh-recovery button")'), "successful recovery keeps the manual action hidden");
   console.log("PASS native generation loss, bounded retries and recovery without reloading");
+  // Drop the socket while the tab is hidden. The first retry would normally fire after two seconds.
+  await browser("tab", "t1");
+  const beforeLoss = await control(true);
+  await sleep(3000);
+  assert.equal((await control(false)).attempts, beforeLoss.attempts, "background retries stay paused");
+  await browser("tab", "t2");
+  await until(nativeReady, "native recovery on foreground return", 15000);
+  assert.equal((await control(false)).attempts, beforeLoss.attempts + 1, "one foreground reconnect");
+  assert.equal(await evaluate("window.__recoveryProbe"), "same-page");
+  console.log("PASS background disconnect and foreground recovery without reloading");
   // A gateway restart drops only its process-local ticket, while the original platform login remains valid.
   await gateway.stop();
   initialize();
   await until(() => evaluate('document.querySelector(".ms-dsh-recovery button")?.title.includes("工作台访问已失效")'), "401 terminates native retries");
-  assert(await evaluate('!!document.querySelector(".ms-dsh-recovery button")'), "authorization failure exposes manual recovery");
+  await browser("tab", "t1");
+  await browser("tab", "t2");
+  assert(await evaluate('document.querySelector(".ms-dsh-recovery button")?.title.includes("工作台访问已失效")'), "reactivation cannot override a 401");
   assert(await evaluate('document.querySelector(".ms-dsh-recovery").innerText.trim() === "重新连接" && document.querySelector(".ms-dsh-recovery").getBoundingClientRect().bottom <= document.querySelector(".ms-dsh-account-trigger").getBoundingClientRect().top'), "one recovery row above the account");
   for (const [width, height] of [[1440, 900], [390, 844], [320, 720]]) {
     await browser("set", "viewport", String(width), String(height));
@@ -203,7 +215,12 @@ try {
     await evaluate('window.dispatchEvent(new Event("online"));window.dispatchEvent(new Event("focus"))');
     assert(await evaluate('document.querySelector(".ms-dsh-recovery button")?.title.includes("自动重连失败")'));
     await browser("screenshot", join(output, "exhausted-desktop.png"));
-    console.log("PASS expired recovery remains terminal after online/focus events");
+    await browser("tab", "t1");
+    const { attempts } = await control(false);
+    await browser("tab", "t2");
+    await until(nativeReady, "automatic recovery after returning to the expired tab", 15000);
+    assert.equal((await control(false)).attempts, attempts + 1, "one new socket on foreground return");
+    console.log("PASS only a foreground return resumes expired recovery, without duplicate connections");
   }
 } catch (error) {
   console.error("Browser state:", await evaluate('({hidden:document.hidden,status:document.querySelector(".ms-dsh-recovery-status")?.textContent,requests:performance.getEntriesByType("resource").filter(row=>row.name.includes("/api/")).slice(-8).map(row=>({path:new URL(row.name).pathname,status:row.responseStatus}))})').catch(() => null));

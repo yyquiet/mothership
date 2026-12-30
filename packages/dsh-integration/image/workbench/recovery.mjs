@@ -3,14 +3,15 @@ const durationMs = 180_000;
 const checkTimeoutMs = 5000;
 const terminal = new Set(["denied", "exhausted", "error"]);
 
-/** Supervises one native connection at a time; availability changes never reset an outage's wall-clock deadline. */
-export function createWorkbenchRecovery({ connect, check, available = () => true, now = Date.now,
+/** Supervises one native connection at a time with a bounded retry window per foreground visit. */
+export function createWorkbenchRecovery({ connect, check, online = () => true, visible = () => true, now = Date.now,
   schedule = setTimeout, cancel = clearTimeout }) {
   let snapshot = { status: undefined, attempt: 0 };
   const listeners = new Set();
   let started = false, disposed = false, deadline, deadlineTimer, retryTimer, checkTimer;
   let sequence = 0, nextDelay = 0, stopConnection, pendingCheck;
-  let wasAvailable = available();
+  const available = () => visible() && online();
+  let wasHidden = false;
   const publish = (status, attempt = snapshot.attempt) => {
     snapshot = { status, attempt };
     for (const listener of listeners) listener();
@@ -35,6 +36,11 @@ export function createWorkbenchRecovery({ connect, check, available = () => true
   function expired() {
     if (deadline !== undefined && now() >= deadline) { finish("exhausted"); return true; }
     return false;
+  }
+  function resetWindow() {
+    clear(deadlineTimer); deadlineTimer = undefined;
+    deadline = undefined;
+    nextDelay = 0;
   }
   function beginOutage() {
     if (deadline !== undefined) return;
@@ -61,9 +67,7 @@ export function createWorkbenchRecovery({ connect, check, available = () => true
     const stop = connect({
       ready() {
         if (disposed || current !== sequence || terminal.has(snapshot.status) || expired()) return;
-        clear(deadlineTimer); deadlineTimer = undefined;
-        deadline = undefined;
-        nextDelay = 0;
+        resetWindow();
         publish("connected", 0);
       },
       lost() { if (!disposed && current === sequence) lost(); },
@@ -104,7 +108,7 @@ export function createWorkbenchRecovery({ connect, check, available = () => true
     start() {
       if (started || disposed) return;
       started = true;
-      wasAvailable = available();
+      wasHidden = !visible();
       if (available()) open();
       else { beginOutage(); publish("paused"); }
     },
@@ -117,18 +121,28 @@ export function createWorkbenchRecovery({ connect, check, available = () => true
       publish(available() ? "connecting" : "paused");
     },
     resume() {
-      const previous = wasAvailable;
-      wasAvailable = available();
-      if (!started || disposed || terminal.has(snapshot.status) || snapshot.status === "connected" || expired()) return;
-      if (!wasAvailable) { cancelAttempt(false); beginOutage(); publish("paused"); }
-      else if (!previous) void attempt();
+      if (!started || disposed) return;
+      // Focus and online events can arrive alongside visibilitychange. Consume each return once.
+      if (!visible()) wasHidden = true;
+      const ready = available();
+      const returned = ready && wasHidden;
+      if (ready) wasHidden = false;
+      if (snapshot.status === "connected") return;
+      if (returned && (snapshot.status === "paused" || snapshot.status === "exhausted")) {
+        resetWindow();
+        beginOutage();
+        publish("connecting", 0);
+        void attempt();
+        return;
+      }
+      if (terminal.has(snapshot.status) || expired()) return;
+      if (!ready) { cancelAttempt(false); beginOutage(); publish("paused"); }
+      else if (snapshot.status === "paused") void attempt();
     },
     /** Releases one Gateway owner without destroying subscribers needed by its replacement. */
     stop() {
       cancelAttempt();
-      clear(deadlineTimer); deadlineTimer = undefined;
-      deadline = undefined;
-      nextDelay = 0;
+      resetWindow();
       started = false;
       publish(undefined, 0);
     },
