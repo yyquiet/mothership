@@ -1,4 +1,12 @@
 {
+  "inspectionNotice": "Inspection notes · You can continue",
+  "inspectionDynamicImport": "The dynamic import target is unknown. Check the modules loaded on demand.",
+  "inspectionDynamicRequire": "The dynamic require target is unknown. Check the runtime dependencies.",
+  "inspectionOptionalFallback": "An optional module is absent. Verify the fallback behavior.",
+  "inspectionMissingExport": "An exported file is missing. Features using it may be unavailable.",
+  "inspectionInvalidIcon": "The icon is missing or unsupported. The default icon will be used.",
+  "inspectionInvalidLocale": "Some localized metadata is invalid. Available names or descriptions will be used.",
+  "inspectionTarget": "Checked DSH version",
   "dependencyGrantGap": "Some members lack access to “{{dependency}}” and cannot use this version.",
   "listPlugin": "List plugin",
   "confirmListing": "Confirm listing",

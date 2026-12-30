@@ -38,6 +38,11 @@ export type PluginSourceCode = {
   push: "pushed" | "not-pushed" | "unverified" | "not-configured";
   checkedAt: string;
 };
+/** Non-blocking inspection results. Consumers localize these codes at render time. */
+export type PluginInspectionWarning = {
+  rule: "dynamicImport" | "dynamicRequire" | "optionalFallback" | "missingExport" | "invalidIcon" | "invalidLocale";
+  file?: string;
+};
 /** Immutable publication contents. */
 export type PluginDefinition = {
   /** Server-assigned origin on versions published from the console without a submission. */
@@ -49,6 +54,9 @@ export type PluginDefinition = {
   sha256: string;
   size: number;
   dshRange: string;
+  /** True when the version is the checked host, not an author-supplied constraint. */
+  dshRangeInferred?: true;
+  inspectionWarnings?: PluginInspectionWarning[];
   description: string;
   /** Exported DSH display metadata. Older versions retain only the original description. */
   localized?: Record<string, { title?: string; description?: string }>;

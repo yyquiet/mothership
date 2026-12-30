@@ -1,4 +1,12 @@
 {
+  "inspectionNotice": "检查提醒 · 可继续提交",
+  "inspectionDynamicImport": "无法确定动态 import 的目标，请核对按需加载的模块。",
+  "inspectionDynamicRequire": "无法确定动态 require 的目标，请核对运行时依赖。",
+  "inspectionOptionalFallback": "可选模块未随包提供，请验证缺少该模块时的备用逻辑。",
+  "inspectionMissingExport": "导出的文件缺失，使用该导出的功能可能不可用。",
+  "inspectionInvalidIcon": "图标缺失或不符合展示要求，将使用默认图标。",
+  "inspectionInvalidLocale": "部分本地化信息无效，将使用可用的名称或描述。",
+  "inspectionTarget": "检查所用 DSH 版本",
   "dependencyGrantGap": "依赖「{{dependency}}」未覆盖全部受众，缺少授权的成员无法使用该版本。",
   "listPlugin": "上架插件",
   "confirmListing": "确认上架",

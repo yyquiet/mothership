@@ -208,7 +208,7 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
       }
       invalidate();
       const next = await (mode === "compose" ? remote("compose", { composition: { target: { packageName, packageVersion: version }, sources: Object.entries(selection).map(([projectId, entryIds]) => ({ projectId, entryIds })) } }, signal) : remote("preview", { projectId: existing }, signal)).catch(error => {
-        if (mode === "existing") throw { ...error, issues: [{ scope: "source", projectId: existing, code: error.code, location: error.location, diagnostic: error.diagnostic, packageName: sources[existing]?.packageName ?? (existing.startsWith("installed/") ? existing.slice(10) : undefined) }] };
+        if (mode === "existing") throw { ...error, issues: [{ scope: "source", projectId: existing, code: error.code, location: error.location, diagnostic: error.diagnostic, packageName: sources[existing]?.packageName ?? projects.find(row => row.id === existing)?.packageName ?? (existing.startsWith("installed/") ? existing.slice(10) : undefined) }] };
         throw error;
       });
       const resolved = await resolveTarget(next, signal); choose(resolved); setName(current => current || (memory.manual?.includes("name") ? "" : displayName(next))); setStep(3); void refreshGit(resolved);

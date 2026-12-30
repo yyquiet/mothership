@@ -109,7 +109,7 @@ function Detail({ api, state, snapshot, item, selected, setSelected, position, l
               null,
               h("h3", null, msg("versionDetails")),
               h("p", null, exact.definition.description),
-              h("p", null, msg("compatibleDSH"), exact.definition.dshRange),
+              h("p", null, msg(exact.definition.dshRangeInferred ? "inspectionTarget" : "compatibleDSH"), " ", exact.definition.dshRange),
               h("p", null, msg("published2"), pluginDate(exact.publishedAt)),
             )
           : h(Feedback, { result: snapshot.detail, retry: () => load(selectedMeta) })),

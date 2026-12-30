@@ -4,7 +4,6 @@ import { buffer } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
 import { pack } from "tar-stream";
 import { isAlias, parseDocument, stringify, visit } from "yaml";
-import { satisfies } from "semver";
 import type { PluginComponent, PluginComponents, PluginCompositionSource, PluginDependency } from "../../contracts";
 import { publicCompositionIssues, type CompositionIssue, type PluginDiagnostic, type PluginDiagnosticRule } from "../../diagnostics";
 export { publicCompositionIssues, type CompositionIssue } from "../../diagnostics";
@@ -63,8 +62,6 @@ async function blueprint(input: CompositionSourceInput, options: InspectionOptio
   if (!validCompositionProjectId(input?.projectId)) reject("manifest");
   const archive = await readPluginArchive(input.bytes, options), packages = indexPackages(archive.files, options.compatibility, true);
   const root = packages.root, dsh = object(root.manifest.dsh), bundle = object(dsh.bundle);
-  const range = object(root.manifest.engines ?? {}).dsh;
-  if (typeof range !== "string" || !satisfies(options.dshVersion, range)) reject("dsh-version");
   if ((dsh.manifestVersion !== undefined && dsh.manifestVersion !== 1) ||
     (bundle.platforms !== undefined && (!Array.isArray(bundle.platforms) || !bundle.platforms.includes("linux")))) reject("manifest");
   const paths = Array.isArray(bundle.patch) ? bundle.patch : [bundle.patch];
