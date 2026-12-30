@@ -2,8 +2,10 @@ import { createElement as h, useEffect, useSyncExternalStore } from "react";
 import { brandMarkPaths, brandIcon, parseBrand, defaultBrand } from "@mothership/ui/brand";
 import { nativeAppearance, bootMarker, packageId } from "./palette.mjs";
 import { decorateDocumentTitle } from "./title.mjs";
+import welcome from "./welcome.json" with { type: "json" };
 
-export const inject = ["slots", "theme"];
+export const inject = ["slots", "theme", "locale"];
+const namespace = "mothership.appearance";
 
 /** Uses the shared vector while retaining DSH's requested mark geometry. */
 function BrandMark({ size, className, logo }) {
@@ -14,6 +16,7 @@ function BrandMark({ size, className, logo }) {
 
 /** Decorates the original Web client; all native navigation and session behavior stay owned by DSH. */
 export function apply(ctx) {
+  ctx.effect(() => ctx.locale.register(namespace, welcome));
   const local = parseBrand(window.__MOTHERSHIP_APPEARANCE__?.brand) ?? defaultBrand;
   let current = local;
   const listeners = new Set();
@@ -77,10 +80,12 @@ export function apply(ctx) {
       }
     };
   });
-  for (const name of ["sidebar.brand.mark", "conversation.hero.brand.mark"]) {
-    ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -100 },
-      props => h(BrandMark, { ...props, logo: useBrand().logo })));
-  }
+  ctx.slots.inject("sidebar.brand.mark", () => ctx.slots.register({ name: "sidebar.brand.mark", priority: -100 },
+    props => h(BrandMark, { ...props, logo: useBrand().logo })));
+  ctx.slots.inject("conversation.hero.brand.mark", () => ctx.slots.register({
+    name: "conversation.hero.brand.mark", priority: -100, locale: namespace,
+  }, ({ size, className, t }) => h("span", { className: "ms-dsh-welcome" },
+    h(BrandMark, { size, className, logo: useBrand().logo }), t("headline"))));
   ctx.slots.inject("sidebar.brand.name", () => ctx.slots.register({ name: "sidebar.brand.name", priority: -100 },
     () => {
       const { name } = useBrand();

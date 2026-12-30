@@ -98,6 +98,15 @@ html[data-mothership-appearance] [data-slot="sidebar"] {
 }
 html[data-mothership-appearance] [data-slot="sidebar.brand.mark"] { color: var(--ms-accent); }
 html[data-mothership-appearance] [data-slot="sidebar.brand.name"] { color: var(--ms-on-forest); min-width: 0; }
+/* DSH places the headline and preview badge together beside the mark. Keep them if another plugin owns the slot. */
+html[data-mothership-appearance] [data-conversation-scroll] span:has(> [data-slot="conversation.hero.brand.mark"] > .ms-dsh-welcome) {
+  max-width: 100%;
+  & + span { display: none; }
+}
+.ms-dsh-welcome {
+  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  flex-wrap: wrap; text-align: center; text-wrap: balance;
+}
 .ms-dsh-brand-name { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ${fontFamily}; font-size: 16px; font-weight: 600; letter-spacing: -.3px; }
 
 `;

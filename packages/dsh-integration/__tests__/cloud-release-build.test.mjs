@@ -12,7 +12,8 @@ import en from "../image/locales/en.json" with { type: "json" };
 // Execute the actual ModuleLoader registration, not a text search in esbuild output.
 function checkAppearance(contents) {
   const window = new EventTarget();
-  let client, dispose, renderTitle, active = 0;
+  let client, renderTitle, renderWelcome, welcome, active = 0;
+  const disposers = [];
   const nodes = new Set();
   const attributes = new Map();
   const document = {
@@ -27,16 +28,32 @@ function checkAppearance(contents) {
   };
   const globals = { document, window };
   window.__MOTHERSHIP_APPEARANCE__ = { brand: { name: "Local" } };
-  window.__ModuleLoader__ = { load(entry) { client = entry.factory(() => ({ useEffect: start => start() })); } };
+  const react = {
+    useEffect: start => start(),
+    useSyncExternalStore: (_, snapshot) => snapshot(),
+    createElement: (type, props, ...children) => ({ type, props, children }),
+  };
+  window.__ModuleLoader__ = { load(entry) { client = entry.factory(() => react); } };
   new Function("window", "globalThis", "document", contents)(window, globals, document);
   client.apply({
     slots: {
-      inject(name, start) { if (name === "shell.overlay") start(); },
-      register(_, component) { renderTitle = component; },
+      inject(name, start) { if (["shell.overlay", "conversation.hero.brand.mark"].includes(name)) start(); },
+      register({ name, locale }, component) {
+        if (name === "shell.overlay") renderTitle = component;
+        else renderWelcome = language => component({ t: key => welcome[locale][language][key] });
+      },
+    },
+    locale: {
+      register(namespace, packs) {
+        welcome = { [namespace]: packs };
+        return () => { welcome = undefined; };
+      },
     },
     theme: { overrideTokens() { active++; return () => { active--; }; } },
-    effect: start => { dispose = start(); },
+    effect: start => { disposers.push(start()); },
   });
+  expect(renderWelcome("zh").children).toContain("把航向交给想象");
+  expect(renderWelcome("en").children).toContain("Let imagination chart the course.");
   const render = (title, activePanelId = null) => renderTitle({
     usePanelInfo: select => select({ activePanelId }),
     useSessions: select => select({ byId: {
@@ -62,7 +79,8 @@ function checkAppearance(contents) {
   window.dispatchEvent(new Event("mothership:presentation"));
   expect(document.title).toBe("DS Bot");
   expect(active).toBe(1);
-  dispose();
+  for (const dispose of disposers.reverse()) dispose();
+  expect(welcome).toBeUndefined();
   window.dispatchEvent(new Event("mothership:presentation"));
   expect(document.title).toBe("DS Bot");
   expect([active, nodes.size, attributes.size]).toEqual([0, 0, 0]);
@@ -80,7 +98,7 @@ function checkClient(name, contents) {
   if (name === "appearance") {
     expect(contents).not.toContain("fetch(");
     expect(contents).not.toContain("/api/");
-    expect(client.inject).toEqual(["slots", "theme"]);
+    expect(client.inject).toEqual(["slots", "theme", "locale"]);
     checkAppearance(contents);
     return;
   }
