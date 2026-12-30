@@ -1,4 +1,4 @@
-import { createElement as h, useSyncExternalStore } from "react";
+import { createElement as h, useEffect, useSyncExternalStore } from "react";
 import { brandMarkPaths, brandIcon, parseBrand, defaultBrand } from "@mothership/ui/brand";
 import { nativeAppearance, bootMarker, packageId } from "./palette.mjs";
 import { decorateDocumentTitle } from "./title.mjs";
@@ -22,6 +22,17 @@ export function apply(ctx) {
     return () => listeners.delete(listener);
   };
   const useBrand = () => useSyncExternalStore(subscribe, () => current);
+  const title = decorateDocumentTitle();
+  // Follow the same main-view selection as DSH DocumentTitle. Never react to DOM title writes.
+  ctx.slots.inject("shell.overlay", () => ctx.slots.register({ name: "shell.overlay", id: packageId },
+    function WorkbenchTitle({ useSessions, usePanelInfo }) {
+      const showSession = usePanelInfo(info => info.activePanelId === null);
+      const sessionTitle = useSessions(state => showSession
+        ? Object.values(state.byId).find(item => item.retainedBy.mainView > 0)?.title
+        : undefined);
+      useEffect(() => { title.setSession(sessionTitle); }, [sessionTitle]);
+      return null;
+    }));
   ctx.effect(() => {
     const root = document.documentElement;
     const previous = root.getAttribute("data-mothership-appearance");
@@ -37,12 +48,10 @@ export function apply(ctx) {
     favicon.rel = "icon";
     document.head.append(favicon);
     let release;
-    const title = decorateDocumentTitle();
     function render(event) {
       const { brand: input, name, device } = event?.detail ?? {};
       const brand = parseBrand(input) ?? local;
-      title.setName(typeof name === "string" ? name : "", typeof device === "string" ? device : "");
-      title.setBrand(brand.title ?? brand.name);
+      title.setPresentation(brand.title ?? brand.name, typeof name === "string" ? name : "", typeof device === "string" ? device : "");
       if (release && JSON.stringify(brand) === JSON.stringify(current)) return;
       current = brand;
       for (const listener of listeners) listener();

@@ -12,7 +12,7 @@ import en from "../image/locales/en.json" with { type: "json" };
 // Execute the actual ModuleLoader registration, not a text search in esbuild output.
 function checkAppearance(contents) {
   const window = new EventTarget();
-  let client, dispose, active = 0;
+  let client, dispose, renderTitle, active = 0;
   const nodes = new Set();
   const attributes = new Map();
   const document = {
@@ -25,15 +25,26 @@ function checkAppearance(contents) {
       removeAttribute: key => attributes.delete(key),
     },
   };
-  const globals = { document, window, MutationObserver: class { observe() {} disconnect() {} } };
+  const globals = { document, window };
   window.__MOTHERSHIP_APPEARANCE__ = { brand: { name: "Local" } };
-  window.__ModuleLoader__ = { load(entry) { client = entry.factory(() => ({})); } };
-  new Function("window", "globalThis", "document", "MutationObserver", contents)(window, globals, document, globals.MutationObserver);
+  window.__ModuleLoader__ = { load(entry) { client = entry.factory(() => ({ useEffect: start => start() })); } };
+  new Function("window", "globalThis", "document", contents)(window, globals, document);
   client.apply({
-    slots: { inject() {} },
+    slots: {
+      inject(name, start) { if (name === "shell.overlay") start(); },
+      register(_, component) { renderTitle = component; },
+    },
     theme: { overrideTokens() { active++; return () => { active--; }; } },
     effect: start => { dispose = start(); },
   });
+  const render = (title, activePanelId = null) => renderTitle({
+    usePanelInfo: select => select({ activePanelId }),
+    useSessions: select => select({ byId: {
+      hidden: { title: "Background", retainedBy: {} },
+      current: { title, retainedBy: { mainView: 1 } },
+    } }),
+  });
+  render("Session");
   expect(document.title).toBe("Session — Local");
   window.dispatchEvent(new CustomEvent("mothership:presentation", { detail: {
     brand: { name: "Online", title: "Dashboard" }, name: "Operator", device: "PC",
@@ -41,10 +52,19 @@ function checkAppearance(contents) {
   expect(document.title).toBe("Session — Dashboard(Operator@PC)");
   window.dispatchEvent(new Event("mothership:presentation"));
   expect(document.title).toBe("Session — Local");
+  document.title = "Renamed — DeepSeek Harness";
+  render("Renamed");
+  expect(document.title).toBe("Renamed — Local");
+  document.title = "DeepSeek Harness";
+  render("Renamed", "settings");
+  expect(document.title).toBe("Local");
+  document.title = "DS Bot";
+  window.dispatchEvent(new Event("mothership:presentation"));
+  expect(document.title).toBe("DS Bot");
   expect(active).toBe(1);
   dispose();
   window.dispatchEvent(new Event("mothership:presentation"));
-  expect(document.title).toBe("Session — DeepSeek Harness");
+  expect(document.title).toBe("DS Bot");
   expect([active, nodes.size, attributes.size]).toEqual([0, 0, 0]);
 }
 

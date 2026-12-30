@@ -1,33 +1,40 @@
-/** Appends the account and device while letting native DSH continue to own the changing base title. */
+// DSH's published layout inlines this value at build time.
+const nativeProduct = "DeepSeek Harness";
+
+// Match HTMLDocument.title's whitespace folding, including user-supplied session names.
+const clean = value => value.replace(/[\t\n\f\r ]+/g, " ").trim();
+
+/** Only update DSH's current title or our own last write. Other plugins may own the tab. */
 export function decorateDocumentTitle(document = globalThis.document) {
-  let base = document.title;
-  let written = base;
-  let suffix = "";
-  let brand;
-  // HTMLDocument.title collapses ASCII whitespace. Normalize writes to keep our observer idempotent.
-  const clean = value => value?.replace(/[\t\n\f\r ]+/g, " ").trim();
+  let prefix, product, written;
   const sync = () => {
-    if (document.title !== written) base = document.title;
-    const native = base.replace(/(?:^|\s+[—–-]\s+)DeepSeek Harness$/i, "");
-    written = (brand ? (native ? native + " — " : "") + brand : base) + suffix;
-    // DSH updates the title from React effects; observing rather than replacing those effects preserves session titles.
-    if (document.title !== written) document.title = written;
+    if (prefix === undefined || !product) return;
+    const current = document.title;
+    const native = clean(prefix + nativeProduct);
+    if (current !== native && current !== written) {
+      written = undefined;
+      return;
+    }
+    written = clean(prefix + product);
+    if (current !== written) document.title = written;
   };
-  const observer = new MutationObserver(sync);
-  observer.observe(document.head, { subtree: true, childList: true, characterData: true });
   return {
-    setBrand(title) {
-      brand = clean(title);
+    setSession(title) {
+      prefix = title === undefined ? "" : title + " — ";
       sync();
     },
-    setName(name, workbenchName) {
-      const accountName = clean(name), deviceName = clean(workbenchName);
-      suffix = accountName ? `(${accountName}${deviceName ? "@" + deviceName : ""})` : "";
+    setPresentation(brand, name, device) {
+      const account = clean(name ?? ""), workbench = clean(device ?? "");
+      const suffix = account ? `(${account}${workbench ? "@" + workbench : ""})` : "";
+      const next = clean(brand) + suffix;
+      if (next === product) return;
+      product = next;
       sync();
     },
     dispose() {
-      observer.disconnect();
-      if (document.title === written) document.title = base;
+      if (document.title === written) document.title = clean(prefix + nativeProduct);
+      written = undefined;
+      product = undefined;
     },
   };
 }

@@ -5,46 +5,37 @@ import { createWorkbenchAccount } from "../image/workbench/account.mjs";
 
 const identity = { name: "成员", email: "member@example.test", organizationName: "研究组" };
 
-test("HTML title whitespace normalization cannot be mistaken for a new native title", () => {
-  const previousObserver = globalThis.MutationObserver;
-  let notify;
-  globalThis.MutationObserver = class {
-    constructor(callback) { notify = callback; }
-    observe() {}
-    disconnect() {}
+test("a plugin title survives presentation refreshes and appearance disposal", () => {
+  const document = { title: "DS Bot" };
+  const title = decorateDocumentTitle(document);
+  title.setSession(undefined);
+  title.setPresentation("Dashboard", "Alice", "Mac");
+  expect(document.title).toBe("DS Bot");
+  document.title = "Next — DeepSeek Harness";
+  title.setSession("Next");
+  expect(document.title).toBe("Next — Dashboard(Alice@Mac)");
+  document.title = "DS Bot (2)";
+  title.setPresentation("Team", "Bob", "PC");
+  title.dispose();
+  expect(document.title).toBe("DS Bot (2)");
+});
+
+test("only native titles receive a single normalized brand and account suffix", () => {
+  let raw = "需求  分析 — DeepSeek Harness", writes = 0;
+  const document = {
+    get title() { return raw.replace(/[\t\n\f\r ]+/g, " ").trim(); },
+    set title(value) { writes++; raw = value; },
   };
-  let raw = "需求分析 — DeepSeek Harness";
-  // HTMLDocument.title folds ASCII whitespace on reads, including the account's own suffix.
-  const document = { head: {}, get title() { return raw.replace(/[\t\n\f\r ]+/g, " ").trim(); }, set title(value) { raw = value; } };
-  try {
-    const title = decorateDocumentTitle(document);
-    title.setName("Li  Yuan\t开发", "办公室  Mac");
-    notify();
-    notify();
-    expect(document.title).toBe("需求分析 — DeepSeek Harness(Li Yuan 开发@办公室 Mac)");
-    document.title = "项目计划 — DeepSeek Harness";
-    notify();
-    notify();
-    expect(document.title).toBe("项目计划 — DeepSeek Harness(Li Yuan 开发@办公室 Mac)");
-    title.setName("新姓名", "云端工作台");
-    notify();
-    expect(document.title).toBe("项目计划 — DeepSeek Harness(新姓名@云端工作台)");
-    title.setBrand("测试  平台");
-    notify();
-    expect(document.title).toBe("项目计划 — 测试 平台(新姓名@云端工作台)");
-    document.title = "原生会话";
-    notify();
-    expect(document.title).toBe("原生会话 — 测试 平台(新姓名@云端工作台)");
-    document.title = "项目计划 — DeepSeek Harness";
-    title.setBrand(null);
-    title.setName(null);
-    expect(document.title).toBe("项目计划 — DeepSeek Harness");
-    title.setName("成员");
-    title.dispose();
-    expect(document.title).toBe("项目计划 — DeepSeek Harness");
-  } finally {
-    globalThis.MutationObserver = previousObserver;
-  }
+  const title = decorateDocumentTitle(document);
+  title.setPresentation("测试  平台", "Li  Yuan\t开发", "办公室  Mac");
+  title.setSession("需求  分析");
+  title.setPresentation("测试 平台", "Li Yuan 开发", "办公室 Mac");
+  expect(document.title).toBe("需求 分析 — 测试 平台(Li Yuan 开发@办公室 Mac)");
+  expect(writes).toBe(1);
+  title.setPresentation("测试 平台", null);
+  expect(document.title).toBe("需求 分析 — 测试 平台");
+  title.dispose();
+  expect(document.title).toBe("需求 分析 — DeepSeek Harness");
 });
 
 test("account reads use only the workbench cookie and project validated public fields", async () => {
