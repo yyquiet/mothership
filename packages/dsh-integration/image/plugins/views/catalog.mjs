@@ -6,6 +6,11 @@ import { Button, Dialog, Empty, Feedback, installationStatus, pluginDate, reason
 
 import { InstallConfirm, installedVersion } from "./confirm.mjs";
 
+function dshVersionLabel(definition, compact = false) {
+  const prefix = definition.dshRangeInferred ? msg("inspectionTarget") + " " : msg(compact ? "compatibleDSH2" : "compatibleDSH");
+  return prefix + definition.dshRange;
+}
+
 /** Enterprise receipts identify managed ownership; only the native inventory decides package presence. */
 function localInstallation(row, inventory, listing, report, observationStatus) {
   if (inventory?.status !== "ready" || inventory.data?.listing !== listing)
@@ -109,7 +114,7 @@ function Detail({ api, state, snapshot, item, selected, setSelected, position, l
               null,
               h("h3", null, msg("versionDetails")),
               h("p", null, exact.definition.description),
-              h("p", null, msg(exact.definition.dshRangeInferred ? "inspectionTarget" : "compatibleDSH"), " ", exact.definition.dshRange),
+              h("p", null, dshVersionLabel(exact.definition)),
               h("p", null, msg("published2"), pluginDate(exact.publishedAt)),
             )
           : h(Feedback, { result: snapshot.detail, retry: () => load(selectedMeta) })),
@@ -260,7 +265,7 @@ export function Catalog({ api, connection, actions }) {
             h("span", { className: "mp-tag" + (installation.badge === msg("upgradeAvailable") ? " mp-tag-warning" : installation.badge === msg("installed") ? " mp-tag-success" : "") }, installation.badge),
           ),
           h("p", { className: "mp-description" }, row.definition.description),
-          h("div", { className: "mp-meta" }, h("span", null, "v", row.packageVersion), h("span", null, msg("compatibleDSH2"), row.definition.dshRange)),
+          h("div", { className: "mp-meta" }, h("span", null, "v", row.packageVersion), h("span", null, dshVersionLabel(row.definition, true))),
           h("p", { className: "mp-receipt" }, pending
             ? pending.resumeAction === "install" ? msg("incompleteInstall") : msg("incompleteUpdate")
             : installation.label),
