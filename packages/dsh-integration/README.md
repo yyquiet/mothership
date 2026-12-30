@@ -244,7 +244,7 @@ docker run --rm --entrypoint node \
   mothership-dsh:0.1.0 /probe.mjs --disabled
 ```
 
-配置企业资源后，沙盒通过成员授权清单增量同步模型、Skill、MCP、知识库和 Agent，默认每 5 秒检查一次。镜像的 `MOTHERSHIP_SYNC_INTERVAL_MS` 可设为 1000–60000。新 Agent 的 Skill、MCP、知识工具就绪后才可选，选中 Agent 不覆盖当前模型；单个资源失败会重试，诊断保持「待同步」。控制层临时不可用时保留已加载配置，诊断显示「未知」。刷新 DSH 页面可取得最新预设目录。
+工作台启动后立即同步成员授权清单，随后默认每 15 秒检查一次，增量更新模型、Skill、MCP、知识库和 Agent。镜像的 `MOTHERSHIP_SYNC_INTERVAL_MS` 可设为 1000–60000。新 Agent 的 Skill、MCP、知识工具就绪后才可选，选中 Agent 不覆盖当前模型；单个资源失败会重试，诊断保持「待同步」。控制层临时不可用时保留已加载配置，诊断显示「未知」。刷新 DSH 页面可取得最新预设目录。
 
 知识库清单行带 `kind: knowledge`，通过独立的 `/api/v1/runtime/knowledge/:versionId` 只读 MCP 调用。定制 Agent 的 `knowledge` 固定绑定版本，和普通 MCP 分开校验；未选中的库不会进入它的系统资源作用域。上游 API Key、原生库 ID 和管理凭据不写入清单。
 

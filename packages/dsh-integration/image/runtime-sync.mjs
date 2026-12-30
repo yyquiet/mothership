@@ -12,7 +12,7 @@ export const inject = ["llm", "skills", "tools", "agentPresets", "settings", "ag
 export function apply(ctx, { root }) {
   const credentials = createRuntimeCredential();
   const { origin } = credentials;
-  const rawInterval = Number(process.env.MOTHERSHIP_SYNC_INTERVAL_MS ?? 5000);
+  const rawInterval = Number(process.env.MOTHERSHIP_SYNC_INTERVAL_MS ?? 15_000);
   if (!Number.isSafeInteger(rawInterval) || rawInterval < 1000 || rawInterval > 60_000) throw new Error("Invalid resource sync interval");
   const controller = new AbortController();
   const { signal } = controller;
