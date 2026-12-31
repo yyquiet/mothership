@@ -9,18 +9,22 @@ import { installationError } from "../install-actions.mjs";
 
 /** Enterprise receipts identify managed ownership; only the native inventory decides package presence. */
 function localInstallation(row, inventory, listing, report, observationStatus) {
-  if (inventory?.status !== "ready" || inventory.data?.listing !== listing)
-    return { badge: msg("statusUnconfirmed2"), label: inventory?.status === "error" ? msg("couldNotReadLocalInstallationStatusRefresh") : msg("loadingLocalInstallationStatus") };
-  const local = inventory.data.items.find(pkg => pkg.packageName === row.packageName);
   const forced = report?.forceInstall ?? row.forceInstall;
   const failure = forced && ["failed", "restored"].includes(report?.phase) && installationError(report.reason);
-  if (!local) return { badge: msg("notInstalled"), label: failure || msg(forced ? "pendingForcedInstall" : "notInstalled"), canInstall: !forced && !report?.resumable };
+  if (inventory?.status !== "ready" || inventory.data?.listing !== listing)
+    return { badge: "statusUnconfirmed2", hint: failure, label: inventory?.status === "error" ? msg("couldNotReadLocalInstallationStatusRefresh") : msg("loadingLocalInstallationStatus") };
+  const local = inventory.data.items.find(pkg => pkg.packageName === row.packageName);
+  if (!local) return { badge: failure ? "pluginInstallFailed" : "notInstalled", label: msg(forced && !failure ? "pendingForcedInstall" : "notInstalled"), hint: failure, canInstall: !forced && !report?.resumable };
   const managed = local.nativeIdentity && report?.nativeIdentity === local.nativeIdentity && installedVersion(report) &&
     report.packageName === local.packageName && report.packageVersion === local.packageVersion ? report : null;
   const update = managed && managed.versionId !== row.versionId && isPluginUpgrade(local.packageVersion, row.packageVersion) &&
     !managed.resumable && managed.observed !== "restart-required";
+  // 企业安装回执和本地运行状态是两件事。同名个人包仍归成员管理，不能据此把企业安装标成成功。
   let hint = local.runningVia?.length ? msg("usedBy") + local.runningVia.join(displayLocale().startsWith("zh") ? "、" : ", ") : null;
-  if (managed?.ownership === "reconfirm") hint = msg("enterpriseRecordChanged");
+  if (failure) hint = failure;
+  else if (forced && managed?.ownership === "managed")
+    hint = msg(managed.observed === "restart-required" ? "changesArePendingRestartTheWorkspaceManually" : "forcedPluginHint");
+  else if (managed?.ownership === "reconfirm") hint = msg("enterpriseRecordChanged");
   else if (!managed && !hint) {
     if (observationStatus === "loading") hint = msg("checkingEnterpriseRecord");
     else if (observationStatus === "error" || observationStatus === "unavailable") hint = msg("enterpriseRecordUnavailable");
@@ -29,13 +33,12 @@ function localInstallation(row, inventory, listing, report, observationStatus) {
   const status = managed ? installationStatus({ ...managed, ...local, nativeEnabled: local.enabled,
     observed: managed.observed === "restart-required" ? "restart-required" : local.observed }) : runtimeStatus(local);
   return {
-    badge: forced && managed?.ownership === "managed" ? msg("defaultInstall") : update ? msg("upgradeAvailable") : msg("installed"),
+    badge: failure && !managed ? "pluginInstallFailed" : forced && managed?.ownership === "managed" ? "defaultInstall" : update ? "upgradeAvailable" : "installed",
     label: msg("local") + (local.packageVersion ? "v" + local.packageVersion : msg("versionUnconfirmed")) + " · " + status,
     managed,
     canInstall: !forced && !!update,
     canUninstall: !forced && managed?.ownership === "managed" && (!managed.resumable || managed.observed === "restart-required"),
-    hint: forced && managed?.ownership === "managed"
-      ? failure || msg(managed.observed === "restart-required" ? "changesArePendingRestartTheWorkspaceManually" : "forcedPluginHint") : hint,
+    hint,
   };
 }
 
@@ -284,7 +287,8 @@ export function Catalog({ api, connection, actions }) {
             { className: "mp-heading" },
             h("span", { className: "mp-icon" }, h(ResourceIcon, { name: "layers", size: 25 })),
             h("div", null, h("h3", null, row.name), h("div", { className: "mp-package" }, row.packageName)),
-            h("span", { className: "mp-tag" + (installation.badge === msg("upgradeAvailable") ? " mp-tag-warning" : installation.badge === msg("installed") ? " mp-tag-success" : "") }, installation.badge),
+            h("span", { className: "mp-tag" + (installation.badge === "upgradeAvailable" || installation.badge === "pluginInstallFailed"
+              ? " mp-tag-warning" : installation.badge === "installed" ? " mp-tag-success" : "") }, msg(installation.badge)),
           ),
           h("p", { className: "mp-description" }, row.definition.description),
           h("div", { className: "mp-meta" }, h("span", null, "v", row.packageVersion), h("span", null, msg("compatibleDSH2"), row.definition.dshRange)),

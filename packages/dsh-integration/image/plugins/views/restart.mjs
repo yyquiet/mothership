@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useRef, useState, useSyncExternalStore }
 import { displayLocale, subscribeLocale } from "../../locale.mjs";
 import { RestartDialog } from "../../workbench/restart.mjs";
 
-// 只重试提示前的只读查询。鉴权失败、无效响应及用户确认后的请求均不重放。
+// 只重试待办查询，绝不自动重放重启请求。
 const retryDelays = [1000, 2000, 4000];
 function restartRetryDelay(error, attempt) {
   if (error?.status === 401 || error?.status === 403) return;
@@ -50,14 +50,23 @@ export function PluginRestartPrompt({ api, actions, connection, remote }) {
         const target = { binding: api.currentBinding(), plugins: operations };
         shown.current = displayed;
         const verifyPlugins = async signal => {
-          const latest = await actions.pendingRestarts(AbortSignal.any([signal, AbortSignal.timeout(10000)]));
-          if (signal.aborted || generation.getSnapshot()?.id !== id) return false;
-          // 一次重启会应用整批更改。增减、换版都须重新确认，不能把仍有效的项当成用户已取消。
-          if (latest.length === displayed.size && latest.every(operation => displayed.has(operation.id))) return true;
-          if (latest.length) {
-            shown.current = new Set();
-            schedule();
+          // 主动取消不进入复核。复核失败不能当作取消，等错误弹窗关闭后重新读取当前连接的待办。
+          let latest;
+          try {
+            latest = await actions.pendingRestarts(AbortSignal.any([signal, AbortSignal.timeout(10000)]));
+          } catch (error) {
+            if (!signal.aborted) {
+              shown.current = new Set();
+              if (error?.status !== 401 && error?.status !== 403) schedule();
+            }
+            throw error;
           }
+          if (signal.aborted) return false;
+          const changed = generation.getSnapshot()?.id !== id;
+          if (!changed && latest.length === displayed.size && latest.every(operation => displayed.has(operation.id))) return true;
+          // 旧连接即使返回空列表也不能代表新连接。增减、换版均须重新确认整批操作。
+          shown.current = new Set();
+          if (changed || latest.length) schedule();
           return false;
         };
         setPrompt(previous => previous ?? { target, verifyPlugins });

@@ -1,4 +1,5 @@
 import { installerFixture } from "./installer-fixture.mjs";
+import { bundleName, packBundle } from "./plugin-bundle-fixture.mjs";
 import { createLedger } from "../image/plugin-ledger.mjs";
 import { guardNative } from "../image/plugins/native-policy.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -570,7 +571,7 @@ test("空账本自动安装、重新启用、升级；原生与托管入口同�
   f.required = f.publish();
   const native = { ...f.manager, setPluginEnabled: async () => f.calls.push("component"), updateBundle: async () => f.calls.push("update") };
   const origin = new AsyncLocalStorage();
-  const undo = guardNative(native, f.service, origin);
+  const undo = guardNative(native, f.service, origin, { dir: f.root, cwd: f.root });
   const remove = f.manager.removeBundle;
   f.manager.removeBundle = () => origin.run(true, async () => {
     if ((await native.listBundles())[0].removable === false) return { application: "failed", error: { code: "not-removable" } };
@@ -605,6 +606,40 @@ test("空账本自动安装、重新启用、升级；原生与托管入口同�
   expect(await f.service.inventory()).toEqual([]);
   undo();
   expect(native.removeBundle).toBe(remove);
+});
+
+test("原生安装按清单而非路径保护默认安装包，允许其他包和解除后的重装", async () => {
+  const f = await fixture({ required: true, packageName: bundleName });
+  f.policyReply = answer;
+  f.required = f.publish();
+  await f.service.syncPolicy();
+  const archive = await packBundle(join(f.root, "personal"));
+  const calls = [];
+  const installBundle = async (spec, options) => {
+    calls.push([spec, options]);
+    return { application: "applied" };
+  };
+  const native = { ...f.manager, installBundle, setPluginEnabled: f.manager.setBundleEnabled,
+    updateBundle(name, version) { return this.installBundle(`${name}@${version}`); } };
+  const undo = guardNative(native, f.service, new AsyncLocalStorage(), { dir: f.root, cwd: join(f.root, "personal") });
+  for (const spec of [archive, `file:${archive}`, "./fixture.tgz", "file:personal/fixture.tgz", "link:./package", bundleName, `${bundleName}@2.0.0`]) {
+    expect(await native.installBundle(spec)).toMatchObject({ changed: false, application: "failed", stage: "install", error: { code: "management-required" } });
+  }
+  const corrupt = join(f.root, "broken.tgz");
+  await writeFile(corrupt, "not an archive");
+  expect(await native.installBundle(corrupt)).toMatchObject({ application: "failed", error: { code: "invalid-spec" } });
+  expect(calls).toEqual([]);
+  const other = join(f.root, "other");
+  await mkdir(other);
+  await writeFile(join(other, "package.json"), JSON.stringify({ name: "@team/other" }));
+  const options = { requestId: randomUUID() };
+  await native.installBundle(other, options);
+  await native.updateBundle("@team/other", "2.0.0");
+  f.required = null;
+  await native.installBundle(archive, options);
+  expect(calls).toEqual([[other, options], ["@team/other@2.0.0", undefined], [archive, options]]);
+  undo();
+  expect(native.installBundle).toBe(installBundle);
 });
 
 test("默认安装不能覆盖同名个人安装，也不能在下载期间撤销后继续安装", async () => {

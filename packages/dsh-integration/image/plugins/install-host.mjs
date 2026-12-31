@@ -38,7 +38,7 @@ export class InstallHost extends TypertRemoteService {
         return [stat.dev, stat.ino, stat.birthtimeNs].join("/");
       },
     });
-    ctx.effect(() => guardNative(native, this.installer, origin));
+    ctx.effect(() => guardNative(native, this.installer, origin, ctx.profileContext));
     const wake = startPolicySync(async signal => {
       // 只换待确认版本时不会发生原生写入，主动通知已打开的工作台重新读取。
       if (await this.installer.syncPolicy(signal) && !signal.aborted)
