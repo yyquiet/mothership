@@ -1,5 +1,7 @@
 import { installerFixture } from "./installer-fixture.mjs";
 import { createLedger } from "../image/plugin-ledger.mjs";
+import { guardNative } from "../image/plugins/native-policy.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile, link } from "node:fs/promises";
@@ -560,6 +562,348 @@ test("a reopened Host can resume a recovery interrupted immediately after its re
     observed: "running",
     policy: "allowed",
   });
+});
+
+test("空账本自动安装、重新启用、升级；原生与托管入口同样受限，解除不卸载", async () => {
+  const f = await fixture({ required: true });
+  f.policyReply = answer;
+  f.required = f.publish();
+  const native = { ...f.manager, setPluginEnabled: async () => f.calls.push("component"), updateBundle: async () => f.calls.push("update") };
+  const origin = new AsyncLocalStorage();
+  const undo = guardNative(native, f.service, origin);
+  const remove = f.manager.removeBundle;
+  f.manager.removeBundle = () => origin.run(true, async () => {
+    if ((await native.listBundles())[0].removable === false) return { application: "failed", error: { code: "not-removable" } };
+    return remove();
+  });
+  await f.service.syncPolicy();
+  await f.service.syncPolicy();
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+  const [installed] = await f.service.observations();
+  expect(installed).toMatchObject({ forceInstall: true, observed: "running" });
+  expect(await native.listBundles()).toMatchObject([{ removable: false, readOnlyReason: "management-required" }]);
+  expect(await native.listPlugins()).toMatchObject([{ readOnlyReason: "management-required" }]);
+  expect((await native.removeBundle(f.packageName)).application).toBe("failed");
+  expect((await native.setBundleEnabled(f.packageName, false)).application).toBe("failed");
+  expect((await native.setPluginEnabled("entry", false)).application).toBe("failed");
+  expect((await native.updateBundle(f.packageName, "2.0.0")).result.application).toBe("failed");
+  await expect(f.service.setEnabled({ ...f.required, enabled: false, automatic: true })).rejects.toThrow("force-install");
+  await expect(f.service.uninstall(installed)).rejects.toThrow("force-install");
+  f.selection(false);
+  await f.service.syncPolicy();
+  expect(f.calls).toEqual(["install:1.0.0", "on", "on"]);
+  f.required = f.publish("1.1.0");
+  await f.service.syncPolicy();
+  expect(f.calls.slice(-4)).toEqual(["off", "remove", "install:1.1.0", "on"]);
+  f.required = null;
+  await f.service.syncPolicy();
+  const [normal] = await f.service.observations();
+  expect(normal).toMatchObject({ forceInstall: false, observed: "running", packageVersion: "1.1.0" });
+  await expect(f.service.uninstall(installed)).rejects.toThrow("local-changed");
+  expect((await f.service.uninstall(normal)).observed).toBe("missing");
+  await f.service.syncPolicy();
+  expect(await f.service.inventory()).toEqual([]);
+  undo();
+  expect(native.removeBundle).toBe(remove);
+});
+
+test("强制策略不能覆盖同名个人安装，也不能在下载期间撤销后继续安装", async () => {
+  const f = await fixture({ required: true });
+  f.required = f.publish();
+  f.personal();
+  await f.service.syncPolicy();
+  expect(f.calls).toEqual([]);
+  expect((await f.service.protectedPackages(await f.manager.listBundles(), true)).size).toBe(0);
+  const g = await fixture({ required: true, download() { g.required = null; } });
+  g.required = g.publish();
+  await g.service.syncPolicy();
+  expect(g.calls).toEqual([]);
+});
+
+test("强制更新遇到错误制品保留旧包，失权优先停用，再授权后重新启用", async () => {
+  const f = await fixture({ required: true });
+  const old = f.required = f.publish();
+  f.policyReply = answer;
+  await f.service.syncPolicy();
+  f.required = f.publish("1.1.0");
+  f.download = Buffer.from("invalid");
+  await f.service.syncPolicy();
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+  f.required = null;
+  f.policyReply = req => answer(req, false);
+  await f.service.syncPolicy();
+  expect(f.calls.at(-1)).toBe("off");
+  f.required = old;
+  f.policyReply = answer;
+  await f.service.syncPolicy();
+  expect(f.calls.at(-1)).toBe("on");
+});
+
+test("无热更新时移除旧包的重启请求与新包安装合并，不在旧包缺失时卡住", async () => {
+  const f = await fixture({ required: true });
+  f.policyReply = answer;
+  f.required = f.publish();
+  await f.service.syncPolicy();
+  f.required = f.publish("1.1.0");
+  f.restart = true;
+  await f.service.syncPolicy();
+  f.selection(false);
+  const remove = f.manager.removeBundle;
+  f.manager.removeBundle = async () => {
+    await remove();
+    return { application: "restart-required", restartReason: "no-hmr" };
+  };
+  const boot = f.reboot();
+  await boot.syncPolicy();
+  expect((await boot.observations())[0]).toMatchObject({ observed: "restart-required", packageVersion: "1.1.0" });
+  expect(await boot.pendingRestarts()).toMatchObject([{ id: (await boot.observations())[0].operationId, version: "1.1.0", reason: "update" }]);
+  f.selection(true);
+  const next = f.reboot();
+  await next.syncPolicy();
+  expect((await next.observations())[0]).toMatchObject({ observed: "running", phase: "done", packageVersion: "1.1.0" });
+  expect(f.calls).toEqual(["install:1.0.0", "on", "off", "remove", "install:1.1.0", "on"]);
+});
+
+test("原生热加载成功或待生效的包已被个人包替换时，不提示重启", async () => {
+  const f = await fixture({ required: true });
+  f.policyReply = answer;
+  f.required = f.publish();
+  await f.service.syncPolicy();
+  expect(await f.service.pendingRestarts()).toEqual([]);
+  f.required = f.publish("1.1.0");
+  f.restart = true;
+  await f.service.syncPolicy();
+  expect(await f.service.pendingRestarts()).toMatchObject([{ id: (await f.service.observations())[0].operationId,
+    name: "周报助手", reason: "stop", activeVersion: "1.0.0", version: "1.1.0" }]);
+  f.personal();
+  expect(await f.service.pendingRestarts()).toEqual([]);
+});
+
+test("强制安装无法热加载时保持待生效，重复同步不重装，工作台下次启动后续办", async () => {
+  const f = await fixture({ required: true });
+  f.policyReply = answer;
+  f.required = f.publish();
+  const install = f.manager.installBundle;
+  f.manager.installBundle = async (...args) => {
+    await install(...args);
+    return { application: "restart-required", restartReason: "no-hmr" };
+  };
+  f.restart = true;
+  await f.service.syncPolicy();
+  expect((await f.service.observations())[0].observed).toBe("restart-required");
+  await f.service.syncPolicy();
+  await f.service.syncPolicy();
+  const [pending] = await f.service.observations();
+  expect(pending).toMatchObject({ phase: "waiting-restart", observed: "restart-required", forceInstall: true });
+  expect(await f.service.pendingRestarts()).toEqual([{ id: pending.operationId, name: "周报助手", reason: "enable",
+    activeVersion: "1.0.0", version: "1.0.0" }]);
+  const previous = f.required;
+  f.required = null;
+  expect(await f.service.pendingRestarts()).toEqual([]);
+  f.required = f.publish("1.1.0");
+  expect(await f.service.pendingRestarts()).toEqual([]);
+  f.required = previous;
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+  f.restart = false;
+  f.selection(true);
+  const boot = f.reboot();
+  expect(await boot.pendingRestarts()).toEqual([]);
+  await boot.syncPolicy();
+  expect((await boot.observations())[0]).toMatchObject({ observed: "running", phase: "done" });
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+});
+
+test("待重启时连续发布新版：旧确认失效，每版只唤醒一次，重启后只装最新目标", async () => {
+  const f = await fixture({ required: true });
+  f.policyReply = answer;
+  f.required = f.publish();
+  f.restart = true;
+  await f.service.syncPolicy();
+  const [original] = await f.service.pendingRestarts();
+  f.required = f.publish("1.1.0");
+  expect(await f.service.pendingRestarts()).toEqual([]);
+  expect(await f.service.syncPolicy()).toBe(true);
+  const [next] = await f.service.pendingRestarts();
+  expect(next).toMatchObject({ reason: "continue", version: "1.1.0" });
+  expect(next.id).not.toBe(original.id);
+  expect(await f.service.syncPolicy()).toBe(false);
+  expect(await f.service.pendingRestarts()).toEqual([next]);
+  f.required = f.publish("1.2.0");
+  expect(await f.service.syncPolicy()).toBe(true);
+  const [latest] = await f.service.pendingRestarts();
+  expect(latest.version).toBe("1.2.0");
+  expect([original.id, next.id]).not.toContain(latest.id);
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+  f.restart = false;
+  f.selection(true);
+  const boot = f.reboot();
+  await boot.syncPolicy();
+  expect(f.calls.slice(2)).toEqual(["off", "remove", "install:1.2.0", "on"]);
+  expect((await boot.observations())[0]).toMatchObject({ versionId: f.required.versionId, observed: "running", phase: "done" });
+  expect(await boot.pendingRestarts()).toEqual([]);
+});
+
+test("停用旧包等待重启时换版，保留旧包作恢复基线，不再安装过期候选版", async () => {
+  const f = await fixture({ required: true });
+  f.policyReply = answer;
+  f.required = f.publish();
+  await f.service.syncPolicy();
+  f.required = f.publish("1.1.0");
+  f.restart = true;
+  await f.service.syncPolicy();
+  const [previous] = await f.service.pendingRestarts();
+  f.required = f.publish("1.2.0");
+  await f.service.syncPolicy();
+  const [current] = await f.service.pendingRestarts();
+  expect(current).toMatchObject({ reason: "stop", version: "1.2.0" });
+  expect(current.id).not.toBe(previous.id);
+  f.selection(false);
+  f.restart = false;
+  const boot = f.reboot();
+  await boot.syncPolicy();
+  expect(f.calls).toEqual(["install:1.0.0", "on", "off", "remove", "install:1.2.0", "on"]);
+  expect((await boot.observations())[0].observed).toBe("running");
+});
+
+test.each([true, false])("旧版撤回仍可确认停用并安装已授权新版，原来是否在等重启：%s", async waiting => {
+  const f = await fixture({ required: true });
+  f.policyReply = answer;
+  const old = f.required = f.publish();
+  f.restart = waiting;
+  await f.service.syncPolicy();
+  const [before] = await f.service.pendingRestarts();
+  f.restart = true;
+  f.required = f.publish("1.1.0");
+  f.denied = old.versionId;
+  f.policyReply = req => answer(req, req.items[0].versionId !== f.denied);
+  expect(await f.service.syncPolicy()).toBe(true);
+  const [pending] = await f.service.pendingRestarts();
+  expect(pending).toMatchObject({ name: "周报助手", activeVersion: "1.0.0", version: "1.1.0", reason: "unavailable" });
+  expect(pending.id).not.toBe(before?.id);
+  expect(await f.service.syncPolicy()).toBe(false);
+  expect(await f.service.pendingRestarts()).toEqual([pending]);
+  const next = f.required;
+  f.required = null;
+  expect(await f.service.pendingRestarts()).toEqual([]);
+  f.required = next;
+  f.selection(false);
+  f.restart = false;
+  const boot = f.reboot();
+  await boot.syncPolicy();
+  expect(f.calls).toEqual(["install:1.0.0", "on", "off", "remove", "install:1.1.0", "on"]);
+  expect((await boot.observations())[0]).toMatchObject({ versionId: next.versionId, phase: "done", observed: "running", policy: "allowed" });
+});
+
+test.each(["allowed", "denied", "disabled", "restart"])("接管时下载失败只恢复原先启用且仍授权的旧包：%s", async state => {
+  const f = await fixture({ required: true });
+  f.policyReply = answer;
+  const old = f.required = f.publish();
+  await f.service.syncPolicy();
+  f.required = f.publish("1.1.0");
+  if (state === "disabled") {
+    f.selection(false);
+    const save = f.ledger.save;
+    f.ledger.save = async row => {
+      await save(row);
+      if (row.phase === "removing") throw Object.assign(Error("interrupted"), { code: "stale-operation" });
+    };
+    await f.service.syncPolicy();
+    f.ledger.save = save;
+  } else {
+    f.restart = true;
+    await f.service.syncPolicy();
+    f.selection(false);
+  }
+  const count = f.calls.length;
+  f.required = f.publish("1.2.0");
+  f.restart = state === "restart";
+  if (state === "denied") {
+    f.denied = old.versionId;
+    f.policyReply = req => answer(req, false);
+  }
+  f.download = Buffer.from("invalid");
+  const boot = f.reboot();
+  await boot.syncPolicy();
+  const [result] = await boot.observations();
+  expect(result.versionId).toBe(old.versionId);
+  if (state === "denied" || state === "disabled") {
+    expect(f.calls.slice(count)).toEqual([]);
+    expect(result.observed).toBe("disabled");
+  } else if (state === "restart") {
+    expect(result).toMatchObject({ observed: "restart-required", recovering: true });
+    await boot.syncPolicy();
+    expect(await boot.pendingRestarts()).toMatchObject([{ reason: "restore", activeVersion: "1.0.0", version: "1.2.0" }]);
+    f.selection(true);
+    await f.reboot().syncPolicy();
+    expect((await f.ledger.get(f.resourceId)).phase).toBe("restored");
+  } else {
+    expect(f.calls.slice(count)).toEqual(["on"]);
+    expect(result).toMatchObject({ phase: "restored", observed: "running", userEnabled: true });
+  }
+});
+
+test.each(["checking", "prepared"])("强制安装在 %s 中断，重启时直接接管新版本", async phase => {
+  const f = await fixture({ required: true });
+  f.required = f.publish();
+  const save = f.ledger.save;
+  // 模拟进程退出后不再有任何写入，避免普通异常清理覆盖最后一个持久化检查点。
+  let stopped = false;
+  f.ledger.save = async row => {
+    if (!stopped) await save(row);
+    if (row.phase === phase) stopped = true;
+    if (stopped) throw Error("simulated process exit");
+  };
+  await f.service.syncPolicy();
+  f.ledger.save = save;
+  expect((await f.ledger.get(f.resourceId)).phase).toBe(phase);
+  f.required = f.publish("1.1.0");
+  const boot = f.reboot();
+  await boot.syncPolicy();
+  expect(f.calls).toEqual(["install:1.1.0", "on"]);
+  expect((await boot.observations())[0]).toMatchObject({ versionId: f.required.versionId, phase: "done", observed: "running" });
+});
+
+test("旧版已移除但回执丢失时换版，先恢复受信旧包再跟进最新版本", async () => {
+  const f = await fixture({ required: true });
+  f.policyReply = answer;
+  f.required = f.publish();
+  await f.service.syncPolicy();
+  f.required = f.publish("1.1.0");
+  f.lostRemove = true;
+  await f.service.syncPolicy();
+  expect((await f.ledger.get(f.resourceId)).phase).toBe("uncertain");
+  f.required = f.publish("1.2.0");
+  const boot = f.reboot();
+  await boot.syncPolicy();
+  expect((await boot.observations())[0]).toMatchObject({ phase: "restored", packageVersion: "1.0.0", observed: "running" });
+  await boot.syncPolicy();
+  expect((await boot.observations())[0]).toMatchObject({ phase: "done", packageVersion: "1.2.0", observed: "running" });
+  expect(f.calls).not.toContain("install:1.1.0");
+});
+
+test.each(["managed", "personal", "unsealed"])("中断的首次安装换版只接管有指纹的受管包：%s", async ownership => {
+  const f = await fixture({ required: true });
+  f.policyReply = answer;
+  f.required = f.publish();
+  f.lost = true;
+  await f.service.syncPolicy();
+  const row = await f.ledger.get(f.resourceId);
+  expect(row.phase).toBe("uncertain");
+  if (ownership === "personal") f.personal();
+  if (ownership === "unsealed") {
+    delete row.target.identity;
+    await f.ledger.save(row);
+  }
+  const source = f.source();
+  f.required = f.publish("1.1.0");
+  const boot = f.reboot();
+  await boot.syncPolicy();
+  if (ownership === "managed") {
+    expect((await boot.observations())[0]).toMatchObject({ versionId: f.required.versionId, observed: "running" });
+  } else {
+    expect(f.source()).toBe(source);
+    expect(f.calls).toEqual(["install:1.0.0"]);
+  }
 });
 
 function answer(request, allowed = true) {

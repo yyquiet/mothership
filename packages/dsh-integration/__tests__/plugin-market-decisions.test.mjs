@@ -9,7 +9,7 @@ const react = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 let snapshot;
 const serverReact = { ...react, useSyncExternalStore: () => snapshot };
-function component(file, renderer = serverReact) {
+function component(file, renderer = serverReact, globals = {}) {
   const output = buildSync({
     entryPoints: [fileURLToPath(new URL("../image/plugins/views/" + file + ".mjs", import.meta.url))],
     bundle: true,
@@ -20,14 +20,127 @@ function component(file, renderer = serverReact) {
   });
   const module = { exports: {} };
   // Intranet HTTP exposes getRandomValues but may omit randomUUID.
-  new Function("require", "module", "exports", "crypto", output.outputFiles[0].text)(
+  new Function("require", "module", "exports", "crypto", ...Object.keys(globals), output.outputFiles[0].text)(
     (id) => (id === "react" ? renderer : require(id)),
     module,
     module.exports,
     { getRandomValues: crypto.getRandomValues.bind(crypto) },
+    ...Object.values(globals),
   );
   return module.exports;
 }
+// 隔离组件的时钟和浏览器事件，不修改并行测试使用的全局对象。
+function restartPrompt(read) {
+  let pending, prompt, changed, dispose;
+  const { PluginRestartPrompt } = component("restart", {
+    ...serverReact,
+    useRef: current => ({ current }),
+    useState: () => [null, update => { prompt = update(prompt); }],
+    useEffect: effect => { dispose = effect(); },
+  }, {
+    document: Object.assign(new EventTarget(), { querySelector: () => null }),
+    window: new EventTarget(), navigator: { onLine: true },
+    setTimeout: (run, delay) => { pending = { run, delay }; return pending; },
+    clearTimeout: timer => { if (pending === timer) pending = undefined; },
+  });
+  PluginRestartPrompt({
+    connection: { generation: { getSnapshot: () => ({ id: 1 }), subscribe: () => () => {} } },
+    remote: { $on: (_, handler) => { changed = handler; return () => {}; } },
+    api: { installed: async () => [], currentBinding: () => "binding" },
+    actions: { pendingRestarts: read },
+  });
+  return {
+    changed, dispose,
+    close() { prompt = null; },
+    get prompt() { return prompt; },
+    get delay() { return pending?.delay; },
+    async tick() {
+      const { run } = pending;
+      pending = undefined;
+      await run();
+    },
+  };
+}
+
+test("网络中断、超时和服务端失败后无需新事件即可提示，旧确认不接受新版", async () => {
+  const errors = [{ transport: true }, new DOMException("timeout", "TimeoutError"), { error: "runtime-unavailable", status: 503 }];
+  let operations = [{ id: "old" }];
+  const view = restartPrompt(async () => {
+    if (errors.length) throw errors.shift();
+    return operations;
+  });
+  for (const delay of [1000, 2000, 4000]) {
+    await view.tick();
+    expect(view.delay).toBe(delay);
+    expect(view.prompt).toBeUndefined();
+  }
+  await view.tick();
+  operations = [{ id: "new" }];
+  expect(await view.prompt.verifyPlugins(new AbortController().signal)).toBe(false);
+  view.close();
+  await view.tick();
+  expect(view.prompt.target.plugins).toEqual(operations);
+  expect(view.delay).toBeUndefined();
+  view.dispose();
+});
+
+test("两项待办解除一项后只重新询问剩余项，取消不重复弹窗", async () => {
+  const a = { id: "a", name: "A" }, b = { id: "b", name: "B" };
+  let active = [a, b];
+  const view = restartPrompt(async () => active);
+  const { signal } = new AbortController();
+  await view.tick();
+  expect(view.prompt.target.plugins).toEqual([a, b]);
+  active = [b];
+  expect(await view.prompt.verifyPlugins(signal)).toBe(false);
+  view.close();
+  await view.tick();
+  expect(view.prompt.target.plugins).toEqual([b]);
+  expect(await view.prompt.verifyPlugins(signal)).toBe(true);
+  view.close();
+  view.changed();
+  await view.tick();
+  expect(view.prompt).toBeNull();
+  view.dispose();
+});
+
+test("确认时新增插件也要重新询问，顺序变化不影响确认，全部解除不再弹窗", async () => {
+  const a = { id: "a" }, b = { id: "b" };
+  let active = [a];
+  const view = restartPrompt(async () => active);
+  const { signal } = new AbortController();
+  await view.tick();
+  active = [a, b];
+  expect(await view.prompt.verifyPlugins(signal)).toBe(false);
+  view.close();
+  await view.tick();
+  active = [b, a];
+  expect(await view.prompt.verifyPlugins(signal)).toBe(true);
+  active = [];
+  expect(await view.prompt.verifyPlugins(signal)).toBe(false);
+  expect(view.delay).toBeUndefined();
+  view.dispose();
+});
+
+test("提示重试有上限，新事件恢复检查，鉴权拒绝和卸载不再重试", async () => {
+  let error = new TypeError("offline");
+  const view = restartPrompt(async () => { throw error; });
+  for (let i = 0; i < 4; i++) await view.tick();
+  expect(view.delay).toBeUndefined();
+  for (const status of [401, 403]) {
+    error = { status };
+    view.changed();
+    await view.tick();
+    expect(view.delay).toBeUndefined();
+  }
+  error = { status: 503 };
+  view.changed();
+  await view.tick();
+  expect(view.delay).toBe(1000);
+  view.dispose();
+  expect(view.delay).toBeUndefined();
+});
+
 const { InstalledActions } = component("installed");
 const { Catalog } = component("catalog");
 const { InstallConfirm, InstallFacts, installVersion } = component("confirm");

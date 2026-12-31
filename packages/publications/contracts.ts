@@ -14,6 +14,8 @@ export type SystemResource<Stamp = string> = {
   key: string;
   name: string;
   enabled: boolean;
+  /** 仅企业插件返回，独立于使用授权和上架状态。 */
+  forceInstall?: boolean;
   organizationIds: OrganizationIds;
   userIds?: string[];
   revision: number;
@@ -49,7 +51,7 @@ export type SystemPublication<Definition, Stamp = string> = {
 };
 
 /** Audited changes to platform resources and their releases. */
-export type SystemPublicationOperation = "create" | "saveDraft" | "copyDraft" | "publish" | "organizations" | "enabled" | "withdraw" | "restore" | "deleteDraft" | "delete" | "sourceUpdate";
+export type SystemPublicationOperation = "create" | "saveDraft" | "copyDraft" | "publish" | "organizations" | "enabled" | "forceInstall" | "withdraw" | "restore" | "deleteDraft" | "delete" | "sourceUpdate";
 
 /** Non-secret facts captured at the time of an administrative change, never reconstructed from current policy. */
 export type SystemPublicationEventDetails = {
@@ -57,6 +59,7 @@ export type SystemPublicationEventDetails = {
   organizationIds?: OrganizationIds;
   userIds?: string[];
   enabled?: boolean;
+  forceInstall?: boolean;
   versionNumber?: number;
   draftRevision?: number;
 };

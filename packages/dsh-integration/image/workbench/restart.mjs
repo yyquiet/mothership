@@ -61,8 +61,24 @@ async function readUpdateStatus(binding, signal, local) {
   return status;
 }
 
+// 只翻译阶段和说明，插件名称、目标版本来自此次确认绑定的已授权清单。
+const pluginReasons = {
+  enable: "pluginRestartEnable",
+  update: "pluginRestartUpdate",
+  stop: "pluginRestartStop",
+  unavailable: "pluginRestartUnavailable",
+  continue: "pluginRestartContinue",
+  restore: "pluginRestartRestore",
+};
+function PluginChanges({ plugins }) {
+  return h("ul", { className: "ms-dsh-restart-plugins", tabIndex: 0, "aria-label": msg("pluginRestartChanges") },
+    plugins.map(({ id, name, version, activeVersion, reason }) => h("li", { key: id },
+      h("div", null, h("strong", null, h("bdi", null, name)), h("span", { dir: "ltr" }, "v", version)),
+      h("div", null, msg(pluginReasons[reason], { v0: activeVersion })))));
+}
+
 /** Pins both the restart confirmation and the observed result to the member's exact instance. */
-export function RestartDialog({ target, consoleUrl, onClose }) {
+export function RestartDialog({ target, consoleUrl, onClose, verifyPlugins }) {
   const dialog = useRef(null), observation = useRef(null), submitting = useRef(false);
   const heading = useId();
   const source = target.workbench?.source;
@@ -71,7 +87,12 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
   const [phase, setPhase] = useState(null);
   const [error, setError] = useState("");
   const [recover, setRecover] = useState(false);
-  useLayoutEffect(() => { dialog.current.showModal(); }, []);
+  const cancel = useRef(null);
+  useLayoutEffect(() => {
+    dialog.current.showModal();
+    // 原生对话框先聚焦可滚动的插件列表，打开后将键盘焦点放回非破坏性操作。
+    cancel.current?.focus();
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     observation.current = controller;
@@ -95,12 +116,13 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
         if (!controller.signal.aborted) setError(() => reason.render ?? (() => msg("couldNotCheckForDSHUpdatesReopen")));
       }
     }
-    void check();
+    // 插件提示只重启当前 DSH，不检查或切换工作台运行包。
+    if (!verifyPlugins) void check();
     return () => controller.abort();
-  }, [target, local, source]);
+  }, [target, local, source, verifyPlugins]);
 
   const busy = !!phase;
-  const ready = status !== undefined;
+  const ready = !!verifyPlugins || status !== undefined;
   const outcome = status === null ? msg("remoteUpdatesAreUnavailableIfYourLauncher")
     : status && dshUpdateOutcome(status, source);
   const update = dshUpdateAvailable(status);
@@ -112,6 +134,10 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
     setPhase(update ? "preparing" : "restarting");
     try {
       if (!update) {
+        if (verifyPlugins) {
+          const pending = await verifyPlugins(signal).catch(() => { throw problem(() => msg("pluginRestartCheckFailed")); });
+          if (!pending) throw problem(() => msg("pluginRestartNoLongerNeeded"));
+        }
         const response = await boundRequest(dshWorkbenchRestartPath, target.binding, signal, "POST", undefined, 60_000);
         if (!response.ok) throw await failureMessage(response, "restart");
         if (response.status !== 200 || await boundResult(response, target.binding) !== null) throw problem(() => unknownOutcome());
@@ -169,7 +195,8 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
   return h("dialog", { ref: dialog, onClose, className: "ms-dsh-restart-dialog", "aria-labelledby": heading,
       onCancel: event => { if (busy) event.preventDefault(); } },
     h("strong", { id: heading }, phase === "restarting" ? msg("restartingDSH") : update ? msg("updateAndRestartDSH") : msg("restartDSH")),
-    h("p", null, update ? packageLabel : `${target.organizationName} · ${target.name || target.email}`),
+    (!verifyPlugins || (!busy && !error)) && h("p", null, verifyPlugins ? msg("pluginRestartPrompt") : update ? packageLabel : `${target.organizationName} · ${target.name || target.email}`),
+    verifyPlugins && !error && !busy && h(PluginChanges, { plugins: target.plugins }),
     update && h("p", null, h("code", { dir: "ltr", title: status.runningSha256 + " → " + status.recommendedSha256,
       "aria-label": msg("currentVersionUpdatingTo", { v0: current, v1: next }) }, current + " → " + next)),
     !busy && !error && outcome && h("p", { role: "status" }, outcome),
@@ -184,7 +211,7 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
     busy && h("div", { className: "ms-dsh-restart-progress", "aria-hidden": true }),
     error && h("div", { role: "alert", style: { overflowWrap: "anywhere" } }, error()),
     !busy && h("div", { className: "ms-dsh-restart-actions" },
-      h("button", { type: "button", onClick: () => dialog.current.close() }, error ? msg("close") : msg("cancel")),
+      h("button", { type: "button", ref: verifyPlugins ? cancel : null, onClick: () => dialog.current.close() }, error ? msg("close") : msg("cancel")),
       recover && consoleUrl && h("a", { href: new URL("/workbench", consoleUrl).href }, msg("returnToMyWorkspace")),
       !error && ready && h("button", { type: "button", onClick: submit }, update ? msg("updateAndRestart") : msg("confirmRestart"))));
 }

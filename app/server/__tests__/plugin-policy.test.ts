@@ -4,6 +4,37 @@ import { pluginAgentFixture } from "./plugin-agent-fixture";
 import { test, expect } from "bun:test";
 import { catalogFixture, digest, testUrl } from "./plugin-catalog-fixture";
 
+test.skipIf(!testUrl)("强制安装只改变已授权成员的当前目标，修订冲突和越权写入不改变策略", async () => {
+  await using f = await catalogFixture();
+  const path = `/api/plugins/${f.entry.id}`;
+  const set = (forceInstall: boolean, revision: number, cookie = f.cookie) =>
+    f.request(f.app, path + "/force-install", { cookie, method: "PATCH", body: { forceInstall, revision } });
+  const required = async () => (await (await f.runtimeRequest("/required")).json()).data;
+  const rev = await f.revision();
+  expect((await f.store.get(f.actor, f.entry.id))?.forceInstall).toBe(false);
+  expect((await set(true, rev, await f.signInMember())).status).toBe(403);
+  expect((await (await set(true, rev)).json()).data).toMatchObject({ forceInstall: true, revision: rev + 1 });
+  expect((await set(false, rev)).status).toBe(409);
+  expect((await (await set(true, rev + 1)).json()).data.revision).toBe(rev + 1);
+  expect((await required()).items).toEqual([]);
+  await f.setGrants([f.scope.organizationId]);
+  expect(await required()).toEqual({ workspaceId: f.workspace.workspaceId, instanceId: f.workspace.instanceId,
+    items: [{ resourceId: f.entry.id, versionId: f.v1.id, name: f.v1.name, packageVersion: f.definition.packageVersion, sha256: f.definition.sha256 }] });
+  const draft = await f.store.saveDraft(f.actor, f.entry.id, { name: "New", definition: f.definition, revision: await f.revision() });
+  const next = await f.store.publishDraft(f.actor, f.entry.id, draft.revision);
+  await f.store.withdraw(f.actor, f.entry.id, f.v1.id, await f.revision());
+  expect((await required()).items).toEqual([{ resourceId: f.entry.id, versionId: next.id, name: "New",
+    packageVersion: f.definition.packageVersion, sha256: f.definition.sha256 }]);
+  await f.store.withdraw(f.actor, f.entry.id, next.id, await f.revision());
+  expect((await required()).items).toEqual([]);
+  expect((await set(false, await f.revision())).status).toBe(200);
+  const history = await f.request(f.app, path + "/history", { cookie: f.cookie });
+  expect((await history.json()).data.filter((e: { operation: string }) => e.operation === "forceInstall"))
+    .toMatchObject([{ details: { forceInstall: false } }, { details: { forceInstall: true } }]);
+  f.runtime("denied");
+  expect((await f.runtimeRequest("/required")).status).toBe(403);
+}, 30000);
+
 test.skipIf(!testUrl)(
   "exact installed versions survive publication updates and distinguish grant, withdrawal and failures",
   async () => {
@@ -119,6 +150,7 @@ test.skipIf(!testUrl)(
       });
     expect((await change(null)).status).toBe(200);
     expect((await change([f.scope.organizationId])).status).toBe(200);
+    await f.store.setForceInstall(f.actor, f.entry.id, true, await f.revision());
     const items = [{ resourceId: f.entry.id, versionId: v2.id }],
       body = { format: 1, generation: 2, requestDigest: digest(JSON.stringify(items)), items };
     for (const pin of pins) {
@@ -130,6 +162,7 @@ test.skipIf(!testUrl)(
         { kind: "plugin", versionId: v2.id, reason: "organization", organizationIds: [f.scope.organizationId] },
       ]);
       await grant([]);
+      expect((await (await f.runtimeRequest("/required")).json()).data.items).toEqual([]);
       const policy = await f.runtimeRequest("/policy", body);
       expect((await policy.json()).data).toMatchObject({ items: [{ reason: "dependency", allowed: false }] });
       expect((await f.runtimeRequest("/catalog/" + f.entry.id + "/versions/" + v2.id + "/download")).status).toBe(404);

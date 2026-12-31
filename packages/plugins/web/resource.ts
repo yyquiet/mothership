@@ -74,6 +74,9 @@ export function pluginAdminApi(api: BrowserApi) {
       const input: PluginRejectionInput = { submissionRevision: submission.revision, reason: reason.trim(), operationId };
       return api<PluginRejectionReply>(`${submissionsPath}/${submission.id}/reject`, "POST", input);
     },
+    setForceInstall(entry: PluginEntry, forceInstall: boolean) {
+      return api<PluginEntry>(`${pluginPath}/${entry.id}/force-install`, "PATCH", { forceInstall, revision: entry.revision });
+    },
     changeAvailability(entry: PluginEntry, action: PluginAvailabilityAction) {
       const base = `${pluginPath}/${entry.id}`;
       const revision = entry.revision;

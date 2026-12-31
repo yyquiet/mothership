@@ -9,6 +9,7 @@ export const systemResource = pgTable("system_resources", {
   key: text().notNull(),
   name: text().notNull(),
   enabled: boolean().notNull().default(false),
+  forceInstall: boolean("force_install").notNull().default(false),
   revision: integer().notNull().default(1),
   draft: jsonb().$type<SystemDraft<unknown>>(),
   currentVersionId: uuid("current_version_id").references((): AnyPgColumn => systemVersion.id),

@@ -75,7 +75,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     authorizeWrite: writer && hooks.authorizeWrite ? (entry: Entry<Draft, Definition>) => hooks.authorizeWrite!(writer, entry, connection) : undefined,
   });
   type Repository = ReturnType<typeof repository>;
-  const write = <Output>(actor: Actor, action: "write" | "grant" | "publish" | "enable", run: (store: Repository, connection: PostgresJsDatabase) => Promise<Output>) => {
+  const write = <Output>(actor: Actor, action: "write" | "grant" | "publish" | "enable" | "forceInstall", run: (store: Repository, connection: PostgresJsDatabase) => Promise<Output>) => {
     const permission = kind + "." + action;
     requirePublicationPermission(actor, permission);
     return systemPublicationTransaction(db, async (connection) => {
@@ -240,6 +240,16 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
         return find(store, id);
       });
     },
+    /** 只改变插件分发策略；不扩大 ACL、不发布版本，也不启用已停用的资源。 */
+    async setForceInstall(actor: Actor, id: string, forceInstall: boolean, revision: number) {
+      return write(actor, "forceInstall", async store => {
+        const entry = await find(store, id, revision);
+        if (entry.forceInstall === forceInstall) return entry;
+        await store.update(id, revision, { forceInstall });
+        await record(store, actor, id, "forceInstall", undefined, { forceInstall });
+        return find(store, id);
+      });
+    },
     async setEnabled(actor: Actor, id: string, enabled: boolean, revision: number) {
       return write(actor, "enable", async (store, connection) => {
         const entry = await find(store, id, revision);
@@ -344,7 +354,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     visibleHistory: (scope: ResourceScope, resourceId: string) => authorized(scope, (userId, member) => repository().published({ userId, member, resourceId, organizationId: scope.organizationId, includeWithdrawn: true })),
     /** Internal binding check also covers withdrawn versions. */
     versionOwner: (versionId: string) => repository().versionOwner(versionId),
-    current: (scope: ResourceScope) => authorized(scope, (userId, member) => repository().published({ userId, member, organizationId: scope.organizationId, current: true })),
+    current: (scope: ResourceScope, requiredOnly = false) => authorized(scope, (userId, member) => repository().published({ userId, member, organizationId: scope.organizationId, current: true, requiredOnly })),
     publishedTo: (scope: ResourceScope) => authorized(scope, (userId, member) => repository().published({ userId, member, organizationId: scope.organizationId })),
   };
 }

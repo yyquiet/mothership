@@ -71,6 +71,9 @@ export async function installerFixture(root, options = {}) {
     },
     instanceId: (f.instanceId = randomUUID()),
     policy: (req) => f.policyReply(req),
+    ...(options.required && { required: async () => ({ workspaceId, instanceId: f.instanceId, items: f.required ? [{
+      ...f.required, name: "周报助手", packageVersion: publications.get(f.required.versionId).definition.packageVersion,
+    }] : [] }) }),
     binding: "fixture-binding",
     exact: async (id, version) => {
       if (f.beforeExact) {
@@ -80,7 +83,7 @@ export async function installerFixture(root, options = {}) {
       }
       if (f.denied === version || f.withdrawn?.has(version))
         throw Object.assign(Error("denied"), { status: 404, code: "version-unavailable" });
-      return publications.get(version);
+      return { ...publications.get(version), forceInstall: f.required?.versionId === version };
     },
     download: async (id, version) => options.download?.(id, version) ?? new Response(f.download ?? publications.get(version).bytes),
     receipt: async (report, signal) => {

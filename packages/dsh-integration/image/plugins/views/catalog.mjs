@@ -5,13 +5,16 @@ import { ResourceIcon } from "../../resources/view.mjs";
 import { Button, Dialog, Empty, Feedback, installationStatus, pluginDate, reasonLabel, runtimeStatus, useMarketView } from "../view.mjs";
 
 import { InstallConfirm, installedVersion } from "./confirm.mjs";
+import { installationError } from "../install-actions.mjs";
 
 /** Enterprise receipts identify managed ownership; only the native inventory decides package presence. */
 function localInstallation(row, inventory, listing, report, observationStatus) {
   if (inventory?.status !== "ready" || inventory.data?.listing !== listing)
     return { badge: msg("statusUnconfirmed2"), label: inventory?.status === "error" ? msg("couldNotReadLocalInstallationStatusRefresh") : msg("loadingLocalInstallationStatus") };
   const local = inventory.data.items.find(pkg => pkg.packageName === row.packageName);
-  if (!local) return { badge: msg("notInstalled"), label: msg("notInstalled"), canInstall: !report?.resumable };
+  const forced = report?.forceInstall ?? row.forceInstall;
+  const failure = forced && ["failed", "restored"].includes(report?.phase) && installationError(report.reason);
+  if (!local) return { badge: msg("notInstalled"), label: failure || msg(forced ? "pendingForcedInstall" : "notInstalled"), canInstall: !forced && !report?.resumable };
   const managed = local.nativeIdentity && report?.nativeIdentity === local.nativeIdentity && installedVersion(report) &&
     report.packageName === local.packageName && report.packageVersion === local.packageVersion ? report : null;
   const update = managed && managed.versionId !== row.versionId && isPluginUpgrade(local.packageVersion, row.packageVersion) &&
@@ -26,12 +29,37 @@ function localInstallation(row, inventory, listing, report, observationStatus) {
   const status = managed ? installationStatus({ ...managed, ...local, nativeEnabled: local.enabled,
     observed: managed.observed === "restart-required" ? "restart-required" : local.observed }) : runtimeStatus(local);
   return {
-    badge: update ? msg("upgradeAvailable") : msg("installed"),
+    badge: forced && managed?.ownership === "managed" ? msg("defaultInstall") : update ? msg("upgradeAvailable") : msg("installed"),
     label: msg("local") + (local.packageVersion ? "v" + local.packageVersion : msg("versionUnconfirmed")) + " · " + status,
     managed,
-    canInstall: !!update,
-    hint,
+    canInstall: !forced && !!update,
+    canUninstall: !forced && managed?.ownership === "managed" && (!managed.resumable || managed.observed === "restart-required"),
+    hint: forced && managed?.ownership === "managed"
+      ? failure || msg(managed.observed === "restart-required" ? "changesArePendingRestartTheWorkspaceManually" : "forcedPluginHint") : hint,
   };
+}
+
+function Uninstall({ name, installation, actions, refresh, onDenied }) {
+  const [target, setTarget] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const close = () => { setTarget(null); setError(null); };
+  async function confirm() {
+    setBusy(true);
+    try {
+      await actions.uninstall(target);
+      close();
+      refresh();
+    } catch (failure) {
+      if ([401, 403].includes(failure.status)) onDenied(failure);
+      else setError(failure.error ?? "operation-failed");
+    } finally { setBusy(false); }
+  }
+  return h("div", null, h(Button, { onClick: () => setTarget(installation) }, msg("uninstallPlugin")),
+    target && h(Dialog, { confirm: true, busy, close, title: msg("uninstallPlugin"),
+      footer: [h(Button, { key: "cancel", disabled: busy, onClick: close }, msg("cancel")),
+        h(Button, { key: "uninstall", disabled: busy, primary: true, onClick: confirm }, msg("uninstallPlugin"))] },
+    h("p", null, msg("uninstallPluginConfirm", { name })), error && h("p", { role: "alert" }, installationError(error))));
 }
 
 function Detail({ api, state, snapshot, item, selected, setSelected, position, local, actions, close, refresh }) {
@@ -155,7 +183,7 @@ export function Catalog({ api, connection, actions }) {
   // A slow native profile must not consume the platform catalog's independent read deadline.
   useLayoutEffect(() => {
     if (!listing || !actions?.observations) return;
-    const read = () => state.read("observations", async (signal) => {
+    const read = (background = false) => state.read("observations", async (signal) => {
       const live = await actions.observations(signal);
       if (!Array.isArray(live)) throw Error("Invalid workspace observations");
       const ids = new Set(live.map((row) => row.resourceId));
@@ -163,12 +191,11 @@ export function Catalog({ api, connection, actions }) {
         .filter((row) => !ids.has(row.resourceId))
         .map((row) => ({ ...row, fresh: false, policy: "unknown", observed: "unknown" }));
       return { listing, receipts: [...live, ...missing] };
-    });
+    }, background);
     void read();
-    // Policy reconciliation can advance the ledger while observations are being collected.
+    // 账本会随强制安装和自动更新变化，与原生清单按同一频率刷新。
     const timer = setInterval(() => {
-      if (state.getSnapshot().observations?.status === "error" && !document.hidden &&
-          navigator.onLine && connection.generation.getSnapshot()) void read();
+      if (!document.hidden && navigator.onLine && connection.generation.getSnapshot()) void read(true);
     }, 5000);
     return () => { clearInterval(timer); state.clear("observations"); };
   }, [listing, actions, connection, state]);
@@ -215,7 +242,7 @@ export function Catalog({ api, connection, actions }) {
   );
   const observed = snapshot.observations?.data;
   const receipts = observed?.listing === listing ? observed.receipts : listing.receipts;
-  const waiting = receipts.filter((r) => r.source === "host" && (r.resumable || r.observed === "restart-required"));
+  const waiting = receipts.filter((r) => r.source === "host" && !r.forceInstall && (r.resumable || r.observed === "restart-required"));
   const catalogIds = new Set(listing.rows.map(row => row.resourceId));
   const onCard = new Map(waiting
     .filter(r => r.resumable && r.observed !== "restart-required" && r.resumeAction && catalogIds.has(r.resourceId))
@@ -272,6 +299,9 @@ export function Catalog({ api, connection, actions }) {
               position.current = null;
               setSelection({ resourceId: row.resourceId, versionId: row.versionId, selected: row.versionId });
             } }, msg("viewDetails")),
+            actions?.uninstall && installation.canUninstall && h(Uninstall, {
+              name: row.name, installation: installation.managed, actions, refresh, onDenied,
+            }),
             pending && actions?.Continue && h(actions.Continue, {
               key: state.generation + ":" + pending.operationId, installation: pending, refresh, onDenied,
               label: pending.resumeAction === "install" ? msg("continueInstall") : msg("continueUpdate"),

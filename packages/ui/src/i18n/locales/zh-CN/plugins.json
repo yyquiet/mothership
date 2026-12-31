@@ -1,6 +1,12 @@
 {
   "dependencyGrantGap": "依赖「{{dependency}}」未覆盖全部受众，缺少授权的成员无法使用该版本。",
   "listPlugin": "上架插件",
+  "forceInstall": "强制安装",
+  "forceInstallLabel": "{{name}} · 强制安装",
+  "forceInstallHelp": "上架后，已授权的工作台自动安装、启用和更新插件。需要重启 DSH 时由成员确认。成员不能关闭或卸载插件。解除强制安装后保留现有安装。",
+  "forceInstallOn": "开启强制安装",
+  "forceInstallOff": "关闭强制安装",
+  "forceInstallFailed": "未能更改「{{name}}」的强制安装设置",
   "confirmListing": "确认上架",
   "keepExistingGrantsPreviouslyDisabledInstallations": "保持当前使用授权。先前被平台停用的安装不会自动开启。",
   "disablePlugin": "停用插件",

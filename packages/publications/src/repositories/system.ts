@@ -9,7 +9,8 @@ const enabledResource = and(isNull(resource.deletedAt), eq(resource.enabled, tru
 const availableVersion = and(enabledResource, isNull(version.withdrawnAt));
 function publicResource(row: ResourceRow, scope?: GrantScope): SystemResource<Date> {
   const { id, kind, key, name, enabled, revision, currentVersionId, updatedAt } = row;
-  return { id, kind, key, name, enabled, revision, currentVersionId, updatedAt, ...(scope ?? { organizationIds: [] }) };
+  return { id, kind, key, name, enabled, revision, currentVersionId, updatedAt,
+    ...(kind === "plugin" && { forceInstall: row.forceInstall }), ...(scope ?? { organizationIds: [] }) };
 }
 
 /** Stores platform resources, their immutable versions and publication history. */
@@ -63,13 +64,15 @@ export function createSystemPublicationRepository<Draft, Definition>(db: Postgre
         .where(and(matches(undefined, true), eq(version.id, versionId)));
       return row?.resourceId;
     },
-    async published({ resourceId, versionId, current, organizationId, userId, member, includeWithdrawn }: {
+    async published({ resourceId, versionId, current, organizationId, userId, member, includeWithdrawn, requiredOnly }: {
+      requiredOnly?: boolean;
       resourceId?: string; versionId?: string; current?: boolean; organizationId?: string; userId?: string; member?: { id: string; generation: string }; includeWithdrawn?: boolean;
     }): Promise<SystemPublication<Definition, Date>[]> {
       const rows = await db.select({ resource, version }).from(resource).innerJoin(version, eq(resource.id, version.resourceId))
         .where(and(matches(resourceId, true), includeWithdrawn ? enabledResource : availableVersion,
           versionId === undefined ? undefined : eq(version.id, versionId),
           current ? eq(version.id, resource.currentVersionId) : undefined,
+          requiredOnly ? eq(resource.forceInstall, true) : undefined,
           organizationId === undefined ? undefined : grantedTo(kind, resource.id, organizationId, userId, member)))
         .orderBy(asc(resource.key), asc(resource.id), desc(version.number));
       // Member projections deliberately omit recipient lists, even for a grant to that member.

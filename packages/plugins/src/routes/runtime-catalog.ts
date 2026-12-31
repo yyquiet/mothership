@@ -114,6 +114,13 @@ export function runtimeCatalogRoutes(
       return limits;
     })
     .get(path + "/context", ({ request }) => workspace(request, undefined, true))
+    .get(path + "/required", async ({ request }) => {
+      const scope = await workspace(request);
+      const items = (await catalog.current(scope, true)).map(({ resourceId, versionId, name, packageVersion, definition }) =>
+        ({ resourceId, versionId, name, packageVersion, sha256: definition.sha256 }));
+      await workspace(request, scope);
+      return { workspaceId: scope.workspaceId, instanceId: scope.instanceId, items };
+    })
     .get(path + "/catalog", async ({ request }) => {
       const scope = await workspace(request),
         rows = await catalog.current(scope);

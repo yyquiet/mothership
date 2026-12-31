@@ -1,0 +1,1 @@
+ALTER TABLE "system_resources" ADD COLUMN "force_install" boolean DEFAULT false NOT NULL;

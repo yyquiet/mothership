@@ -1,7 +1,7 @@
 import { useT } from "@mothership/ui/i18n";
 import { pluginComponentCount } from "./localization";
-import { Alert, Button, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, Button, Empty, Select, Space, Spin, Switch, Table, Tabs, Tag, Typography } from "antd";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { OrganizationGrantDrawer, OrganizationScope, ResourceHistory } from "@mothership/publications/web";
 import { FailureText, ArrowUpOutlined, usePermissions, PageHeader, TableDateTime, WorkDrawer, type BrowserApi } from "@mothership/ui";
@@ -68,6 +68,11 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   const openDetail = (id: string) => setOverlay({ type: "detail", id });
   const openReview = (id: string) => setOverlay({ type: "review", id });
   const refresh = () => client.invalidateQueries({ queryKey: [pluginPath] });
+  // 以服务器回读的修订为准，冲突和回执丢失都刷新，不自动重放写入。
+  const forceInstall = useMutation({
+    mutationFn: (entry: PluginEntry) => plugins.setForceInstall(entry, !entry.forceInstall),
+    onSettled: refresh,
+  });
   async function refreshSavedGrant() {
     await refresh();
     savedGrant.current = true;
@@ -100,23 +105,29 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
         <p className="plugin-scroll-hint ms-cell-note">{t("plugins.scrollHorizontallyActionsStayOnThe")}</p>
         {entries.error && <Alert type="error" showIcon title={t("plugins.couldNotLoadPublishedPlugins")} description={<FailureText failure={entries.error}/>}
           action={<Button loading={entries.isFetching} onClick={() => void entries.refetch()}>{t("common.retry")}</Button>}/>}
-        <Table<PluginEntry> className="plugin-directory-table" rowKey="id" dataSource={entries.data} loading={entries.isFetching} tableLayout="fixed" scroll={{ x: 1200 }} pagination={{ hideOnSinglePage: true }}
+        {forceInstall.error && <Alert type="error" showIcon closable onClose={() => forceInstall.reset()}
+          title={t("plugins.forceInstallFailed", { name: forceInstall.variables.name })} description={<FailureText failure={forceInstall.error}/>}/>}
+        <Table<PluginEntry> className="plugin-directory-table" rowKey="id" dataSource={entries.data} loading={entries.isFetching} tableLayout="fixed" scroll={{ x: 1100 }} pagination={{ hideOnSinglePage: true }}
           locale={{ emptyText: entries.isError ? t("common.couldNotLoadList") : <Empty description={t("plugins.noPublishedPluginsYet")}><Space wrap>
             {canUpload && <Button type="link" onClick={openUpload}>{t("plugins.uploadPackage")}</Button>}
             {permissions["plugin.review"] && <Button onClick={() => setTab("pending")}>{t("plugins.viewQueue")}</Button>}
           </Space></Empty> }}
           columns={[
-            { title: t("plugins.plugin"), width: 280, render: (_, entry) => <div className="plugin-table-identity">
+            { title: t("plugins.plugin"), width: 232, render: (_, entry) => <div className="plugin-table-identity">
               <Button type="link" className="plugin-name-link" onClick={() => openDetail(entry.id)}>{entry.name}</Button>
               <small className="ms-cell-note plugin-break">{currentPluginVersion(entry)?.definition.packageName}</small>
             </div> },
-            { title: t("common.currentRelease"), width: 148, render: (_, entry) => {
+            { title: t("common.currentRelease"), width: 132, render: (_, entry) => {
               const version = currentPluginVersion(entry);
               return version ? <><strong>v{version.definition.packageVersion}</strong>
                 <small className="ms-cell-note">{version.definition.adminUpload ? t("plugins.administratorUpload") : t("plugins.author") + releaseAuthor(entry)}</small></> : "—";
             } },
             { title: t("plugins.components"), width: 100, render: (_, entry) => <Button type="link" onClick={() => openDetail(entry.id)}>{pluginComponentCount(currentPluginVersion(entry)?.definition.components)}</Button> },
-            { title: t("plugins.listingStatus"), width: 150, render: (_, entry) => <PluginPublicationStatus entry={entry}/> },
+            { title: t("plugins.listingStatus"), width: 124, render: (_, entry) => <PluginPublicationStatus entry={entry}/> },
+            { title: t("plugins.forceInstall"), width: 112, render: (_, entry) => <Switch checked={entry.forceInstall === true}
+              aria-label={t("plugins.forceInstallLabel", { name: entry.name })} title={t("plugins.forceInstallHelp")}
+              disabled={!permissions["plugin.forceInstall"] || !canChangeList || forceInstall.isPending}
+              loading={forceInstall.isPending && forceInstall.variables.id === entry.id} onChange={() => forceInstall.mutate(entry)}/> },
             { title: t("common.access"), width: 136, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
             { title: t("common.published"), width: 120, render: (_, entry) => <TableDateTime value={currentPluginVersion(entry)?.publishedAt}/> },
             { title: t("common.actions"), width: 144, fixed: "right", render: (_, entry) => <Space size={8} wrap>

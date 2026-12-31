@@ -66,6 +66,7 @@ export function PublicationSummary({ api, organizationIds, userIds, checks, impa
 }
 
 const operationNames: Record<SystemPublicationOperation, string> = {
+  get forceInstall() { return translate("plugins.forceInstall"); },
   get create() { return translate("publications.createDraft"); }, get saveDraft() { return translate("common.saveDraft"); }, get copyDraft() { return translate("publications.copyPreviousVersionToDraft"); }, get publish() { return translate("common.release"); }, get organizations() { return translate("common.changeGrants"); },
   get enabled() { return translate("publications.changeActivation"); }, get withdraw() { return translate("common.withdrawVersion"); }, get restore() { return translate("common.restoreVersion"); }, get deleteDraft() { return translate("common.discardDraft"); }, get delete() { return translate("publications.deleteResource"); }, get sourceUpdate() { return translate("publications.requestUpstreamDocumentChange"); },
 };
@@ -80,7 +81,9 @@ export function ResourceHistory({ api, path, resourceId }: { api: Api; path: str
   if (!events.data?.length) return <Empty description={t("common.noActivityYet")}/>;
   return <Space orientation="vertical" size={12} className="ms-full-width">{events.data.map((event) =>
     <div key={event.id} className="ms-resource-history-entry"><TableDateTime value={event.at}/>
-      <div>{event.operation === "enabled" && event.details?.enabled !== undefined
+      <div>{event.operation === "forceInstall" && event.details?.forceInstall !== undefined
+        ? event.details.forceInstall ? t("plugins.forceInstallOn") : t("plugins.forceInstallOff")
+        : event.operation === "enabled" && event.details?.enabled !== undefined
         ? event.details.enabled ? t("common.enableResource") : t("common.disableResource") : operationNames[event.operation]}
         {event.details?.versionNumber !== undefined ? ` · v${event.details.versionNumber}` : event.versionId ? t("publications.version", { versionId: event.versionId }) : ""}
         {event.details?.draftRevision !== undefined && t("publications.draftR", { draftRevision: event.details.draftRevision })}
