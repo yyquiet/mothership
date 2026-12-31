@@ -347,6 +347,45 @@ test("a newer local policy generation during activation check survives the stale
   expect(f.calls).toEqual(["install:1.0.0"]);
 });
 
+test.each(["有效", "已卸载", "卸载后撤权"])("默认安装回执丢失后重试同版本：%s", async scenario => {
+  let downloads = 0;
+  const f = await fixture({ required: true, download() { downloads++; } });
+  f.policyReply = answer;
+  f.required = f.publish();
+  f.lost = true;
+  await f.service.syncPolicy();
+  const { target } = await f.ledger.get(f.resourceId);
+  expect(downloads).toBe(1);
+  if (scenario !== "有效") {
+    const removal = { id: randomUUID(), reason: "remove", target: f.packageName };
+    await f.service.nativeOperation({ ...removal, phase: "started" });
+    const result = await f.manager.removeBundle(f.packageName);
+    await f.service.nativeOperation({ ...removal, phase: "settled", application: result.application });
+  }
+  // 清单尚未更新，但精确版本复核已经拒绝下载。
+  if (scenario === "卸载后撤权") f.denied = f.required.versionId;
+  const boot = f.reboot();
+  await boot.syncPolicy();
+  if (scenario === "卸载后撤权") {
+    expect(downloads).toBe(1);
+    expect(f.calls).toEqual(["install:1.0.0", "remove"]);
+    expect(await boot.inventory()).toEqual([]);
+    return;
+  }
+  await boot.syncPolicy();
+  const row = await f.ledger.get(f.resourceId);
+  expect(row).toMatchObject({ phase: "done", observed: "running", active: { versionId: f.required.versionId } });
+  if (scenario === "有效") {
+    expect(downloads).toBe(1);
+    expect(row.active.archiveId).toBe(target.archiveId);
+    expect(f.calls).toEqual(["install:1.0.0", "on"]);
+  } else {
+    expect(downloads).toBe(2);
+    expect(row.active.archiveId).not.toBe(target.archiveId);
+    expect(f.calls).toEqual(["install:1.0.0", "remove", "install:1.0.0", "on"]);
+  }
+});
+
 test("an observed uninstall retires a staged source whose native receipt was lost", async () => {
   const f = await fixture(),
     v = f.publish();

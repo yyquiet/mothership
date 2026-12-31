@@ -758,6 +758,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           await confirmedLink(pkg, row.previous, reconfirm);
           if (!isPluginUpgrade(pkg.version, definition.packageVersion)) fail("local-changed");
         } else if (pkg && !(await owned(pkg, row.active)) && !(await owned(pkg, row.target))) fail("personal-conflict");
+        // 原生卸载会作废暂存包。即使版本和摘要没变，也要重新下载，不能沿用旧归档的身份。
+        if (row.target && await ledger.retired(row.target.archiveId)) row.target = null;
         if (row.active?.versionId === input.versionId && (await owned(pkg, row.active)) && !row.target) {
           await observe(row, pkg);
           return await complete(row, "done");
