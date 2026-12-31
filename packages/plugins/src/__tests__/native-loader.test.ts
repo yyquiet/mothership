@@ -337,3 +337,18 @@ test("invalid literal Client targets are not unknown dynamic module names", asyn
   for (const call of ["load(42)", "load.async(null)", "import(42)"])
     await expect(inspect(js(factory(call)))).rejects.toThrow();
 });
+
+test("observed native host peers remain reserved at the root without blocking bundled libraries", async () => {
+  const library = "@img/sharp-linux-x64";
+  const compatibility = { ...options.compatibility, hostPeers: { ...options.compatibility.hostPeers, [library]: "0.35.5" } };
+  const claim = await pluginBundle({ manifest: { name: library } });
+  await expect(inspectPluginArchive(claim, { ...options, compatibility })).rejects.toMatchObject({ code: "reserved" });
+  const bundled = await pluginBundle({
+    manifest: { dependencies: { [library]: "1.0.0" }, bundleDependencies: [library] },
+    files: {
+      ["node_modules/" + library + "/package.json"]: JSON.stringify({ name: library, version: "1.0.0", main: "index.js" }),
+      ["node_modules/" + library + "/index.js"]: "module.exports = {};",
+    },
+  });
+  await expect(inspectPluginArchive(bundled, { ...options, compatibility })).resolves.toBeDefined();
+});

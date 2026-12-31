@@ -37,6 +37,8 @@ cd mothership
 
 看到 `Verified UID 1000 persistence across two containers on the local Compose node.` 后，在 `deploy/private/compose.env` 中设置 `SANDBOX_VERIFIED_PERSISTENCE='true'`。如果失败，用 `./scripts/stack logs deps` 查看日志，修复后重试；验证通过才能启用新工作台分配。
 
+`./scripts/stack up deps` 从实际底座提取 DSH 能力，写入 Git 忽略的 `packages/dsh-integration/dist/plugin-image-catalog.json`。切换版本或更换底座后重新执行。单独使用 `bun run dev` 或 `bun run start` 时，启动前会通过 Docker 自动生成。也可以在仓库根目录执行 `bun run dsh:catalog` 为直接运行源码和单独构建插件准备清单。单元测试在测试进程内使用小型夹具，无需先构建镜像。
+
 ## 3. 启动源码并登录
 
 ```sh

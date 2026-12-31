@@ -10,14 +10,17 @@ fail() {
 . ./scripts/dsh-target
 version=${DSH_VERSION:-$(cat packages/dsh-integration/versions/default)}
 validate_dsh_target "$version"
-catalog="$PWD/packages/dsh-integration/versions/$version/plugin-image-catalog.json"
+server=${2:-}
+export DSH_VERSION="$version"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ms-plugin-catalog.XXXXXXXX")
 owner=$(basename "$scratch")
 network=
 container=
+pending=
 cleanup() {
   if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
   if [ -n "$network" ]; then docker network rm "$network" >/dev/null; fi
+  if [ -n "${pending:-}" ]; then rm -f "$pending"; fi
   rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -39,7 +42,20 @@ container=$(docker create --label "mothership.qa.owner=$owner" --user 1000:1000 
   -v "$PWD/packages/dsh-integration/image/managed-overlay.mjs:/opt/mothership/managed-overlay.mjs:ro" \
   -v "$PWD/packages/dsh-integration/image/plugin-query.mjs:/opt/mothership/plugin-query.mjs:ro" \
   -v "$PWD/packages/dsh-integration/image/web-session.mjs:/opt/mothership/web-session.mjs:ro" \
-  -v "$catalog:/catalog.json:ro" "$image" \
+  -v "$PWD/packages/dsh-integration:/review:ro" -e DSH_VERSION "$image" \
   --experimental-import-meta-resolve /probe/runtime-plugin-manager.mjs --base-catalog)
 docker start -a "$container" > "$scratch/catalog.json"
-echo "DSH image matches the reviewed plugin catalog."
+test "$(docker inspect --format '{{.State.ExitCode}}' "$container")" = 0 && test -s "$scratch/catalog.json" || exit 1
+if [ -n "$server" ]; then
+  docker run --pull=never --rm --network none --read-only --cap-drop ALL --entrypoint cat "$server" \
+    /app/packages/dsh-integration/dist/plugin-image-catalog.json > "$scratch/server.json"
+  cmp -s "$scratch/catalog.json" "$scratch/server.json" ||
+    fail 1 STACK_DSH_VERIFY_FAILED 'The native DSH base differs from the server catalog.'
+fi
+if [ -n "${3:-}" ]; then
+  mkdir -p "$(dirname "$3")"
+  pending=$(mktemp "$3.XXXXXXXX")
+  cp "$scratch/catalog.json" "$pending"
+  mv "$pending" "$3"
+fi
+echo "DSH native Web catalog verified."

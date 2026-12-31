@@ -13,7 +13,6 @@ import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership
 import { projectStandaloneBrand, standaloneDescriptor, verifyStandaloneArchive } from "@mothership/dsh-integration/standalone";
 import { exportAccess } from "./workbench/export-access";
 import { createPluginsModule, exportRoutes, readDeploymentLimits, type PluginUploadProof } from "@mothership/plugins";
-import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createWorkbenchesModule, planLocalStop, releaseRoutes, type WorkspaceDeleted } from "@mothership/workbenches";
 import { manifestAccess } from "./workbench/manifest-access";
 import { localPluginRuntime } from "./workbench/local-runtime";
@@ -62,6 +61,9 @@ export async function assembleBusiness(
   const releaseDir = process.env.MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR;
   if (releaseDir && !workbenchConfig) throw new Error("Local workbenches require WORKBENCH_DOMAIN");
   const releases = releaseDir ? await releaseRoutes(releaseDir, platformOrigin.origin) : null;
+  const { pluginCompatibility } = await import("@mothership/dsh-integration/plugin-compatibility").catch(() => {
+    throw new ConfigurationError("CONFIG_DSH_TARGET_MISMATCH");
+  });
   const expectedDsh = pluginCompatibility.dshVersion;
   if ((process.env.DSH_VERSION && process.env.DSH_VERSION !== expectedDsh) ||
       (releases && releases.dshVersion !== expectedDsh)) throw new ConfigurationError("CONFIG_DSH_TARGET_MISMATCH");

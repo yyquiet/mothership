@@ -6,7 +6,6 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
 import { bundleName, bundleVersion, packBundle, probeRemote } from "./plugin-bundle-fixture.mjs";
 
@@ -214,14 +213,13 @@ try {
     assert.equal(actual.dshVersion, dshVersion);
     const definition = JSON.parse(await readFile("/opt/mothership/injection.json", "utf8"));
     const managed = definition.entries.filter(row => row.when === "appearance" && row.client).map(row => row.client);
-    if (generate) {
-      // The pristine tree has no managed code yet. Recheck these clients on the final probes image.
+    if (baseCatalog) {
+      // Project the same managed clients on pristine build and deployment probes.
       actual.clientGraph = [...actual.clientGraph, ...managed].sort();
-    } else if (baseCatalog) {
-      const expected = JSON.parse(await readFile("/catalog.json", "utf8"));
-      expected.clientGraph = expected.clientGraph.filter(id => !managed.includes(id));
-      const mismatches = Object.keys(expected).filter(key => !isDeepStrictEqual(actual[key], expected[key]));
-      assert.equal(mismatches.length, 0, "Native cloud base differs from the reviewed catalog: " + mismatches.join(", "));
+      if (!generate) {
+        const { resolveTarget, validateCatalog } = await import("/review/build.mjs");
+        validateCatalog(resolveTarget(), actual);
+      }
     }
     console.log(JSON.stringify(actual, null, 2));
   } else {

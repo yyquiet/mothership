@@ -13,6 +13,7 @@ const root = resolve(import.meta.dir, "../../..");
 const secret = "sensitive-" + crypto.randomUUID();
 const bun = [process.execPath, "--no-env-file"];
 const fixture = {
+  DSH_BUILD_CATALOG: process.env.DSH_BUILD_CATALOG,
   DATABASE_URL: "postgres://fixture:" + secret + "@127.0.0.1:1/test",
   ADMIN_EMAIL: secret + "@example.invalid", ADMIN_PASSWORD: secret,
   MOTHERSHIP_URL: "http://localhost", BETTER_AUTH_SECRET: secret,
@@ -72,6 +73,31 @@ test("only reviewed configuration labels and trusted database signals reach the 
   expect(operatorMessage("SERVER_START", { code: "28P01", message: secret })).toStartWith("[SERVER_START]");
   expect(operatorMessage("SERVER_START", new Error(secret))).toContain("Startup failed");
   expect(() => bareOrigin("https://user:" + secret + "@example.org", secret)).toThrow(/^(?!.*sensitive-).*HTTP/);
+});
+
+test("startup checks local DSH version independently of the build-time catalog digest", async () => {
+  await using dir = await directory();
+  const v1 = join(dir.path, "v1");
+  await mkdir(v1);
+  await mkdir(join(dir.path, "releases"));
+  const { pluginCompatibility } = await import("@mothership/dsh-integration/plugin-compatibility");
+  const asset = { url: "https://mirror.invalid/file", sha256: "a".repeat(64), bytes: 1 };
+  await writeFile(join(v1, "bootstrap.sh"), "");
+  await writeFile(join(v1, "bootstrap.ps1"), "");
+  const check = async (dshVersion: string) => {
+    await writeFile(join(v1, "release.json"), JSON.stringify({
+      format: 1, releaseId: "other", dshVersion, catalogDigest: "0".repeat(64),
+      launcherVersion: "1.0.0", nodeVersion: "24.24.0", pnpmVersion: "11.28.5", npmRegistry: "https://registry.invalid",
+      targets: [{ os: "linux", arch: "x64", launcher: asset, node: asset, lockfile: asset }],
+    }));
+    // Stop at the next configuration check before touching a database or opening a listener.
+    return run([...bun, "app/server/main.ts"], {
+      ...fixture, WORKBENCH_DOMAIN: "workbench.local", MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR: dir.path,
+      CLUSTER_POOL: "fixture",
+    });
+  };
+  expect((await check(pluginCompatibility.dshVersion)).err).toStartWith("[CONFIG_CLUSTER_INCOMPLETE] ");
+  expect((await check("0.0.1")).err).toStartWith("[CONFIG_DSH_TARGET_MISMATCH] ");
 });
 
 for (const LANG of ["zh_CN.UTF-8", "en-US"]) {
@@ -184,6 +210,11 @@ for (const LANG of ["zh_CN.UTF-8", "en-US"]) {
     expect(wrapped.err).toStartWith("[PERSISTENCE_WRITE_FAILED]");
     await writeFile(join(path, "deploy/app.env"), "ADMIN_PASSWORD='" + secret + "'\n");
     await writeFile(join(path, "bun"), "#!/bin/sh\nexit 43\n", { mode: 0o700 });
+    const catalog = await shell("scripts/dev");
+    expect(catalog.code).toBe(43);
+    expect(catalog.err).toStartWith("[STACK_DSH_VERIFY_FAILED]");
+    await mkdir(join(path, "packages/dsh-integration/dist"), { recursive: true });
+    await writeFile(join(path, "packages/dsh-integration/dist/plugin-image-catalog.json"), "{}");
     const migrate = await shell("scripts/dev");
     expect(migrate.code).toBe(43);
     expect(migrate.err).toStartWith("[DEV_MIGRATION_FAILED]");

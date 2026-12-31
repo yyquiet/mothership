@@ -38,7 +38,7 @@ ARG DSH_VERSION
 COPY packages/dsh-integration/versions /build/packages/dsh-integration/versions
 COPY packages/dsh-integration/image /build/packages/dsh-integration/image
 COPY packages/dsh-integration/contracts.ts packages/dsh-integration/language-sync.ts packages/dsh-integration/plugin-compatibility.ts packages/dsh-integration/build.mjs /build/packages/dsh-integration/
-COPY --from=catalog /tmp/catalog.json /build/packages/dsh-integration/plugin-image-catalog.json
+COPY --from=catalog /tmp/catalog.json /build/packages/dsh-integration/dist/plugin-image-catalog.json
 
 COPY packages/ui/package.json /build/node_modules/@mothership/ui/package.json
 COPY packages/ui/src /build/node_modules/@mothership/ui/src/

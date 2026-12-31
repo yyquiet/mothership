@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { resolveTarget, serverTarget } from "../build.mjs";
 import { standaloneDescriptor } from "../image/standalone.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -124,6 +125,12 @@ test("the cloud release carries complete modules and identical inputs give ident
   const cli = fileURLToPath(new URL("../image/build/cloud-release.mjs", import.meta.url));
   const scratch = await mkdtemp(join(tmpdir(), "cloud-dsh-build-test-"));
   try {
+    const file = join(scratch, "plugin-image-catalog.json");
+    const record = join(scratch, "dsh-target.json");
+    const sample = await readFile(new URL("./catalog-fixture.json", import.meta.url), "utf8");
+    await writeFile(file, sample);
+    const env = { ...process.env, DSH_BUILD_CATALOG: file };
+    const built = serverTarget(resolveTarget(), file);
     for (const directory of ["first", "second"]) {
       const modules = join(scratch, directory, "node_modules");
       const adapter = join(modules, "@deepseek-ai/dsh-llm-pi-ai/src");
@@ -132,7 +139,7 @@ test("the cloud release carries complete modules and identical inputs give ident
       await writeFile(join(modules, "@deepseek-ai/dsh/package.json"), JSON.stringify({ version: "0.2.2-rc.5" }));
       await writeFile(join(adapter, "config.ts"), "export const resolveProfiles = () => []\n");
       const process = Bun.spawnSync(["node", cli, join(scratch, directory, "release"), modules], {
-        cwd: join(scratch, directory), stderr: "pipe",
+        cwd: join(scratch, directory), env, stderr: "pipe",
       });
       expect(process.stderr.toString()).toBe("");
       expect(process.exitCode).toBe(0);
@@ -163,9 +170,22 @@ test("the cloud release carries complete modules and identical inputs give ident
     }
     const local = join(scratch, "local");
     const builder = fileURLToPath(new URL("../image/build/local.mjs", import.meta.url));
-    const build = Bun.spawnSync(["node", builder, local, join(scratch, "first/node_modules")], { stderr: "pipe" });
+    const buildLocal = () => Bun.spawnSync(["node", builder, local, join(scratch, "first/node_modules")], { env, stderr: "pipe" });
+    // Same DSH version but a different architecture must never slip into a local release.
+    expect(buildLocal().exitCode).not.toBe(0);
+    await writeFile(record, JSON.stringify(built));
+    await writeFile(file, sample.replaceAll("linux-x64", "linux-arm64"));
+    expect(buildLocal().exitCode).not.toBe(0);
+    await writeFile(file, sample);
+    const build = buildLocal();
     expect(build.stderr.toString()).toBe("");
     expect(build.exitCode).toBe(0);
+    expect(JSON.parse(await readFile(join(local, "injection.json"), "utf8")).catalogDigest).toBe(built.catalogDigest);
+    for (const path of ["plugins/host.mjs", "app-export/host.mjs", "plugin-check.mjs"]) {
+      const host = await readFile(join(local, path), "utf8");
+      expect(host).toBe(files.get(path));
+      expect(host).toContain("@img/sharp-linux-x64/sharp.node");
+    }
     for (const name of ["appearance", "workbench", "app-export", "plugins", "resources"]) {
       checkClient(name, files.get(name + "/client.js"));
       checkClient(name, await readFile(join(local, name, "client.js"), "utf8"));

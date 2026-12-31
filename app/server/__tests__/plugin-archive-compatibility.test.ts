@@ -43,3 +43,28 @@ test("the native browser fixture ships the actual automatic-JSX build", async ()
   });
   expect(await Bun.file(new URL("plugin-probe-panel.cjs", root)).text()).toBe(built.code);
 });
+
+test("submission accepts native sharp entries only for the server architecture", async () => {
+  const name = "@example/resize";
+  const inspect = async (peer: string, spec: string) => {
+    const archive = new Bun.Archive({
+      "package/package.json": JSON.stringify({
+        name, version: "1.0.0", type: "module", main: "host.mjs",
+        peerDependencies: { [peer]: "^0.35.5" }, dsh: { bundle: { patch: "patch.yml" } },
+      }),
+      "package/host.mjs": "import " + JSON.stringify(spec) + "; export function apply() {}",
+      "package/patch.yml": JSON.stringify([{ insert: [{ id: "resize", name }] }]),
+    }, { compress: "gzip" });
+    return inspectPluginArchive((await archive.blob()).stream(), {
+      dshVersion: pluginCompatibility.dshVersion, compatibility: pluginCompatibility,
+    });
+  };
+  await expect(inspect("sharp", "sharp")).resolves.toBeDefined();
+  const native = pluginCompatibility.hostPeers["@img/sharp-linux-x64"] ? "@img/sharp-linux-x64" : "@img/sharp-linux-arm64";
+  await expect(inspect(native, native + "/sharp.node")).resolves.toBeDefined();
+  await expect(inspect(native, native + "/absent")).rejects.toMatchObject({ code: "open-dependency" });
+  for (const peer of ["@img/sharp-linux-arm64", "@img/sharp-linux-x64", "@img/sharp-darwin-arm64"].filter(name => name !== native))
+    await expect(inspect(peer, peer + "/sharp.node")).rejects.toMatchObject({
+      code: "open-dependency", diagnostic: { rule: "host-module-unavailable" },
+    });
+});
