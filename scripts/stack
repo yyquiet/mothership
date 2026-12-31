@@ -110,13 +110,20 @@ case "$action" in
       checked STACK_DSH_BUILD_FAILED 'DSH base build failed. Check Docker and registry access.' docker build --build-arg DSH_VERSION="$DSH_VERSION" --target cloud-base -t "$dsh_image" -f packages/dsh-integration/image/Dockerfile .
     fi
     verified_dsh=$(checked STACK_DSH_INSPECT_FAILED 'Cannot inspect the DSH image. Check DSH_IMAGE and local images.' docker image inspect --format "{{.Id}}" "$dsh_image")
-    checked STACK_DSH_VERIFY_FAILED 'DSH verification failed. Check the image version or rebuild with DSH_BUILD=true.' scripts/verify-dsh-image "$verified_dsh"
+    server=
+    dev_catalog=
     if [ "$mode" = all ]; then
       app_image=$(read_setting APP_IMAGE)
+      server=$(checked STACK_DSH_SERVER_MISMATCH 'Cannot inspect the candidate server image.' \
+        docker image inspect --format "{{.Id}}" "${APP_IMAGE:-${app_image:-mothership:local}}") || exit $?
       checked STACK_DSH_SERVER_MISMATCH 'Rebuild the server for the selected DSH target.' \
         docker run --pull=never --rm --network none --read-only --cap-drop ALL --entrypoint bun \
-        -v "$PWD/packages/dsh-integration:/review:ro" -e DSH_VERSION "${APP_IMAGE:-${app_image:-mothership:local}}" /review/image/build/verify-server.mjs
+        -v "$PWD/packages/dsh-integration:/review:ro" -e DSH_VERSION "$server" /review/image/build/verify-server.mjs
+    else
+      dev_catalog=packages/dsh-integration/dist/plugin-image-catalog.json
     fi
+    checked STACK_DSH_VERIFY_FAILED 'Check the DSH base and server catalogs for the selected target.' \
+      scripts/verify-dsh-image "$verified_dsh" "$server" "$dev_catalog"
     pin_dsh_target
     runner_image=$(read_setting MOTHERSHIP_MCP_RUNNER_IMAGE)
     runner_image=${runner_image:-mothership-mcp-runner:1.0.0}

@@ -1,5 +1,5 @@
 import injection from "./image/injection.json";
-import image from "./plugin-image-catalog.json";
+import image from "./catalog-source.mjs";
 
 // Generated inside the pinned image by runtime-plugin-manager.mjs --catalog (see README).
 const entries = (use: string) =>

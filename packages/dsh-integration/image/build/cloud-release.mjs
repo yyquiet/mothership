@@ -49,7 +49,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 
   const output = resolve(destination);
   const target = resolveTarget();
-  const catalog = checkCatalog(target);
+  const catalog = checkCatalog(target, process.env.DSH_BUILD_CATALOG);
   // A global npm tree contains DSH one level above its dependencies. Fixtures use a flat tree.
   const modules = resolve(installedModules);
   const nativePackage = await readFile(join(modules, "@deepseek-ai/dsh/package.json"), "utf8").catch(error => {

@@ -68,7 +68,7 @@ cd mothership
 - `init` 在 `STACK_ENV` 旁创建 `.dsh-new` 后缀的标记。首次 `./scripts/stack up all` 或 `up deps` 核验后，将版本写入 `${STACK_ENV}.dsh-version`，默认路径为 `deploy/private/compose.env.dsh-version`。请和配置文件一起备份、恢复。后续升级 Mothership 优先使用该记录，默认值变化不会切换已有部署。
 - 老部署缺少记录时，先保留原 `DSH_IMAGE` 和原部署配置。脚本在构建前离线读取原镜像里安装的 DSH 版本。镜像缺失或识别失败出现 `STACK_DSH_UNKNOWN` 时，恢复原可信镜像或原备份记录，再执行启动命令。不要重做初始化或手工创建新装标记。
 - 版本已撤下时会出现 `STACK_DSH_UNSUPPORTED`。环境、显式配置和记录不一致时会出现 `STACK_DSH_VERSION_CONFLICT`。保留现有服务，选择仍支持该版本的 Mothership 发布，或恢复一致的配置。不能通过改记录进行跨版本升级。
-- `STACK_DSH_VERIFY_FAILED` 表示真实底座未通过探针。检查本机镜像和所选版本，必要时使用 `DSH_BUILD=true ./scripts/stack up all` 重建同版本底座。`STACK_DSH_SERVER_MISMATCH` 表示服务镜像与当前目标、依赖锁、能力清单或模板不一致。`CONFIG_DSH_TARGET_MISMATCH` 表示启动配置、运行包或本地发行版本不一致。重新取得同一版本的整套制品后复验。旧的服务镜像没有构建记录，首次使用本版部署脚本须重新构建服务镜像或导入本版配套镜像。
+- `STACK_DSH_VERIFY_FAILED` 表示真实底座未通过探针。检查本机镜像和所选版本，必要时使用 `DSH_BUILD=true ./scripts/stack up all` 重建同版本底座。`STACK_DSH_SERVER_MISMATCH` 表示服务镜像与当前目标、依赖锁、能力清单或模板不一致。`CONFIG_DSH_TARGET_MISMATCH` 表示启动配置、运行包或本地发行版本不一致。重新取得同一版本的整套制品后复验。首次升级须重建控制层或导入带有生成清单及其摘要的配套镜像。用 `scripts/verify-dsh-image BASE_IMAGE SERVER_IMAGE` 在切换前复核两个候选镜像。两者需使用相同的 Linux 架构；本地成员设备不受此限制。
 - `STACK_BUILD=false` 仍校验预构建镜像。`scripts/stack build-dsh-release` 与启动使用同一选版规则，单独构建不会写部署记录。请通过部署脚本执行启动，直接运行 Compose 会绕过选版预检。离线设备恢复时若 DSH 版本不匹配，控制层拒绝其就绪心跳。请使用该控制台提供的本地启动器，保留原绑定和工作目录。
 
 本流程不迁移已有工作台，不改写已导出的应用。保留同版运行包的手动更新和失败恢复。新增或撤下可选版本见[开发手册](../developer/adding-a-dsh-version.md)。
@@ -263,12 +263,16 @@ export MOTHERSHIP_LOCAL_RUNTIME_SEQUENCE=1
 
 **启动器版本与发行编号**。每次发布本地制品都要传入新的 `RELEASE_ID`，对应清单的 `releaseId`。同一编号的文件可能已缓存，不可覆盖。仅更新菜单或仅通过「更新并重启」就能交付全部本地改动时，保持启动器版本不变。只要有一项改动需要原机更新固定启动器，就递增 `packages/local-workbench-launcher/package.json` 的语义化版本，同步锁文件中的本包版本。构建生成的 `launcherVersion` 用于升级提醒，独立于发行编号和运行包签名序号。
 
-构建启动器和同版运行包。
+先设置 `APP_IMAGE` 为本次候选控制层的本机镜像引用。用下列命令从同一镜像导出 `plugin-image-catalog.json` 和 `dsh-target.json`，该过程不会启动容器。若在另一台机器打包，完整复制导出目录，并让 `DSH_BUILD_CATALOG` 指向复制后的清单。构建和签名都要保留这一环境变量。缺失文件、版本或摘要不匹配时停止发行，不会根据打包机架构重新生成清单。
+
+本地运行包在 `injection.json` 和发行清单中记录控制层清单摘要，供发布和回滚时核对。控制层启动时仍检查本地发行的 DSH 版本，清单摘要差异不会阻止启动。同版本的不同发行混用可能导致工作台自检与控制层审核结果不同。首次升级须重新构建受管目录并重新签名，旧运行包更新后才会使用新的插件自检规则。固定启动器无需重装。
 
 ```sh
 bun install --frozen-lockfile
 npm ci --prefix packages/local-workbench-launcher
 release_stage=$(mktemp -d)
+scripts/export-dsh-catalog "${APP_IMAGE:?}" "$release_stage/server"
+export DSH_BUILD_CATALOG="$release_stage/server/plugin-image-catalog.json"
 node packages/dsh-integration/image/build/local.mjs "$release_stage/managed" packages/local-workbench-launcher/node_modules
 node packages/local-workbench-launcher/src/install/build-release.mjs "$release_stage/downloads" RELEASE_ID "$release_stage/managed"
 ```

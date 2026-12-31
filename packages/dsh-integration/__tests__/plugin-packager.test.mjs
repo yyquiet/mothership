@@ -288,6 +288,25 @@ test.each([
   );
 });
 
+test("self-check uses the complete server catalog for native peer names and subpaths", () =>
+  fixture(async ({ pack, project, manifest }) => {
+    const { checkProject } = await import("../image/plugin-check.mjs");
+    const check = async (peer, entry) => {
+      await writeFile(join(project, "package.json"), JSON.stringify({ ...manifest, peerDependencies: { [peer]: "^0.35.5" } }));
+      await writeFile(join(project, "host.mjs"), "import " + JSON.stringify(entry) + "; export function apply() {}");
+      return checkProject(pack, { projectId: "workspace/weekly" });
+    };
+    expect((await check("sharp", "sharp")).status).toBe("passed");
+    const catalog = JSON.parse(await readFile(process.env.DSH_BUILD_CATALOG, "utf8"));
+    for (const name of ["@img/sharp-linux-arm64", "@img/sharp-linux-x64"]) {
+      const result = await check(name, name + "/sharp.node");
+      if (catalog.hostPeers[name]) expect(result.status).toBe("passed");
+      else expect(result).toMatchObject({
+        status: "blocked", error: { code: "open-dependency", diagnostic: { rule: "host-module-unavailable" } },
+      });
+    }
+  }));
+
 test("creator self-check and export inspect the submitted bytes without touching the project", () =>
   fixture(async ({ pack, project, sent }) => {
     const { checkProject } = await import("../image/plugin-check.mjs");

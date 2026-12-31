@@ -1,5 +1,5 @@
 import injection from "../injection.json" with { type: "json" };
-import { resolveTarget } from "../../build.mjs";
+import { checkCatalog, resolveTarget } from "../../build.mjs";
 import { build } from "esbuild";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -44,10 +44,14 @@ export async function buildHost(directory, entry, outfile, options = {}) {
     bundle: true,
     platform: "node",
     external: ["@deepseek-ai/*"],
-    // Local builds can target a retained version while the source checkout points at the default.
+    // Embed data only. A signed Host must never read a catalog from the member's machine.
     plugins: [{ name: "selected-dsh-catalog", setup(builder) {
-      builder.onResolve({ filter: /^\.\/plugin-image-catalog\.json$/ }, () =>
-        ({ path: resolve(resolveTarget().directory, "plugin-image-catalog.json") }));
+      builder.onResolve({ filter: /^\.\/catalog-source\.mjs$/ }, () => ({ path: "catalog", namespace: "dsh" }));
+      builder.onLoad({ filter: /.*/, namespace: "dsh" }, () => {
+        const target = resolveTarget();
+        const catalog = checkCatalog(target, process.env.DSH_BUILD_CATALOG);
+        return { contents: JSON.stringify(catalog), loader: "json" };
+      });
     } }],
     banner: { js: 'import { createRequire as __msRequire } from "node:module";const require=__msRequire(import.meta.url);' },
     format: "esm",

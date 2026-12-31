@@ -19,6 +19,7 @@ const settings = {
   MOTHERSHIP_S3_SECRET_KEY: "fixture-app-secret",
 };
 const serverEnv = {
+  DSH_BUILD_CATALOG: process.env.DSH_BUILD_CATALOG,
   HOST: "127.0.0.1",
   DATABASE_URL: "postgres://fixture:fixture@127.0.0.1:1/fixture",
   BETTER_AUTH_SECRET: "test-fixture-does-not-use-authentication",

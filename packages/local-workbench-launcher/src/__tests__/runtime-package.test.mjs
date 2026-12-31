@@ -69,6 +69,17 @@ test("legacy distributions remain unsigned, signing requires a positive safe seq
   } finally { await f.close(); }
 }, 20_000);
 
+test("a plugin checker without its server catalog binding cannot be signed", async () => {
+  const f = await fixture();
+  try {
+    await mkdir(join(f.managed, "plugins"));
+    await writeFile(join(f.managed, "plugins/host.mjs"), "export function apply() {}");
+    await expect(f.build("unpaired", 1)).rejects.toMatchObject({
+      stderr: "[LAUNCHER_RELEASE_MANAGED_TREE_INVALID] Invalid managed runtime tree.\n",
+    });
+  } finally { await f.close(); }
+});
+
 test("published archives support authenticated upgrades, offline recovery, isolated retries and cleanup", async () => {
   const f = await fixture();
   let server;

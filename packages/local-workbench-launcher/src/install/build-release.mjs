@@ -1,4 +1,4 @@
-import { localInjection, lockedDependencies, resolveTarget, targetDigest } from "../../../dsh-integration/build.mjs";
+import { checkServerCatalog, localInjection, lockedDependencies, resolveTarget, targetDigest } from "../../../dsh-integration/build.mjs";
 import { execFile } from "node:child_process";
 import { createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { cp, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -157,13 +157,24 @@ async function build() {
     if (nodeVersion !== target.localNode) throw new ReleaseError("LAUNCHER_RELEASE_BUILD_FAILED");
     if (managed) await cp(resolve(managed), join(packageDir, "managed"), { recursive: true, filter: publishable });
     await writeFile(join(artifacts, "package-lock.json"), lock.text);
+    let catalogDigest;
     if (managed) {
       const directory = join(packageDir, "managed");
       const descriptor = join(directory, "injection.json");
       const current = await readFile(descriptor, "utf8").catch(error => {
         if (error.code !== "ENOENT") throw error;
       });
-      const expected = JSON.stringify({ ...localInjection(directory, target), targetDigest: targetDigest(target) });
+      const definition = localInjection(directory, target);
+      // The fixed launcher can still be distributed without the managed plugin checker.
+      if (definition.entries.some(entry => entry.id === "mothership-plugin-market")) {
+        try {
+          catalogDigest = checkServerCatalog(target, process.env.DSH_BUILD_CATALOG).catalogDigest;
+        } catch {
+          throw new ReleaseError("LAUNCHER_RELEASE_MANAGED_TREE_INVALID");
+        }
+        if (!current) throw new ReleaseError("LAUNCHER_RELEASE_MANAGED_TREE_INVALID");
+      }
+      const expected = JSON.stringify({ ...definition, targetDigest: targetDigest(target), catalogDigest });
       if (current !== undefined && current !== expected) throw new ReleaseError("LAUNCHER_RELEASE_MANAGED_TREE_INVALID");
       await writeFile(descriptor, expected);
     }
@@ -182,7 +193,7 @@ async function build() {
     const [posix, windows] = await Promise.all(["launcher.tar.gz", "launcher.zip"].map(manifestEntry));
     const targets = nodeTargets.map(({ os, arch, node }) => ({ os, arch, node, launcher: os === "windows" ? windows : posix, lockfile }));
     const release = { format: 1, releaseId, autostart: true, launcherVersion: pkg.version, dshVersion,
-      pnpmVersion: pkg.dependencies.pnpm, nodeVersion, npmRegistry, targets, runtime };
+      pnpmVersion: pkg.dependencies.pnpm, nodeVersion, npmRegistry, targets, runtime, catalogDigest };
     const [installer, shTemplate, psTemplate] = await Promise.all([
       readFile(join(root, "src/install/bootstrap-install.mjs"), "base64"),
       readFile(join(root, "bootstrap/bootstrap.sh"), "utf8"),
