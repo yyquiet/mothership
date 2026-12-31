@@ -79,6 +79,9 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
       { params, body: t.Object({ revision, notes: t.Optional(t.String({ maxLength: 2000 })) }) })
     .post(path + "/:id/versions/:versionId/copy-draft", async ({ request, params: { id, versionId }, body }) =>
       mutate(request, current => storeFor(request).copyVersionToDraft(current, id, versionId, body.revision), show), { params: versionParams, body: revisionBody });
+  if (kind === "plugin") plugin.patch(path + "/:id/force-install", async ({ request, params: { id }, body }) =>
+    mutate(request, current => storeFor(request).setForceInstall(current, id, body.forceInstall, body.revision), show),
+  { params, body: t.Object({ forceInstall: t.Boolean(), revision }, { additionalProperties: false }) });
   if (kind === "agent" || kind === "plugin") plugin
     .post(path + "/:id/grant-check", async ({ request, params: { id }, body }) =>
       storeFor(request).grantCheck(await actor(request), id, body),

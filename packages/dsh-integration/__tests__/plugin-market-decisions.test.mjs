@@ -9,7 +9,7 @@ const react = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 let snapshot;
 const serverReact = { ...react, useSyncExternalStore: () => snapshot };
-function component(file, renderer = serverReact) {
+function component(file, renderer = serverReact, globals = {}) {
   const output = buildSync({
     entryPoints: [fileURLToPath(new URL("../image/plugins/views/" + file + ".mjs", import.meta.url))],
     bundle: true,
@@ -20,14 +20,161 @@ function component(file, renderer = serverReact) {
   });
   const module = { exports: {} };
   // Intranet HTTP exposes getRandomValues but may omit randomUUID.
-  new Function("require", "module", "exports", "crypto", output.outputFiles[0].text)(
+  new Function("require", "module", "exports", "crypto", ...Object.keys(globals), output.outputFiles[0].text)(
     (id) => (id === "react" ? renderer : require(id)),
     module,
     module.exports,
     { getRandomValues: crypto.getRandomValues.bind(crypto) },
+    ...Object.values(globals),
   );
   return module.exports;
 }
+// 隔离组件的时钟和浏览器事件，不修改并行测试使用的全局对象。
+function restartPrompt(read) {
+  let pending, prompt, changed, dispose, generation = 1;
+  const { PluginRestartPrompt } = component("restart", {
+    ...serverReact,
+    useRef: current => ({ current }),
+    useState: () => [null, update => { prompt = update(prompt); }],
+    useEffect: effect => { dispose = effect(); },
+  }, {
+    document: Object.assign(new EventTarget(), { querySelector: () => null }),
+    window: new EventTarget(), navigator: { onLine: true },
+    setTimeout: (run, delay) => { pending = { run, delay }; return pending; },
+    clearTimeout: timer => { if (pending === timer) pending = undefined; },
+  });
+  PluginRestartPrompt({
+    connection: { generation: { getSnapshot: () => ({ id: generation }), subscribe: () => () => {} } },
+    remote: { $on: (_, handler) => { changed = handler; return () => {}; } },
+    api: { installed: async () => [], currentBinding: () => "binding" },
+    actions: { pendingRestarts: read },
+  });
+  return {
+    changed, dispose,
+    reconnect() { generation++; },
+    close() { prompt = null; },
+    get prompt() { return prompt; },
+    get delay() { return pending?.delay; },
+    async tick() {
+      const { run } = pending;
+      pending = undefined;
+      await run();
+    },
+  };
+}
+
+test("网络中断、超时和服务端失败后无需新事件即可提示，旧确认不接受新版", async () => {
+  const errors = [{ transport: true }, new DOMException("timeout", "TimeoutError"), { error: "runtime-unavailable", status: 503 }];
+  let operations = [{ id: "old" }];
+  const view = restartPrompt(async () => {
+    if (errors.length) throw errors.shift();
+    return operations;
+  });
+  for (const delay of [1000, 2000, 4000]) {
+    await view.tick();
+    expect(view.delay).toBe(delay);
+    expect(view.prompt).toBeUndefined();
+  }
+  await view.tick();
+  operations = [{ id: "new" }];
+  expect(await view.prompt.verifyPlugins(new AbortController().signal)).toBe(false);
+  view.close();
+  await view.tick();
+  expect(view.prompt.target.plugins).toEqual(operations);
+  expect(view.delay).toBeUndefined();
+  view.dispose();
+});
+
+test.each(["断网", "连接切换"])("确认复核时%s，原确认失效，关闭错误后仍能确认同一待办", async scenario => {
+  const operations = [{ id: "same" }];
+  let reads = 0;
+  const view = restartPrompt(async () => {
+    if (++reads === 2) {
+      if (scenario === "断网") throw new TypeError("offline");
+      view.reconnect();
+    }
+    return operations;
+  });
+  await view.tick();
+  const { signal } = new AbortController();
+  const verification = view.prompt.verifyPlugins(signal);
+  if (scenario === "断网") await expect(verification).rejects.toThrow("offline");
+  else expect(await verification).toBe(false);
+  view.close();
+  await view.tick();
+  expect(view.prompt.target.plugins).toEqual(operations);
+  expect(await view.prompt.verifyPlugins(signal)).toBe(true);
+  view.dispose();
+});
+
+test("主动取消不会因后续同一批待办的变更通知再次提示", async () => {
+  const view = restartPrompt(async () => [{ id: "cancelled" }]);
+  await view.tick();
+  expect(view.prompt.target.plugins).toEqual([{ id: "cancelled" }]);
+  view.close();
+  view.changed();
+  await view.tick();
+  expect(view.prompt).toBeNull();
+  view.dispose();
+});
+
+test("两项待办解除一项后只重新询问剩余项，取消不重复弹窗", async () => {
+  const a = { id: "a", name: "A" }, b = { id: "b", name: "B" };
+  let active = [a, b];
+  const view = restartPrompt(async () => active);
+  const { signal } = new AbortController();
+  await view.tick();
+  expect(view.prompt.target.plugins).toEqual([a, b]);
+  active = [b];
+  expect(await view.prompt.verifyPlugins(signal)).toBe(false);
+  view.close();
+  await view.tick();
+  expect(view.prompt.target.plugins).toEqual([b]);
+  expect(await view.prompt.verifyPlugins(signal)).toBe(true);
+  view.close();
+  view.changed();
+  await view.tick();
+  expect(view.prompt).toBeNull();
+  view.dispose();
+});
+
+test("确认时新增插件也要重新询问，顺序变化不影响确认，全部解除不再弹窗", async () => {
+  const a = { id: "a" }, b = { id: "b" };
+  let active = [a];
+  const view = restartPrompt(async () => active);
+  const { signal } = new AbortController();
+  await view.tick();
+  active = [a, b];
+  expect(await view.prompt.verifyPlugins(signal)).toBe(false);
+  view.close();
+  await view.tick();
+  active = [b, a];
+  expect(await view.prompt.verifyPlugins(signal)).toBe(true);
+  active = [];
+  expect(await view.prompt.verifyPlugins(signal)).toBe(false);
+  expect(view.delay).toBeUndefined();
+  view.dispose();
+});
+
+test("提示重试有上限，新事件恢复检查，鉴权拒绝和卸载不再重试", async () => {
+  let error = new TypeError("offline");
+  const view = restartPrompt(async () => { throw error; });
+  for (let i = 0; i < 4; i++) await view.tick();
+  expect(view.delay).toBeUndefined();
+  for (const status of [401, 403]) {
+    error = { status };
+    view.changed();
+    await view.tick();
+    expect(view.delay).toBeUndefined();
+  }
+  error = { status: 503 };
+  view.changed();
+  await view.tick();
+  expect(view.delay).toBe(1000);
+  view.dispose();
+  expect(view.delay).toBeUndefined();
+});
+
 const { InstalledActions } = component("installed");
 const { Catalog } = component("catalog");
 const { InstallConfirm, InstallFacts, installVersion } = component("confirm");
@@ -79,6 +226,18 @@ test("catalog uses local presence without any enterprise record and never infers
   expect(html).toContain("请在“已安装”中管理此插件");
   expect(html).not.toContain("有新版本");
   expect(html.match(/>安装<\/button>/g)?.length).toBe(1);
+});
+
+test("个人同名包运行时仍显示企业安装失败及冲突原因，不提供企业管理操作", () => {
+  const local = { packageName: row.packageName, packageVersion: row.packageVersion, nativeIdentity: "personal", observed: "running", enabled: true };
+  const failure = { ...receipt, versionId: null, ownership: "unmatched", forceInstall: true, policy: "allowed", phase: "failed", reason: "personal-conflict" };
+  const html = catalogInventory([local], [failure]);
+  expect(html).toContain("安装失败");
+  expect(html).toContain("同名插件属于个人安装，无法替换。");
+  expect(html).toContain("本地 v1.2.0 · 运行中");
+  expect(html).not.toContain("已安装");
+  expect(html).not.toContain("卸载插件");
+  expect(html).not.toContain("升级到");
 });
 
 test("stale enterprise receipts cannot mark a locally removed plugin installed", () => {

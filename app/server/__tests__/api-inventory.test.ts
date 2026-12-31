@@ -147,6 +147,8 @@ test("assembled feature routes have a documented transport and version", async (
     expect(seen).not.toContain("GET /api/sandbox-resources/recovery-candidates");
     expect(seen).toContain("GET /api/sandbox-resources/pools");
     expect(seen).toContain("PATCH /api/knowledge/:id/enabled");
+    expect(seen).toContain("PATCH /api/plugins/:id/force-install");
+    expect(seen).toContain("GET /api/v1/runtime/plugins/required");
   } finally {
     local.close();
     await mcp.close();

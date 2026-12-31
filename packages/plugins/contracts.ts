@@ -236,6 +236,8 @@ export type PluginRejectionReply = PluginSubmission;
 export const pluginPolicyLimits = { maxItems: 128, maxGeneration: 2147483647 } as const;
 /** Scoped catalog metadata never exposes organizational grants or private object keys. */
 export type PluginCatalogVersion = {
+  /** 旧控制层不返回此字段，按成员自主安装处理。 */
+  forceInstall?: boolean;
   resourceId: string;
   versionId: string;
   number: number;

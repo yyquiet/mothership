@@ -7,6 +7,7 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { createInstaller } from "../plugin-installer.mjs";
 import { createLedger } from "../plugin-ledger.mjs";
+import { guardNative } from "./native-policy.mjs";
 
 /** Native Typert service name shared by the Host registration and implementation. */
 export const installService = "mothershipPluginInstall";
@@ -19,12 +20,14 @@ export class InstallHost extends TypertRemoteService {
     ctx.effect(() => () => lifetime.abort());
     const origin = new AsyncLocalStorage();
     const native = ctx.pluginManager;
+    // 在注册只读适配前捕获原生方法。仅安装器可以在持锁并复核授权后执行内部变更。
+    const managed = method => (...args) => origin.run(true, () => method.call(native, ...args));
     const manager = {
-      listBundles: () => native.listBundles(),
-      listPlugins: () => native.listPlugins(),
-      installBundle: (...args) => origin.run(true, () => native.installBundle(...args)),
-      setBundleEnabled: (...args) => origin.run(true, () => native.setBundleEnabled(...args)),
-      removeBundle: (...args) => origin.run(true, () => native.removeBundle(...args)),
+      listBundles: native.listBundles.bind(native),
+      listPlugins: native.listPlugins.bind(native),
+      installBundle: managed(native.installBundle),
+      setBundleEnabled: managed(native.setBundleEnabled),
+      removeBundle: managed(native.removeBundle),
     };
     this.installer = createInstaller({
       ledger: createLedger(),
@@ -35,7 +38,12 @@ export class InstallHost extends TypertRemoteService {
         return [stat.dev, stat.ino, stat.birthtimeNs].join("/");
       },
     });
-    const wake = startPolicySync((signal) => this.installer.syncPolicy(signal), lifetime.signal);
+    ctx.effect(() => guardNative(native, this.installer, origin, ctx.profileContext));
+    const wake = startPolicySync(async signal => {
+      // 只换待确认版本时不会发生原生写入，主动通知已打开的工作台重新读取。
+      if (await this.installer.syncPolicy(signal) && !signal.aborted)
+        ctx.emit("plugin-manager/changed", { reason: "bundle" });
+    }, lifetime.signal);
     ctx.on("plugin-manager/operation", async (event) => {
       if (origin.getStore()) return;
       await this.installer.nativeOperation(event);
@@ -49,6 +57,9 @@ export class InstallHost extends TypertRemoteService {
         case "install":
           value = await this.installer.install(input);
           break;
+        case "uninstall":
+          value = await this.installer.uninstall(input);
+          break;
         case "resume":
           value = await this.installer.resume(input);
           break;
@@ -57,6 +68,9 @@ export class InstallHost extends TypertRemoteService {
           break;
         case "status":
           value = await this.installer.status(input.resourceId, input.operationId);
+          break;
+        case "pendingRestarts":
+          value = await this.installer.pendingRestarts();
           break;
         case "observations":
           value = await this.installer.observations();

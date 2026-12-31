@@ -68,7 +68,7 @@ export function PluginAvailabilityDialog({ api, entry, action, refresh, onClose 
         { key: "components", label: t("plugins.componentCount"), children: pluginComponentCount(("version" in action ? action.version : currentPluginVersion(entry))?.definition.components) },
       ]}/>
       {recheck && <DependencyWarnings check={grants}/>}
-      <Typography.Text type="secondary">{message.impact}</Typography.Text>
+      <Typography.Text type="secondary">{entry.forceInstall && recheck ? t("plugins.forceInstallHelp") : message.impact}</Typography.Text>
       {error && <Alert type={conflict ? "warning" : "error"} showIcon title={conflict ? t("plugins.pluginStatusChanged") : t("plugins.actionIncomplete")}
         description={<FailureText failure={error} summary={conflict ? t("plugins.closeAndReopenToReviewThe") : undefined}/>}/>}
     </Space>

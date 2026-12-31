@@ -18,6 +18,7 @@ test("the Host unwraps plugin metadata and receipts, preserves binary downloads 
     } }, { status: 403 });
     if (path === base + "/limits") return reply({ files: 10 });
     if (path === base + "/context") return reply(binding);
+    if (path === base + "/required") return reply({ ...binding, items: [{ resourceId: resource, versionId: version }] });
     if (request.method === "POST" && [base + "/policy", base + "/receipts"].includes(path))
       return reply(await request.json());
     if (path === exact + "/download") return new Response(bytes);
@@ -32,6 +33,7 @@ test("the Host unwraps plugin metadata and receipts, preserves binary downloads 
   }));
   try {
     expect(await runtime.context()).toEqual(binding);
+    expect(await runtime.required()).toEqual({ ...binding, items: [{ resourceId: resource, versionId: version }] });
     expect(await runtime.limits()).toEqual({ files: 10 });
     expect(await runtime.policy({ generation: 2 })).toEqual({ generation: 2 });
     expect(await runtime.receipt({ version })).toEqual({ version });

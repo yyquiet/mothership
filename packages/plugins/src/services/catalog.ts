@@ -19,6 +19,7 @@ function metadata({ resource, version }: Published): PluginCatalogVersion {
     resourceId: resource.id,
     versionId: version.id,
     current: resource.currentVersionId === version.id,
+    forceInstall: resource.forceInstall === true,
     number,
     name,
     notes,
@@ -92,11 +93,13 @@ export function catalogService(
   return {
     assess,
     exact,
-    async current(scope: PluginWorkspaceIdentity) {
+    async current(scope: PluginWorkspaceIdentity, requiredOnly = false) {
       const entries = [];
-      for (const row of await store.current(scope)) {
-        const found = await assess(scope, row.resource.id, row.version.id);
-        if (found.row) entries.push({ ...metadata(row), definition: row.version.definition });
+      for (const row of await store.current(scope, requiredOnly)) {
+        const { row: visible } = await assess(scope, row.resource.id, row.version.id);
+        // 复核期间可能已发布新版、撤权或关闭默认安装，不使用首轮查询的旧快照。
+        if (visible && visible.resource.currentVersionId === visible.version.id && (!requiredOnly || visible.resource.forceInstall))
+          entries.push({ ...metadata(visible), definition: visible.version.definition });
       }
       return entries;
     },

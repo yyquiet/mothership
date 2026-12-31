@@ -164,6 +164,8 @@ export function createInstallActions(connection, api) {
     Controls,
     Continue,
     resume,
+    uninstall: ({ resourceId, versionId, nativeIdentity }) => invoke("uninstall", { resourceId, versionId, nativeIdentity }),
+    pendingRestarts: (signal) => invoke("pendingRestarts", {}, signal),
     observations: (signal) => invoke("observations", {}, signal),
     inventory: (signal) => invoke("inventory", {}, signal),
     async resolveManaged(pkg, signal) {

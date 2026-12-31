@@ -27,6 +27,16 @@ export const styles = `
 .ms-dsh-restart:disabled, .ms-dsh-restart-actions button:disabled { opacity: .55; cursor: default; }
 .ms-dsh-restart-dialog { box-sizing: border-box; width: min(360px, calc(100vw - 32px)); margin: auto; padding: 20px; border: 1px solid var(--ms-border); border-radius: 12px; background: var(--ms-surface); color: var(--ms-ink); font: 14px/1.5 var(--ms-font); }
 .ms-dsh-restart-dialog p { margin: 10px 0; overflow-wrap: anywhere; }
+.ms-dsh-restart-dialog:has(.ms-dsh-restart-plugins) { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
+.ms-dsh-restart-dialog:has(.ms-dsh-restart-plugins) > strong { font-size: 17px; }
+.ms-dsh-restart-plugins { list-style: none; margin: 14px 0; padding: 0 14px; max-height: min(32dvh, 260px); overflow: auto; background: var(--ms-subtle); border-radius: 8px; }
+.ms-dsh-restart-plugins li { padding: 12px 0; overflow-wrap: anywhere; }
+.ms-dsh-restart-plugins li + li { border-top: 1px solid var(--ms-divider); }
+.ms-dsh-restart-plugins li > div:first-child { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 10px; }
+.ms-dsh-restart-plugins li span { color: var(--ms-brand); font-variant-numeric: tabular-nums; font-weight: 600; }
+.ms-dsh-restart-plugins li > div + div { color: var(--ms-muted); font-size: 13px; margin-top: 3px; }
+.ms-dsh-restart-dialog:has(.ms-dsh-restart-plugins) .ms-dsh-restart-actions { flex-wrap: wrap; }
+.ms-dsh-restart-dialog:has(.ms-dsh-restart-plugins) button { min-height: 40px; }
 .ms-dsh-restart-progress { height: 4px; margin-top: 16px; border-radius: 4px; background: repeating-linear-gradient(100deg, var(--ms-brand) 0 10px, var(--ms-subtle) 10px 20px); }
 .ms-dsh-restart-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .ms-dsh-restart-actions button { padding: 6px 12px; border: 1px solid var(--ms-border); border-radius: 8px; background: var(--ms-surface); color: var(--ms-ink); cursor: pointer; }

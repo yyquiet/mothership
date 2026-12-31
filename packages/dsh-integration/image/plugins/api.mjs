@@ -10,6 +10,7 @@ const metadata = (row) =>
   uuid(row.resourceId) &&
   uuid(row.versionId) &&
   typeof row.current === "boolean" &&
+  (row.forceInstall === undefined || typeof row.forceInstall === "boolean") &&
   (row.notes === null || typeof row.notes === "string");
 const detail = (row) =>
   metadata(row) &&

@@ -5,7 +5,7 @@ import { useSyncExternalStore, createElement as h, useCallback, useEffect, useId
 import { Button, Feedback, runtimeStatus, useMarketView } from "../view.mjs";
 
 /** Keep the native action row compact; the browser's top layer prevents clipping by its scroll containers. */
-function EnterpriseTag({ children }) {
+function EnterpriseTag({ children, forced }) {
   const id = useId(), trigger = useRef(null), panel = useRef(null), container = useRef(null), timer = useRef(null);
   const [open, setOpen] = useState(false);
   const cancel = () => clearTimeout(timer.current);
@@ -35,7 +35,7 @@ function EnterpriseTag({ children }) {
     onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) hide(); },
   },
   h("button", { ref: trigger, type: "button", className: "mp-tag mp-enterprise-tag", "aria-controls": id,
-    "aria-haspopup": "dialog", "aria-expanded": open, onMouseEnter: show, onClick: show }, msg("enterprisePlugins")),
+    "aria-haspopup": "dialog", "aria-expanded": open, onMouseEnter: show, onClick: show }, msg(forced ? "defaultInstall" : "enterprisePlugins")),
   h("div", { ref: panel, id, popover: "auto", role: "dialog", "aria-label": msg("enterprisePluginDetails"), className: "mp-enterprise-info" },
     h("strong", null, msg("enterprisePlugins")), children));
 }
@@ -56,10 +56,10 @@ function EnterpriseFacts({ row, actions, refresh, onDenied }) {
     ),
     (row.phase === "failed" || row.phase === "restored") &&
       h("p", { role: "status" }, installationError(row.phase === "restored" ? "restored" : row.reason)),
-    resumable && actions.Continue
+    row.forceInstall ? row.observed === "restart-required" && h("p", null, msg("changesArePendingRestartTheWorkspaceManually")) : resumable && actions.Continue
       ? h(actions.Continue, { installation: { ...row, resumable: true }, refresh, onDenied })
       : row.manualEnableRequired && actions.Controls && h(actions.Controls, { installation: row, refresh, onDenied, recoveryOnly: true }),
-    h("p", { className: "mp-enterprise-help" }, msg("useTheNativeControlsOnThisPage")));
+    h("p", { className: "mp-enterprise-help" }, msg(row.forceInstall ? "forcedPluginHint" : "useTheNativeControlsOnThisPage")));
 }
 
 /** Only the Host ledger may identify an enterprise bundle, including one removed from the catalog. */
@@ -106,5 +106,5 @@ export function InstalledActions({ subject, actions, connection }) {
       h(Feedback, { result: snapshot.list, denied: snapshot.denied, retry: refresh }),
     );
   else content = h(EnterpriseFacts, { key: state.generation, row, actions, refresh, onDenied });
-  return h(EnterpriseTag, null, content);
+  return h(EnterpriseTag, { forced: row?.forceInstall }, content);
 }

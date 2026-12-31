@@ -112,7 +112,7 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
           {filesVersion === version.id && <div ref={content}><VersionFiles key={version.id + ":" + (componentFile?.request ?? 0)} api={api} entry={entry} version={version} initialPath={componentFile?.path}/></div>}
         </article>)}</div> : <Empty description={t("plugins.noReleasesYet")}/>}
       </section>
-      <Typography.Text type="secondary">{t("plugins.workspaceUsersChooseWhenToUpdate")}</Typography.Text>
+      <Typography.Text type="secondary">{t(entry.forceInstall ? "plugins.forceInstallHelp" : "plugins.workspaceUsersChooseWhenToUpdate")}</Typography.Text>
     </Space>
   </SystemResourceDrawer>;
 }

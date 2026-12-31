@@ -135,6 +135,7 @@ function output(row) {
     generation: row.generation,
     operationId: row.operationId,
     userEnabled: row.userEnabled,
+    forceInstall: row.forceInstall === true && row.policy !== "denied",
     observed: row.observed,
     policy: row.policy,
     phase: row.phase,
@@ -347,6 +348,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       exact?.resourceId !== row.resourceId ||
       exact?.versionId !== bundle.versionId ||
       (current && !exact.current) ||
+      (current && row.automatic && exact.forceInstall !== true) ||
       exact?.definition?.sha256 !== bundle.sha256
     )
       fail("version-unavailable");
@@ -394,6 +396,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     row.history = [...(row.history ?? []), { phase, ...row.native }].slice(-12);
     if (row.native.application === "restart-required") {
       row.process = bootId;
+      delete row.restartConfirmation;
       row.observed = "restart-required";
       await save(row, checkpoint);
       return false;
@@ -409,6 +412,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     if (!pkg) {
       let applied;
       try {
+        // 下载或移除旧版期间策略可能已变化；恢复旧版沿用其独立的授权检查。
+        if (row.automatic && !row.recovering) await authorize(row, bundle, true);
         applied = await change(row, "installing", () =>
           manager.installBundle(path, {
             enabled: false,
@@ -440,7 +445,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       row.policy = bundle.policy ?? "unknown";
       if (!applied) {
         row.running = live(pkg);
-        return false;
+        // 无 HMR 时安装和启用都只落盘。继续复核并写入启用选择，避免先重启一个禁用的包。
+        if (!row.automatic || row.recovering || row.native.restartReason !== "no-hmr") return false;
       }
     } else {
       row.active = bundle;
@@ -484,8 +490,12 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     pkg = await getPackage(bundle.packageName);
     if (!(await owned(pkg, bundle)) || live(pkg)) fail("outcome-unknown");
     const applied = await change(row, "removing", () => manager.removeBundle(bundle.packageName));
-    if (!applied) row.running = live(await getPackage(bundle.packageName));
-    return applied;
+    if (applied) return true;
+    const remaining = await getPackage(bundle.packageName);
+    row.running = live(remaining);
+    // 无 HMR 时，已停用且已从原生清单移除的包不会再产生可核对的运行实例。
+    // 继续暂存新包并合并重启，不能在缺包状态等待旧实例重新出现。
+    return row.automatic && !remaining && row.native.restartReason === "no-hmr";
   }
   /** Restore from the retained exact archive only while both its source and authorization are still proven. */
   async function restore(row) {
@@ -500,7 +510,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     await authorize(row, old);
     return (await stage(row, old)) && (await select(row, old, row.userEnabled && !row.manualEnableRequired));
   }
-  async function recover(row, complete) {
+  async function recover(row, complete, superseded = false) {
     row.recovering = true;
     await save(row, "restoring");
     try {
@@ -522,24 +532,50 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     row.replacing = false;
     row.previous = null;
     row.target = null;
-    await complete(row, "restored", "restored");
+    const result = await complete(row, "restored", "restored");
+    // 被新版接管的操作已经安全收尾，下一轮直接跟进新版；普通升级失败仍需退避。
+    if (superseded) return result;
     fail("restored");
   }
   /** Reconcile a possibly completed destructive native step before acting on a retried candidate. */
   async function replacementDisplacedOld(row) {
-    if (!row.previous || !row.target) return false;
+    // 接管新版时，旧包可能已经停用，而新的制品还没下载成功。
+    if (!row.previous) return false;
     const pkg = await getPackage(row.previous.packageName);
     if (!pkg) return true;
     if (await owned(pkg, row.previous)) return pkg.enabled !== row.userEnabled;
     if (await owned(pkg, row.target)) return true;
     fail("personal-conflict");
   }
-  async function execute(input, mode) {
+  // 新策略不能直接覆盖未完成的账本。持锁核对原生结果，已移除旧版时先走原有的授权恢复流程。
+  async function settleSuperseded(row, versionId, complete) {
+    if (row.observed === "restart-required" && row.process === bootId) fail("restart-required");
+    if (!await requiredFor(row.resourceId, row.workspaceId, versionId)) fail("stale-operation");
+    const name = row.active?.packageName ?? row.target?.packageName ?? row.previous?.packageName;
+    const pkg = name && await getPackage(name);
+    // checking / downloading 可以没有包。安装回执丢失时只能认领已经留存链接指纹的制品。
+    if (pkg && !await owned(pkg, row.active)) {
+      if (!await owned(pkg, row.target)) fail("personal-conflict");
+      row.active = row.target;
+      row.policy = row.active.policy ?? "unknown";
+    }
+    // 已生效的候选版可直接作为新版的回滚基线；不能把半装好的候选版当作可用旧版。
+    const incomplete = row.target && (!pkg || (row.active?.archiveId !== row.previous?.archiveId && (!pkg.enabled || !live(pkg))));
+    if (row.previous && (row.recovering || incomplete)) {
+      fenced();
+      row.automatic = true;
+      return recover(row, complete, true);
+    }
+    fenced();
+    // 新操作的 checking 检查点同时替换旧意图和暂存包；在此之前崩溃仍可按原账本恢复。
+    row.target = null;
+  }
+  async function execute(input, mode, automatic = false) {
     let observation;
     try {
       return await mutate(input, mode, (row) => {
         observation = row;
-      });
+      }, automatic);
     } catch (error) {
       if (mode === "install" && observation && observation.operationId === input.operationId && terminalInstall(observation))
         throw Object.assign(error, { terminal: true });
@@ -558,7 +594,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       }
     }
   }
-  async function mutate(input, mode, acknowledge) {
+  async function mutate(input, mode, acknowledge, automatic) {
     async function complete(row, phase, reason = null) {
       row.reason = reason && publicReason(reason);
       await save(row, phase);
@@ -598,6 +634,11 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           ...(mode === "install" ? { sha256: value, reconfirmIdentity } : { enabled: value, enableEpoch: row.operationEnableEpoch }),
         };
       }
+      // automatic 只来自 Host 内部调用，客户端不能用 input 声明自己是策略同步。
+      if (!automatic && mode === "toggle" && !input.enabled && await isRequired(row)) fail("force-install");
+      // 新操作由 authorize 精确验证当前版本；续办可能从恢复旧版开始，需单独复核目标。
+      if (automatic && previousOp && !(await requiredFor(input.resourceId, workspaceId, input.versionId))) fail("stale-operation");
+      if (previousOp && row.automatic && !automatic && await isRequired(row)) fail("force-install");
       const reconfirm = mode === "install" && input.reconfirmIdentity;
       const intent = [mode, input.versionId, mode === "install" ? input.sha256 : input.enabled];
       if (reconfirm) intent.push(reconfirm);
@@ -650,12 +691,16 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           active: null,
         };
       }
-      if (row.recovering && row.signature !== signature) fail("reconcile-required");
+      if (!previousOp && row.operationId && row.signature !== signature &&
+          (row.recovering || !["done", "restored", "failed"].includes(row.phase))) {
+        if (automatic) {
+          const pending = await settleSuperseded(row, input.versionId, complete);
+          if (pending) return pending;
+        } else if (row.recovering || row.phase !== "waiting-restart") fail("reconcile-required");
+      }
+      row.automatic = automatic;
+      if (automatic) row.forceInstall = true;
       if (!previousOp && !interrupted) {
-        if (row.operationId && !["done", "restored", "failed", "waiting-restart"].includes(row.phase)) {
-          // A lost response is reconciled against its original target before accepting an unrelated mutation.
-          if (row.signature !== signature) fail("reconcile-required");
-        }
         const pkg = row.active && (await getPackage(row.active.packageName));
         if (reconfirm) await confirmedLink(pkg, row.active, reconfirm);
         else if (pkg && !(await owned(pkg, row.active))) fail("personal-conflict");
@@ -670,7 +715,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         if (row.observed === "restart-required" && row.process === bootId) fail("restart-required");
         if (row.signature !== signature || ["done", "restored"].includes(row.phase)) {
           row.recovering = false;
-          row.replacing = false;
+          // 只继承更新流程自己造成的停用。先下载新版，失败再按旧包的精确授权恢复，
+          // 避免正常升级也先把旧包启用一次，或误打开成员主动关闭、失权的包。
+          row.replacing = !!(automatic && row.replacing && pkg && !pkg.enabled && row.userEnabled &&
+            !row.manualEnableRequired && row.policy === "allowed" && row.previous?.archiveId === row.active.archiveId);
           row.previous = pkg ? row.active : null;
           row.target = null;
         }
@@ -691,7 +739,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           if (row.active?.versionId !== input.versionId) fail("not-managed");
           if (input.enabled && row.manualEnableRequired) await authorize(row, row.active);
           row.userEnabled = input.enabled;
-          const applied = await select(row, row.active, input.enabled);
+          const applied = await select(row, row.active, input.enabled, automatic);
           if (input.enabled) {
             row.manualEnableRequired = false;
             delete row.holdAfterOperationId;
@@ -710,6 +758,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           await confirmedLink(pkg, row.previous, reconfirm);
           if (!isPluginUpgrade(pkg.version, definition.packageVersion)) fail("local-changed");
         } else if (pkg && !(await owned(pkg, row.active)) && !(await owned(pkg, row.target))) fail("personal-conflict");
+        // 原生卸载会作废暂存包。即使版本和摘要没变，也要重新下载，不能沿用旧归档的身份。
+        if (row.target && await ledger.retired(row.target.archiveId)) row.target = null;
         if (row.active?.versionId === input.versionId && (await owned(pkg, row.active)) && !row.target) {
           await observe(row, pkg);
           return await complete(row, "done");
@@ -741,6 +791,11 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           if (!(await remove(row, row.previous))) return await complete(row, "waiting-restart");
         }
         if (!(await stage(row, row.target))) return await complete(row, "waiting-restart");
+        if (automatic) {
+          row.userEnabled = true;
+          row.manualEnableRequired = false;
+          delete row.holdAfterOperationId;
+        }
         if (!(await select(row, row.target, row.userEnabled && !row.manualEnableRequired, true)))
           return await complete(row, "waiting-restart");
         row.replacing = false;
@@ -757,7 +812,6 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         if (
           error.code !== "personal-conflict" &&
           row.previous &&
-          row.target &&
           (displaced || (row.replacing && (await replacementDisplacedOld(row))))
         )
           return await recover(row, complete);
@@ -829,7 +883,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
   }
 
   /** Read policy without holding the profile lock, then fence edits made while each bound group was in flight. */
-  async function syncPolicy(signal) {
+  async function syncInstalled(signal) {
     const snapshots = (await ledger.list()).filter((row) => row.active?.versionId);
     if (!snapshots.length || signal?.aborted) return;
     const rejectedWorkspace = (error) =>
@@ -905,9 +959,173 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     }
     drainReports();
   }
+
+  // 清单仅负责发现新目标。已安装版本仍走精确版本策略核验，清单缺项不等于失权。
+  async function requiredSnapshot() {
+    const result = await readRuntime(() => runtime.required());
+    if (!validId(result?.workspaceId) || !validId(result.instanceId) || runtime.instanceId !== result.instanceId ||
+        !Array.isArray(result.items)) fail("identity-unavailable");
+    const items = new Map();
+    for (const item of result.items) {
+      if (!validId(item?.resourceId) || !validId(item.versionId) || !validDigest(item.sha256) || items.has(item.resourceId))
+        fail("invalid-request");
+      const { resourceId, versionId, sha256, name, packageVersion } = item;
+      if (typeof name !== "string" || !name || typeof packageVersion !== "string" || !packageVersion) fail("invalid-request");
+      items.set(resourceId, { resourceId, versionId, sha256, name, packageVersion });
+    }
+    return { workspaceId: result.workspaceId, items };
+  }
+  async function requiredFor(id, workspaceId, versionId) {
+    const snapshot = await requiredSnapshot();
+    if (snapshot.workspaceId !== workspaceId) fail("identity-mismatch");
+    const item = snapshot.items.get(id);
+    return !!item && (!versionId || item.versionId === versionId);
+  }
+  async function isRequired(row) {
+    if (!row || !runtime.required) return false;
+    try { return await requiredFor(row.resourceId, row.workspaceId); }
+    catch { return row.forceInstall === true; }
+  }
+  // 原生名称不是所有权凭证，重装的个人同名包不能继承企业锁。
+  async function protectedPackages(bundles, fresh = false) {
+    const names = new Set();
+    let snapshot;
+    for (const row of await ledger.list()) {
+      if (!row.active || (!fresh && !row.forceInstall)) continue;
+      const pkg = bundles.find(item => item.name === row.active.packageName);
+      if (!await owned(pkg, row.active)) continue;
+      // 一次原生操作最多读取一次清单。网络故障不能让成员绕过已知的默认安装策略。
+      if (fresh && snapshot === undefined) snapshot = await requiredSnapshot().catch(() => null);
+      if (snapshot?.workspaceId === row.workspaceId ? snapshot.items.has(row.resourceId) : row.forceInstall) names.add(pkg.name);
+    }
+    return names;
+  }
+  function waitingForRestart(row) {
+    return row.process === bootId && row.forceInstall && row.observed === "restart-required" && row.active &&
+      (row.policy === "denied" || (row.policy === "allowed" && row.automatic && row.phase === "waiting-restart"));
+  }
+  // 旧版失权只允许停用。只有默认安装清单另有已授权的版本时，才能询问是否重启以继续更新。
+  function restartReason(row, item) {
+    if (!item) return;
+    if (row.policy === "denied") return item.versionId !== row.active.versionId ? "unavailable" : undefined;
+    if (row.recovering) return "restore";
+    if (row.replacing && row.active.archiveId === row.previous?.archiveId) return "stop";
+    if (row.active.versionId !== item.versionId) return "continue";
+    return row.previous ? "update" : "enable";
+  }
+  // 旧版失权后不能沿用原来的确认，即使新版目标本身没变。
+  function matchesConfirmation(row, item, reason) {
+    const confirmation = row.restartConfirmation;
+    return item.versionId === (confirmation ?? row.target ?? row.active).versionId &&
+      (confirmation ? confirmation.reason === reason : reason !== "unavailable");
+  }
+  const retries = new Map();
+  async function reconcileRequired(item, workspaceId) {
+    const { resourceId, versionId } = item;
+    const row = await load(resourceId, workspaceId);
+    // DSH 未热加载的变更只记录待生效，等工作台下次启动再续办。
+    if (row?.observed === "restart-required" && row.process === bootId) return;
+    const unfinished = row?.operationId && !["done", "failed", "restored"].includes(row.phase);
+    const intent = unfinished && JSON.parse(row.signature);
+    if (intent && intent[1] === versionId && (intent[0] === "install" || intent[2] === true)) {
+      return execute({ resourceId, operationId: row.operationId }, "resume", true);
+    }
+    if (row?.active?.versionId === versionId && row.observed !== "missing") {
+      if (row.policy !== "allowed") return;
+      if (!unfinished && row.observed === "running" && row.userEnabled && !row.manualEnableRequired) return;
+      return execute({ resourceId, versionId, operationId: randomUUID(), enabled: true, enableEpoch: enableEpoch(row) }, "toggle", true);
+    }
+    return execute({ ...item, operationId: randomUUID() }, "install", true);
+  }
+  async function syncPolicy(signal) {
+    await syncInstalled(signal);
+    if (signal?.aborted || !runtime.required) return;
+    const { items, workspaceId } = await requiredSnapshot();
+    if (signal?.aborted || external.size || locks.has(ledger.home)) return;
+    // 只在策略发生改变时更新账本，避免每轮写盘；离线时保留最后一次完整决定。
+    let restartChanged = false;
+    lock(ledger.home);
+    try {
+      for (const row of await ledger.list()) {
+        if (row.workspaceId !== workspaceId || signal?.aborted) continue;
+        const item = items.get(row.resourceId);
+        const changed = !!item !== (row.forceInstall === true);
+        row.forceInstall = !!item;
+        // 保留原生操作及其回滚制品，只换确认编号。旧弹窗不可替新版确认，重启后再接管新版。
+        const reason = waitingForRestart(row) && restartReason(row, item);
+        if (reason && (changed || !matchesConfirmation(row, item, reason))) {
+          row.restartConfirmation = { versionId: item.versionId, id: randomUUID(), reason };
+          restartChanged = true;
+        } else if (!changed) continue;
+        await save(row);
+      }
+    } finally { unlock(ledger.home); }
+    for (const id of retries.keys()) if (!items.has(id)) retries.delete(id);
+    for (const item of items.values()) {
+      if (signal?.aborted) return;
+      const previous = retries.get(item.resourceId);
+      if (previous?.versionId === item.versionId && previous.after > Date.now()) continue;
+      try {
+        await reconcileRequired(item, workspaceId);
+        retries.delete(item.resourceId);
+      } catch (error) {
+        // 不让一个冲突或下载失败的包阻塞其他工作台插件。新版本立即重试。
+        if (error.code !== "busy" && error.code !== "stale-operation")
+          retries.set(item.resourceId, { versionId: item.versionId, after: Date.now() + 30000 });
+      }
+    }
+    return restartChanged;
+  }
   return {
     syncPolicy,
+    protectedPackages,
+    // 返回确认编号与展示所需的公开字段，不暴露制品地址、账本或本地路径。
+    async pendingRestarts() {
+      const generation = nativeGeneration;
+      if (locks.has(ledger.home) || external.size) fail("busy");
+      const waiting = (await ledger.list()).filter(waitingForRestart);
+      if (!waiting.length) return [];
+      const { workspaceId, items } = await requiredSnapshot();
+      const operations = [];
+      for (const row of waiting) {
+        const item = items.get(row.resourceId);
+        const reason = restartReason(row, item);
+        if (!reason || row.workspaceId !== workspaceId || !matchesConfirmation(row, item, reason)) continue;
+        if (!await owned(await getPackage(row.active.packageName), row.active)) continue;
+        const latest = await ledger.get(row.resourceId);
+        if (latest?.id !== row.id || latest.generation !== row.generation) continue;
+        operations.push({ id: row.restartConfirmation?.id ?? row.operationId, name: item.name, version: item.packageVersion,
+          activeVersion: row.active.packageVersion, reason });
+      }
+      if (locks.has(ledger.home) || external.size || generation !== nativeGeneration) fail("busy");
+      return operations;
+    },
     nativeOperation,
+    async uninstall({ resourceId, versionId, nativeIdentity: identity }) {
+      if (!validId(resourceId) || !validId(versionId) || !validId(identity)) fail("invalid-request");
+      if (locks.has(ledger.home) || external.size) fail("busy");
+      lock(ledger.home);
+      startGeneration = nativeGeneration;
+      try {
+        const row = await load(resourceId, await scope());
+        if (row?.active?.versionId !== versionId) fail("local-changed");
+        if (await isRequired(row)) fail("force-install");
+        const pkg = await getPackage(row.active.packageName);
+        if (!await owned(pkg, row.active) || await nativeIdentity(pkg) !== identity) fail("local-changed");
+        fenced();
+        const result = nativeResult(await manager.removeBundle(pkg.name));
+        if (!["applied", "restart-required"].includes(result.application)) fail("native-failed");
+        const remaining = await getPackage(pkg.name);
+        if (remaining) fail(result.application === "restart-required" ? "restart-required" : "outcome-unknown");
+        await ledger.retire(row.active.archiveId);
+        await observe(row, remaining);
+        row.forceInstall = false;
+        row.target = row.previous = null;
+        row.recovering = row.replacing = false;
+        await save(row, "done");
+        return output(row);
+      } finally { unlock(ledger.home); }
+    },
     resume: (input) => execute(input, "resume"),
     install: (input) => execute(input, "install"),
     setEnabled: (input) => execute(input, "toggle"),

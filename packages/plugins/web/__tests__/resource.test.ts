@@ -118,14 +118,16 @@ test("availability changes submit the confirmed resource revision and exact vers
   const path = `/api/plugins/${resourceId}`;
   const versionPath = `${path}/versions/${versionId}`;
   const conflict = Object.assign(new Error("资源已变更"), { status: 409 });
-  const { api, calls } = transport({ [`PATCH ${path}/enabled`]: entry, [`DELETE ${versionPath}`]: conflict,
+  const { api, calls } = transport({ [`PATCH ${path}/force-install`]: entry, [`PATCH ${path}/enabled`]: entry, [`DELETE ${versionPath}`]: conflict,
     [`POST ${versionPath}/restore`]: version });
   const plugins = pluginAdminApi(api);
+  await plugins.setForceInstall(entry, true);
   await plugins.changeAvailability(entry, { type: "enable" });
   await plugins.changeAvailability(entry, { type: "disable" });
   await expect(plugins.changeAvailability(entry, { type: "withdraw", version })).rejects.toBe(conflict);
   await plugins.changeAvailability(entry, { type: "restore", version });
   expect(calls).toEqual([
+    ["PATCH", `${path}/force-install`, { forceInstall: true, revision: 7 }],
     ["PATCH", `${path}/enabled`, { enabled: true, revision: 7 }],
     ["PATCH", `${path}/enabled`, { enabled: false, revision: 7 }],
     ["DELETE", versionPath, { revision: 7 }],

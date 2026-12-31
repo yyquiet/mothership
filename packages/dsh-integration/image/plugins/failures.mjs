@@ -1,5 +1,6 @@
 // Host and Client use the same closed vocabulary. Imported by Host without React or a locale service.
 export const installReasons = {
+  "force-install": "forcedPluginHint",
   "invalid-request": "invalidPluginRequest",
   "stale-operation": "permissionsChangedRefreshAndTryAgain",
   "runtime-unavailable": "platformUnavailableTryAgainLater",

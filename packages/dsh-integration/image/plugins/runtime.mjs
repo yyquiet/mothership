@@ -51,6 +51,7 @@ export function runtimeClient(signal, credentials = createRuntimeCredential()) {
     binding: credentials.binding,
     instanceId: credentials.instanceId,
     policy: (body) => json("/policy", body),
+    required: () => json("/required"),
     limits: async () => {
       try { return await json("/limits"); }
       catch (error) {

@@ -10,13 +10,14 @@ import { publicCompositionIssues, publicPluginDiagnostic } from "@mothership/plu
 import { dshPluginAuthorMethod } from "../../contracts.ts";
 import { createMarketApi } from "./api.mjs";
 import { createInstallActions } from "./install-actions.mjs";
+import { PluginRestartPrompt } from "./views/restart.mjs";
 import { marketStyles } from "./styles.mjs";
 import { Catalog } from "./views/catalog.mjs";
 import { InstalledActions } from "./views/installed.mjs";
 import { AuthorForm } from "./views/author.mjs";
 import { Submissions } from "./views/submissions.mjs";
 
-export const inject = ["slots", "connection", "locale", "sessions", "uiSession", "sidebarRight", "sidebarRightTabs"];
+export const inject = ["slots", "connection", "remote", "locale", "sessions", "uiSession", "sidebarRight", "sidebarRightTabs"];
 const packageName = "@mothership/dsh-plugins";
 
 /** Registers two native tabs and adds ledger-backed controls only to a confirmed managed bundle. */
@@ -103,5 +104,9 @@ export function apply(ctx) {
     h(AuthorForm, { ...props, locale: ctx.locale, remote: (...args) => remote(props.api.currentBinding(), ...args) });
   const api = createMarketApi();
   registerSubmissionSidebar(ctx, api, remote);
-  registerMarket(ctx, { api, AuthorForm: author, actions: createInstallActions(ctx.connection, api) });
+  const actions = createInstallActions(ctx.connection, api);
+  registerMarket(ctx, { api, AuthorForm: author, actions });
+  // 自动安装也可能发生在会话页，提示不依赖成员打开插件目录。
+  ctx.slots.inject("shell.overlay", () => ctx.slots.register({ name: "shell.overlay", id: packageName + "/restart" },
+    () => h(PluginRestartPrompt, { api, actions, connection: ctx.connection, remote: ctx.remote })));
 }
