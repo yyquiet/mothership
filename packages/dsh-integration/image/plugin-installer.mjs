@@ -992,7 +992,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       if (!row.active || (!fresh && !row.forceInstall)) continue;
       const pkg = bundles.find(item => item.name === row.active.packageName);
       if (!await owned(pkg, row.active)) continue;
-      // 一次原生操作最多读取一次清单。网络故障不能让成员绕过已知强制策略。
+      // 一次原生操作最多读取一次清单。网络故障不能让成员绕过已知的默认安装策略。
       if (fresh && snapshot === undefined) snapshot = await requiredSnapshot().catch(() => null);
       if (snapshot?.workspaceId === row.workspaceId ? snapshot.items.has(row.resourceId) : row.forceInstall) names.add(pkg.name);
     }
@@ -1002,7 +1002,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     return row.process === bootId && row.forceInstall && row.observed === "restart-required" && row.active &&
       (row.policy === "denied" || (row.policy === "allowed" && row.automatic && row.phase === "waiting-restart"));
   }
-  // 旧版失权只允许停用。只有清单另有已授权的强制目标时，才能询问是否重启以继续更新。
+  // 旧版失权只允许停用。只有默认安装清单另有已授权的版本时，才能询问是否重启以继续更新。
   function restartReason(row, item) {
     if (!item) return;
     if (row.policy === "denied") return item.versionId !== row.active.versionId ? "unavailable" : undefined;

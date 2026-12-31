@@ -4,7 +4,7 @@ import { pluginAgentFixture } from "./plugin-agent-fixture";
 import { test, expect } from "bun:test";
 import { catalogFixture, digest, testUrl } from "./plugin-catalog-fixture";
 
-test.skipIf(!testUrl)("强制安装只改变已授权成员的当前目标，修订冲突和越权写入不改变策略", async () => {
+test.skipIf(!testUrl)("默认安装只改变已授权成员的当前目标，修订冲突和越权写入不改变策略", async () => {
   await using f = await catalogFixture();
   const path = `/api/plugins/${f.entry.id}`;
   const set = (forceInstall: boolean, revision: number, cookie = f.cookie) =>

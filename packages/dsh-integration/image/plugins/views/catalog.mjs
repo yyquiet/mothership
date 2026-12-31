@@ -193,7 +193,7 @@ export function Catalog({ api, connection, actions }) {
       return { listing, receipts: [...live, ...missing] };
     }, background);
     void read();
-    // 账本会随强制安装和自动更新变化，与原生清单按同一频率刷新。
+    // 账本会随默认安装和自动更新变化，与原生清单按同一频率刷新。
     const timer = setInterval(() => {
       if (!document.hidden && navigator.onLine && connection.generation.getSnapshot()) void read(true);
     }, 5000);

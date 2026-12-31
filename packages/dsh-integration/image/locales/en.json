@@ -652,7 +652,7 @@
   "loadingLocalInstallationStatus": "Loading local installation status…",
   "installed": "Installed",
   "defaultInstall": "Installed by default",
-  "forcedPluginHint": "Your organization requires this plugin. You cannot disable or uninstall it.",
+  "forcedPluginHint": "Your organization installs this plugin by default. You cannot disable or uninstall it.",
   "pendingForcedInstall": "Waiting for automatic installation",
   "uninstallPlugin": "Uninstall",
   "uninstallPluginConfirm": "Uninstall “{name}” from this workspace?",

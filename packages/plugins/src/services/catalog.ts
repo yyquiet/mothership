@@ -97,7 +97,7 @@ export function catalogService(
       const entries = [];
       for (const row of await store.current(scope, requiredOnly)) {
         const { row: visible } = await assess(scope, row.resource.id, row.version.id);
-        // 复核期间可能已发布新版、撤权或关闭强制安装，不使用首轮查询的旧快照。
+        // 复核期间可能已发布新版、撤权或关闭默认安装，不使用首轮查询的旧快照。
         if (visible && visible.resource.currentVersionId === visible.version.id && (!requiredOnly || visible.resource.forceInstall))
           entries.push({ ...metadata(visible), definition: visible.version.definition });
       }

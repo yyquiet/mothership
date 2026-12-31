@@ -607,7 +607,7 @@ test("空账本自动安装、重新启用、升级；原生与托管入口同�
   expect(native.removeBundle).toBe(remove);
 });
 
-test("强制策略不能覆盖同名个人安装，也不能在下载期间撤销后继续安装", async () => {
+test("默认安装不能覆盖同名个人安装，也不能在下载期间撤销后继续安装", async () => {
   const f = await fixture({ required: true });
   f.required = f.publish();
   f.personal();
@@ -620,7 +620,7 @@ test("强制策略不能覆盖同名个人安装，也不能在下载期间撤�
   expect(g.calls).toEqual([]);
 });
 
-test("强制更新遇到错误制品保留旧包，失权优先停用，再授权后重新启用", async () => {
+test("自动更新遇到错误制品保留旧包，失权优先停用，再授权后重新启用", async () => {
   const f = await fixture({ required: true });
   const old = f.required = f.publish();
   f.policyReply = answer;
@@ -679,7 +679,7 @@ test("原生热加载成功或待生效的包已被个人包替换时，不提�
   expect(await f.service.pendingRestarts()).toEqual([]);
 });
 
-test("强制安装无法热加载时保持待生效，重复同步不重装，工作台下次启动后续办", async () => {
+test("默认安装无法热加载时保持待生效，重复同步不重装，工作台下次启动后续办", async () => {
   const f = await fixture({ required: true });
   f.policyReply = answer;
   f.required = f.publish();
@@ -842,7 +842,7 @@ test.each(["allowed", "denied", "disabled", "restart"])("接管时下载失败�
   }
 });
 
-test.each(["checking", "prepared"])("强制安装在 %s 中断，重启时直接接管新版本", async phase => {
+test.each(["checking", "prepared"])("默认安装在 %s 中断，重启时直接接管新版本", async phase => {
   const f = await fixture({ required: true });
   f.required = f.publish();
   const save = f.ledger.save;
